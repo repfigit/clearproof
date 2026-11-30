@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from src.api.middleware.auth import JWTAuthDependency
 from src.api.routes import enrollment as routes
 from src.auth.principal import Principal, TenantPrincipalDependency
 from src.services.enrollment_inventory import EnrollmentInventoryPage, EnrollmentPageRequest, InventoryAudience
@@ -30,6 +31,7 @@ async def api(monkeypatch):
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[TenantPrincipalDependency] = lambda: who
+    app.dependency_overrides[JWTAuthDependency] = lambda: {"sub": who.actor_id, "tenant_id": who.tenant_id}
     app.state.db = SimpleNamespace(is_ready=True)
     app.state.record_cipher = RecordCipher(KeyRing(KeyVersion("current", b"a" * 32, 0)))
     page = AsyncMock(return_value=EnrollmentInventoryPage(checked_at=120, entries=(), next_cursor=None))
@@ -81,6 +83,10 @@ async def test_unauthenticated_or_unscoped_access_is_rejected(api):
     api.app.dependency_overrides.clear()
     assert (await api.client.post("/pilot/credential/list", json={})).status_code == 401
     api.app.dependency_overrides[TenantPrincipalDependency] = lambda: api.who
+    api.app.dependency_overrides[JWTAuthDependency] = lambda: {
+        "sub": api.who.actor_id,
+        "tenant_id": api.who.tenant_id,
+    }
     response = await api.client.post("/pilot/credential/list", json={"issuer_did": "did:web:other.example"})
     assert response.status_code == 403
     api.page.assert_not_called()

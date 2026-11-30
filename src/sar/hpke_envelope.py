@@ -34,9 +34,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import os
 from typing import Any
 
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from pyhpke import AEADId, CipherSuite, KDFId, KEMId
 
 __all__ = [
@@ -136,6 +138,8 @@ def seal_envelope(
 def open_envelope(
     envelope: dict[str, Any],
     recipient_private_key: bytes,
+    *,
+    expected_aad: str | None = None,
 ) -> bytes:
     """
     Open a v2 HPKE envelope with the recipient's X25519 private key.
@@ -143,13 +147,15 @@ def open_envelope(
     Args:
         envelope: Dict produced by :func:`seal_envelope`.
         recipient_private_key: 32-byte X25519 private key.
+        expected_aad: Optional expected associated data (e.g. envelope/proof ID).
+            When provided, ``envelope["aad"]`` must match in constant time.
 
     Returns:
         Decrypted plaintext bytes.
 
     Raises:
-        ValueError: On wrong version, suite mismatch, tampered ciphertext,
-            wrong key, or AAD (envelope_id) mismatch.
+        ValueError: On wrong version, suite mismatch, missing/mismatched key ID,
+            tampered ciphertext, wrong key, or AAD (envelope_id) mismatch.
     """
     if envelope.get("v") != ENVELOPE_VERSION:
         raise ValueError(f"Unsupported envelope version: {envelope.get('v')!r}")
@@ -159,8 +165,19 @@ def open_envelope(
 
     skr = _SUITE.kem.deserialize_private_key(recipient_private_key)
     try:
+        public_key = X25519PrivateKey.from_private_bytes(recipient_private_key).public_key().public_bytes_raw()
+        kid = envelope.get("kid")
+        if not isinstance(kid, str) or not hmac.compare_digest(kid, derive_key_id(public_key)):
+            raise ValueError("Key ID mismatch")
+        aad = envelope.get("aad")
+        if not isinstance(aad, str):
+            raise ValueError("Invalid AAD")
+        if expected_aad is not None and (
+            not isinstance(expected_aad, str) or not hmac.compare_digest(aad, expected_aad)
+        ):
+            raise ValueError("AAD mismatch")
         recipient_ctx = _SUITE.create_recipient_context(_b64d(envelope["enc"]), skr, info=_INFO)
-        return recipient_ctx.open(_b64d(envelope["ct"]), aad=envelope["aad"].encode("utf-8"))
+        return recipient_ctx.open(_b64d(envelope["ct"]), aad=aad.encode("utf-8"))
     except Exception as exc:
-        # Do not leak which check failed (key vs AAD vs tag).
+        # Do not leak which check failed (key vs kid vs AAD vs tag).
         raise ValueError("Envelope decryption failed") from exc

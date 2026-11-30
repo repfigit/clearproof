@@ -130,6 +130,10 @@ async def test_fireblocks_route_returns_503_when_get_fireblocks_config_raises(mo
     app = FastAPI()
     app.include_router(fireblocks_routes.router)
     app.dependency_overrides[TenantPrincipalDependency] = lambda: principal
+    app.dependency_overrides[auth_middleware.JWTAuthDependency] = lambda: {
+        "sub": principal.actor_id,
+        "tenant_id": principal.tenant_id,
+    }
 
     def broken_config(_request):
         raise ValueError("SYNTHETIC-PRIVATE-PARSE-DETAIL")
@@ -335,3 +339,32 @@ async def test_legacy_routers_gated_by_clearproof_enable_legacy_api(monkeypatch)
         assert (
             await client.post("/credential/issue", json={}, headers={"X-API-Key": "legacy-gate-key"})
         ).status_code == 422
+
+
+async def test_security_headers_middleware_defaults_and_preserves_cache_control():
+    from fastapi.responses import JSONResponse
+
+    from src.api.main import create_app
+
+    app = create_app()
+
+    @app.get("/_test/cached")
+    async def cached_route():
+        return JSONResponse({"ok": True}, headers={"Cache-Control": "public, max-age=60"})
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        health_resp = await client.get("/health")
+        assert health_resp.status_code == 200
+        assert health_resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert health_resp.headers["Referrer-Policy"] == "no-referrer"
+        assert health_resp.headers["X-Frame-Options"] == "DENY"
+        assert health_resp.headers["Permissions-Policy"] == "geolocation=(), microphone=(), camera=()"
+        assert health_resp.headers["Cache-Control"] == "no-store"
+
+        cached_resp = await client.get("/_test/cached")
+        assert cached_resp.status_code == 200
+        assert cached_resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert cached_resp.headers["Referrer-Policy"] == "no-referrer"
+        assert cached_resp.headers["X-Frame-Options"] == "DENY"
+        assert cached_resp.headers["Permissions-Policy"] == "geolocation=(), microphone=(), camera=()"
+        assert cached_resp.headers["Cache-Control"] == "public, max-age=60"

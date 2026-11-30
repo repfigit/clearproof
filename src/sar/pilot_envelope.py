@@ -110,13 +110,14 @@ def open_pilot_envelope(envelope: dict, private_key: bytes, *, expected_binding:
     ):
         raise ValueError("Envelope binding mismatch")
     public = X25519PrivateKey.from_private_bytes(private_key).public_key().public_bytes_raw()
+    expected_aad = record_digest("clearproof/pilot-envelope-binding/v1", expected_binding)
     hpke = envelope["hpke"]
     if (
         type(hpke) is not dict
         or set(hpke) != {"v", "kem", "kdf", "aead", "kid", "enc", "ct_chunks", "aad"}
         or hpke["kid"] != derive_key_id(public)
         or hpke["kid"] != expected_binding.get("recipient_key_id")
-        or hpke["aad"] != record_digest("clearproof/pilot-envelope-binding/v1", expected_binding)
+        or hpke["aad"] != expected_aad
     ):
         raise ValueError("Envelope recipient or associated data mismatch")
     chunks = hpke["ct_chunks"]
@@ -127,4 +128,8 @@ def open_pilot_envelope(envelope: dict, private_key: bytes, *, expected_binding:
         or any(len(chunk) != 2048 for chunk in chunks[:-1])
     ):
         raise ValueError("Invalid ciphertext chunks")
-    return open_envelope({**{k: v for k, v in hpke.items() if k != "ct_chunks"}, "ct": "".join(chunks)}, private_key)
+    return open_envelope(
+        {**{k: v for k, v in hpke.items() if k != "ct_chunks"}, "ct": "".join(chunks)},
+        private_key,
+        expected_aad=expected_aad,
+    )

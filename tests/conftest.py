@@ -226,7 +226,11 @@ def open_hybrid_pii(sample_derived_key: bytes, hpke_recipient_keypair: tuple[byt
 
     def _open(payload: HybridPayload) -> dict:
         if payload.is_hpke_v2:
-            plaintext = open_envelope(payload.pii_envelope, hpke_recipient_keypair[0])
+            plaintext = open_envelope(
+                payload.pii_envelope,
+                hpke_recipient_keypair[0],
+                expected_aad=payload.pii_associated_data,
+            )
         else:
             plaintext = decrypt_pii(
                 payload.pii_nonce, payload.encrypted_pii, sample_derived_key, payload.pii_associated_data

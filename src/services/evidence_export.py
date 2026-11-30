@@ -156,16 +156,17 @@ def open_evidence_bundle(raw: bytes, private_key: bytes, *, expected_binding: di
     ):
         raise ValueError("Evidence export binding mismatch")
     public = X25519PrivateKey.from_private_bytes(private_key).public_key().public_bytes_raw()
+    expected_aad = record_digest("clearproof/history-export-binding/v1", expected_binding)
     hpke = envelope["hpke"]
     if (
         type(hpke) is not dict
         or set(hpke) != {"v", "kem", "kdf", "aead", "kid", "enc", "ct", "aad"}
         or hpke["kid"] != derive_key_id(public)
         or hpke["kid"] != expected_binding.get("key_id")
-        or hpke["aad"] != record_digest("clearproof/history-export-binding/v1", expected_binding)
+        or hpke["aad"] != expected_aad
     ):
         raise ValueError("Evidence export recipient mismatch")
-    bundle = strict_json(open_envelope(hpke, private_key), limit=MAX_BUNDLE_BYTES)
+    bundle = strict_json(open_envelope(hpke, private_key, expected_aad=expected_aad), limit=MAX_BUNDLE_BYTES)
     if (
         type(bundle) is not dict
         or bundle.get("schema_version") != "clearproof-history-bundle-v1"

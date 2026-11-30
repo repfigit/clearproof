@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from src.api.middleware.auth import JWTAuthDependency
 from src.auth.principal import Principal, TenantPrincipalDependency
 from src.storage.keyring import KeyRing, KeyVersion
 from src.storage.pilot_cipher import RecordCipher
@@ -24,6 +25,7 @@ def route_case(monkeypatch):
         tenant_id="synthetic-tenant", actor_id="synthetic-actor", roles=("policy:read", "evidence:decrypt")
     )
     app.dependency_overrides[TenantPrincipalDependency] = lambda: principal
+    app.dependency_overrides[JWTAuthDependency] = lambda: {"sub": principal.actor_id, "tenant_id": principal.tenant_id}
     app.state.db = SimpleNamespace(is_ready=True)
     app.state.record_cipher = RecordCipher(KeyRing(KeyVersion("current", b"a" * 32, 0)))
     return app, pilot_proof

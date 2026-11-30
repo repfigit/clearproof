@@ -530,7 +530,7 @@ async def test_proof_generate_hpke_v2_envelope(client: AsyncClient, mock_registr
         assert envelope["aad"] == body["proof_id"]
 
         # Beneficiary can open the envelope; PII round-trips.
-        recovered = json.loads(open_envelope(envelope, beneficiary_priv))
+        recovered = json.loads(open_envelope(envelope, beneficiary_priv, expected_aad=body["proof_id"]))
         assert recovered["transfer_id"] == body["transfer_id"]
         assert recovered["proof_id"] == body["proof_id"]
 

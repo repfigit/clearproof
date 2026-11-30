@@ -151,6 +151,7 @@ async def test_durable_challenge_quotas_and_failed_verification_do_not_consume(d
 
 async def test_real_http_lifecycle_and_auth_fail_closed(db, enrolled, monkeypatch, caplog):
     from src.api.main import app
+    from src.api.middleware.auth import JWTAuthDependency
 
     wallet, consent, principal, _ = enrolled
     previous_db = getattr(app.state, "db", None)
@@ -163,6 +164,10 @@ async def test_real_http_lifecycle_and_auth_fail_closed(db, enrolled, monkeypatc
     overrides = app.dependency_overrides.copy()
     current = [principal]
     app.dependency_overrides[TenantPrincipalDependency] = lambda: current[0]
+    app.dependency_overrides[JWTAuthDependency] = lambda: {
+        "sub": current[0].actor_id,
+        "tenant_id": current[0].tenant_id,
+    }
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             response = await client.post(

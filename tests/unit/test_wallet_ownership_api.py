@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 
 from src.api.config import WalletOwnershipConfig
+from src.api.middleware.auth import JWTAuthDependency
 from src.api.routes import wallet_ownership as routes
 from src.auth.principal import Principal, TenantPrincipalDependency
 from src.services.wallet_ownership import WalletOwnershipService
@@ -32,6 +33,7 @@ async def api(monkeypatch, principal):
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[TenantPrincipalDependency] = lambda: principal
+    app.dependency_overrides[JWTAuthDependency] = lambda: {"sub": principal.actor_id, "tenant_id": principal.tenant_id}
     app.state.db = SimpleNamespace(is_ready=True)
     app.state.wallet_ownership_config = WalletOwnershipConfig(chain_id=31337, registry_address="0x" + "1" * 40)
     service = MagicMock(spec=WalletOwnershipService)
@@ -45,6 +47,7 @@ async def test_wallet_service_unavailable_without_database(principal, monkeypatc
     app = FastAPI()
     app.include_router(routes.router)
     app.dependency_overrides[TenantPrincipalDependency] = lambda: principal
+    app.dependency_overrides[JWTAuthDependency] = lambda: {"sub": principal.actor_id, "tenant_id": principal.tenant_id}
     app.state.db = SimpleNamespace(is_ready=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.post("/wallet/ownership/challenge", json={"credential_id": "ab" * 32})).status_code == 503

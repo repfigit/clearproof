@@ -14,6 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
 
+from src.api.middleware.auth import JWTAuthDependency
 from src.api.routes import readiness as route
 from src.auth.principal import Principal, TenantPrincipalDependency
 from src.protocol.valuation_approval import ValuationApproval, ValuationAuthority, ValuationTrustStore, sign_valuation
@@ -65,6 +66,7 @@ async def api(current_case, tmp_path, monkeypatch):
         (who.tenant_id, "target-a"): ProvingTarget(config, prover, SimpleNamespace(root=config.sanctions.snapshot.root))
     }
     app.dependency_overrides[TenantPrincipalDependency] = lambda: who
+    app.dependency_overrides[JWTAuthDependency] = lambda: {"sub": who.actor_id, "tenant_id": who.tenant_id}
     monkeypatch.setattr(route.time, "time", lambda: case["now"])
     monkeypatch.setattr(PilotPairingVerifier, "inspect", AsyncMock(side_effect=AssertionError("Unexpected pairing")))
     monkeypatch.setattr(PilotProver, "prove", AsyncMock(side_effect=AssertionError("Unexpected proving")))

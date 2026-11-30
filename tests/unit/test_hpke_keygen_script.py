@@ -34,7 +34,10 @@ def check_key_output(output):
     fingerprint = base64.urlsafe_b64encode(hashlib.sha256(public).digest()[:16]).decode("ascii")
     assert lines[3] == f"# key id (kid fingerprint): {fingerprint}"
     envelope = seal_envelope(b"synthetic operational key test", public, "synthetic-keygen-envelope")
-    assert open_envelope(envelope, private) == b"synthetic operational key test"
+    assert (
+        open_envelope(envelope, private, expected_aad="synthetic-keygen-envelope")
+        == b"synthetic operational key test"
+    )
     return public
 
 
