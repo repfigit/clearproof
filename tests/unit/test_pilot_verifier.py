@@ -824,3 +824,12 @@ async def test_reused_idle_worker_is_reaped_on_cancellation_and_replaced(tmp_pat
     (fresh_proc,) = verifier.runtime_processes()
     assert fresh_proc is not reused_proc
     await verifier.aclose()
+
+
+@pytest.mark.parametrize("bad_key", ["not-bytes", b"{invalid-json"])
+def test_pairing_verifier_rejects_invalid_verification_key_bytes(tmp_path, bad_key):
+    from types import SimpleNamespace
+
+    fake_artifacts = SimpleNamespace(verification_key_bytes=bad_key)
+    with pytest.raises(ProofInspectionError, match="^pairing_runtime_failed$"):
+        runtime(tmp_path, fake_artifacts, b"const snarkjs={};")

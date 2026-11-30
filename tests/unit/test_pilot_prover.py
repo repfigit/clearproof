@@ -189,7 +189,7 @@ def running(pid):
     try:
         status = Path(f"/proc/{pid}/status").read_text()
         return "State:\tZ" not in status
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 

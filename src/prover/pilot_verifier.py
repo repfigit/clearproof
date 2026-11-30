@@ -238,26 +238,23 @@ class PilotPairingVerifier:
         directory = None
         try:
             raw_key = getattr(self.artifacts, "verification_key_bytes", None)
-            if raw_key is not None and type(raw_key) is not bytes:
+            if type(raw_key) is not bytes:
                 raise ValueError("invalid_verification_key")
-            key_bytes = json.dumps(strict_json(raw_key)).encode("ascii") if raw_key is not None else None
+            key_bytes = json.dumps(strict_json(raw_key)).encode("ascii")
             directory = Path(tempfile.mkdtemp(prefix="clearproof-pairing-"))
             script = directory / "runtime.cjs"
             fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(self.bundle + b"\n" + _RUNNER.encode("ascii"))
-            if key_bytes is not None:
-                vkey = directory / "vkey.json"
-                vfd = os.open(vkey, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(vfd, "wb") as stream:
-                    stream.write(key_bytes)
+            vkey = directory / "vkey.json"
+            vfd = os.open(vkey, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(vfd, "wb") as stream:
+                stream.write(key_bytes)
         except OSError:
             if directory is not None:
                 shutil.rmtree(directory, ignore_errors=True)
             raise ProofInspectionError("pairing_runtime_unavailable") from None
         except ValueError:
-            if directory is not None:
-                shutil.rmtree(directory, ignore_errors=True)
             raise ProofInspectionError("pairing_runtime_failed") from None
         object.__setattr__(self, "_directory", directory)
         object.__setattr__(self, "_script", script)

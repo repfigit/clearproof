@@ -368,3 +368,16 @@ async def test_security_headers_middleware_defaults_and_preserves_cache_control(
         assert cached_resp.headers["X-Frame-Options"] == "DENY"
         assert cached_resp.headers["Permissions-Policy"] == "geolocation=(), microphone=(), camera=()"
         assert cached_resp.headers["Cache-Control"] == "public, max-age=60"
+
+
+async def test_security_headers_middleware_passes_through_non_http_scopes():
+    from src.api.main import SecurityHeadersMiddleware
+
+    seen = []
+
+    async def inner(scope, receive, send):
+        seen.append(scope["type"])
+
+    middleware = SecurityHeadersMiddleware(inner)
+    await middleware({"type": "lifespan"}, None, None)
+    assert seen == ["lifespan"]

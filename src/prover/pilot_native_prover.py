@@ -17,7 +17,7 @@ import sys
 import tempfile
 import threading
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -233,10 +233,8 @@ class _SnapshotCache:
             descriptors = list(self.descriptors.values())
             self.descriptors.clear()
         for fd in reversed(descriptors):
-            try:
+            with suppress(OSError):
                 os.close(fd)
-            except OSError:
-                pass
 
 
 def _close_snapshots(cache: _SnapshotCache) -> None:
@@ -294,10 +292,8 @@ class PilotNativeProver:
                 )
             except BaseException:
                 for fd in reversed(created):
-                    try:
+                    with suppress(OSError):
                         os.close(fd)
-                    except OSError:
-                        pass
                 raise
             cache.descriptors = {"binary": executable, "wasm": wasm_fd, "proving_key": key_fd}
             return dict(cache.descriptors)
