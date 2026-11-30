@@ -11,7 +11,18 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
+Pre-production release across all five `@clearproof/*` npm packages and the Python project. Circuits and contracts remain unaudited with development-only proving keys.
+
 ### Added
+
+- Persisted incremental Poseidon issuance Merkle tree in PostgreSQL (`src/storage/merkle.py`, PR #161), removing the previous 1,024-enrollment rebuild ceiling.
+- Optional native C Poseidon BN254 accelerator (`src/registry/_poseidon_native.c`, `scripts/build_native_poseidon.py`, PR #162) with thread-safe RWLock protection, heap-allocated uncached scratch buffer, bit-exact Python fallback, and Docker build integration (`docker/pilot/Dockerfile`).
+- Pre-audit circuit profile freeze with BLS12-381 Poseidon (`circuits/lib/poseidon_bls12381.circom`, `circuits/wallet_ownership_credential_bls12381.circom`, PR #163) and fflonk `pilot-transfer-v3` benchmark & updated L2 cost model (PR #160).
+- PostgreSQL-backed rate-limit buckets, SIWE nonces and SIWE sessions (`src/storage/api_state.py`, PRs #159, #165), trusted-proxy client IP extraction (`RATE_LIMIT_TRUSTED_PROXIES`, PR #154), and SIWE tenant-principal binding (`SIWE_TENANT_ID`, `SIWE_ROLES`, `SIWE_ISSUER_DIDS`, PR #166).
+- `PII_MASTER_KEY_VERSION`, `PII_MASTER_KEY_ACTIVATED_AT` and `PII_KEY_<vid>_ACTIVATED_AT` in `src/storage/keyring.py` for clean v1 key rotation and restart-safe key TTLs (PR #170).
+- Baseline HTTP security headers middleware on the FastAPI app (`src/api/main.py`) and response security headers on the docs site (`apps/docs/next.config.mjs`) (PR #170).
 
 - `PAIRING_PROCESS_LIMIT` (validated decimal 1..32, default 2): bounds the shared read-only pairing worker pool per Python process. A bad value fails startup. See `.env.example`.
 - `packages/contracts/scripts/deploy-pilot.ts` (`make deploy-pilot NETWORK=<x>`): a restartable deploy script for `PilotGroth16Verifier`, `PilotCurrentRegistry` and `PilotRootCheckpoint`. It runs only on local Hardhat networks and networks marked `testnet: true` in `scripts/networks.ts`, with no mainnet override, because the verifier's keys are `development-unapproved`. Admin addresses are explicit, the verification key comes from a bundle matching an operator-supplied manifest digest, and a typed confirmation precedes any transaction. It writes `deployments/<network>-pilot.json` and, on a rerun, resumes or verifies that manifest against on-chain code instead of redeploying. No pilot deployment has been made or recorded.
@@ -25,6 +36,14 @@ maintains its own version line in this file.
 
 ### Fixed
 
+- `PilotGroth16Verifier` stores its fixed verification key coordinates in `immutable` uint256 state variables instead of contract storage, eliminating 32 cold SLOADs per verification while preserving exact ABI, commitment and calldata/signal bounds (PR #170).
+- `PilotPairingVerifier` retires and reaps reused idle Node workers on timeout, cancellation or runtime error, and loads the pinned verification key once at worker startup instead of re-piping it on every call (PR #170).
+- `PilotNativeProver` caches kernel-sealed immutable `memfd` snapshots across `prove()` calls and reuses the pooled `PilotPairingVerifier` instead of spawning an extra Node verification subprocess (PR #170).
+- `@clearproof/proof` `verifyProof()` enforces `expectedJurisdiction` mismatches in `valid`, `isCompliant`, `sarReviewFlag` and `rejectionReasons` (`jurisdiction_mismatch`) (PR #170).
+- Authenticated pilot and wallet routes use `PrincipalRateLimiter` for per-principal isolation behind shared proxies, and `hpke_envelope.open_envelope()` verifies `kid` against the derived recipient public key and enforces constant-time `expected_aad` binding (PR #170).
+- `src/storage/keyring.py` applies full entropy/length validation to rotated `PII_KEY_<vid>` entries (PR #170).
+- Wallet ownership verification eliminates ERC-6492 forgery paths and fixes EIP-7702 delegation parsing/status (PR #153); Groth16 pairing and wallet RPC probes run outside `PilotStore` advisory locks (PR #158); `RecordCipher`, auth/event/Fireblocks/wallet configs and `AsyncWeb3` lifecycle are initialized once in FastAPI lifespan (PRs #155, #156, #167).
+- Replaced dead OFAC consolidated CSV with the SLS `CONS_ADVANCED.XML` fetcher and fixed legacy sanctions tree depth to match the circuit depth 20 (PRs #146, #147).
 - `PilotPairingVerifier` writes the pinned bundle once at construction instead of a ~2 MB temporary directory per verification, and verifies through long-lived pooled Node workers (readiness handshake, reuse after success, retire-and-respawn after timeout, cancellation or runtime failure). Fail-closed pin, symlink, size and hash checks are unchanged, cancellation still owns child cleanup, and a garbage-collected verifier reaps its workers. Saturating the pool still raises `PairingCapacityExceeded` without spawning.
 - `GET /.well-known/clearproof.json` derives the X25519 public key once at startup (`app.state.hpke_public_key`) and serves the cache; rotation invalidates it on change instead of re-deriving per request.
 - The legacy deploy scripts (`make deploy`, `deploy.ts`, `deploy-multichain.ts`) refuse any chain that is not a local Hardhat chain or a `testnet: true` entry of `networks.ts`. They previously would deploy the development-key legacy verifier to a mainnet with no check or prompt.

@@ -33,9 +33,7 @@ canonical v1 text. `siweWalletOwnershipMessage(challenge)` renders the v2 messag
 without validating context or time, for example to reproduce the signed text of
 a retained, expired challenge; do not use it to decide what to sign. The types
 `WalletOwnershipChallenge`, `WalletOwnershipChallengeV2` and
-`AnyWalletOwnershipChallenge` are exported. The v2 (SIWE) profile,
-`siweWalletOwnershipMessage` and the two v2 types are in the source checkout and
-are not in npm 0.7.2. See
+`AnyWalletOwnershipChallenge` are exported in `@clearproof/proof` 0.8.0+. See
 [`WALLET_OWNERSHIP.md`](https://github.com/repfigit/clearproof/blob/main/docs/internal/WALLET_OWNERSHIP.md).
 
 ## Install
