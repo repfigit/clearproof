@@ -33,6 +33,52 @@ it('reports circuit outputs only for an accepted proof', async () => {
   expect(await verifyProof({}, signals, vkey)).toMatchObject({ valid: false, isCompliant: false, sarReviewFlag: null });
 });
 
+it('rejects expectedJurisdiction mismatch and suppresses circuit outputs', async () => {
+  const directory = resolve(__dirname, '../../../tests/vectors/compliance');
+  const vkey = resolve(directory, 'verification_key.json');
+  const signals: string[] = JSON.parse(readFileSync(resolve(directory, 'public.json'), 'utf8'));
+  signals.splice(8, 3, '250', '3000', '10000');
+  signals[0] = '1';
+  signals[1] = '1';
+  vi.mocked(snarkjs.groth16.verify).mockResolvedValue(true);
+
+  const matched = await verifyProof({}, signals, vkey, 'us');
+  expect(matched).toMatchObject({
+    valid: true,
+    proofValid: true,
+    thresholdsBound: true,
+    jurisdictionMatchesVASP: true,
+    jurisdiction: 'US',
+    rejectionReasons: [],
+    isCompliant: true,
+    sarReviewFlag: true,
+  });
+
+  const mismatched = await verifyProof({}, signals, vkey, 'EU');
+  expect(mismatched).toMatchObject({
+    valid: false,
+    proofValid: true,
+    thresholdsBound: true,
+    jurisdictionMatchesVASP: false,
+    jurisdiction: 'US',
+    rejectionReasons: ['jurisdiction_mismatch'],
+    isCompliant: false,
+    sarReviewFlag: null,
+  });
+
+  vi.mocked(snarkjs.groth16.verify).mockResolvedValue(false);
+  const combined = await verifyProof({}, signals, vkey, 'EU');
+  expect(combined).toMatchObject({
+    valid: false,
+    proofValid: false,
+    thresholdsBound: true,
+    jurisdictionMatchesVASP: false,
+    rejectionReasons: ['groth16_invalid', 'jurisdiction_mismatch'],
+    isCompliant: false,
+    sarReviewFlag: null,
+  });
+});
+
 it('rejects wrong-length or malformed public signals before snarkjs runs', async () => {
   vi.mocked(snarkjs.groth16.verify).mockClear();
   const good = Array(16).fill('0');

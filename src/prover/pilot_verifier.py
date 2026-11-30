@@ -261,6 +261,7 @@ class PilotPairingVerifier:
         while self._idle:
             worker = self._idle.pop()
             if worker.proc.returncode is None:
+                holder["worker"] = worker
                 return worker
             if worker in self._workers:
                 self._workers.remove(worker)

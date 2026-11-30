@@ -6,9 +6,12 @@ Only the latest key is used for encryption; all active keys are used for decrypt
 Keys are stored as environment variables keyed by version ID.
 
 Configuration:
-  PII_MASTER_KEY       — Current active key (required)
-  PII_ROTATED_KEYS     — Comma-separated list of rotated key version IDs (optional)
-  PII_KEY_1, PII_KEY_2 — Encrypted key material for each version ID
+  PII_MASTER_KEY              — Current active key (required)
+  PII_MASTER_KEY_VERSION      — Version ID for PII_MASTER_KEY (optional, default 'v1')
+  PII_MASTER_KEY_ACTIVATED_AT — Epoch timestamp for PII_MASTER_KEY (optional)
+  PII_ROTATED_KEYS            — Comma-separated list of rotated key version IDs (optional)
+  PII_KEY_<vid>               — Key material for each rotated version ID
+  PII_KEY_<vid>_ACTIVATED_AT  — Epoch timestamp for each rotated version ID (optional)
 """
 
 from __future__ import annotations
@@ -118,29 +121,48 @@ class KeyRing:
         return removed
 
 
+def _decode_key_material(raw_value: str, env_name: str) -> bytes:
+    if len(raw_value) == 64:
+        try:
+            decoded = bytes.fromhex(raw_value)
+        except ValueError:
+            decoded = b""
+        if len(decoded) == 32:
+            return decoded
+    utf8_bytes = raw_value.encode("utf-8")
+    if len(utf8_bytes) >= 32:
+        return utf8_bytes
+    raise RuntimeError(
+        f"{env_name} does not meet minimum entropy requirements. "
+        "Provide either exactly 64 hex characters (32 bytes decoded) "
+        "or a value that is at least 32 bytes when UTF-8 encoded."
+    )
+
+
+def _parse_activated_at(env_name: str, default: int) -> int:
+    raw = os.environ.get(env_name)
+    if raw is None or not raw.strip():
+        return default
+    stripped = raw.strip()
+    if not stripped.isascii() or not stripped.isdigit():
+        raise RuntimeError(f"{env_name} must be a non-negative integer epoch timestamp")
+    return int(stripped)
+
+
 def load_keyring() -> KeyRing:
-    active_key_hex = os.environ.get("PII_MASTER_KEY", "")
-    if not active_key_hex:
+    active_key_raw = os.environ.get("PII_MASTER_KEY", "")
+    if not active_key_raw:
         raise RuntimeError("PII_MASTER_KEY environment variable is required")
 
-    is_valid_hex = len(active_key_hex) == 64
-    if is_valid_hex:
-        try:
-            active_bytes = bytes.fromhex(active_key_hex)
-        except ValueError:
-            is_valid_hex = False
-    is_valid_utf8 = len(active_key_hex.encode("utf-8")) >= 32
-    if not is_valid_hex and not is_valid_utf8:
-        raise RuntimeError(
-            "PII_MASTER_KEY does not meet minimum entropy requirements. "
-            "Provide either exactly 64 hex characters (32 bytes decoded) "
-            "or a value that is at least 32 bytes when UTF-8 encoded."
-        )
+    active_bytes = _decode_key_material(active_key_raw, "PII_MASTER_KEY")
+    active_version = (os.environ.get("PII_MASTER_KEY_VERSION") or "").strip() or "v1"
+    now = int(time.time())
+    active_activated_at = _parse_activated_at("PII_MASTER_KEY_ACTIVATED_AT", now)
 
     active_key = KeyVersion(
-        version_id="v1",
-        key_bytes=active_key_hex.encode("utf-8") if not is_valid_hex else active_bytes,
-        activated_at=int(time.time()),
+        version_id=active_version,
+        key_bytes=active_bytes,
+        activated_at=active_activated_at,
     )
 
     rotated = []
@@ -151,23 +173,17 @@ def load_keyring() -> KeyRing:
             if not vid:
                 continue
             key_var = f"PII_KEY_{vid}"
-            key_hex = os.environ.get(key_var, "")
-            if not key_hex:
+            key_raw = os.environ.get(key_var, "")
+            if not key_raw:
                 logger.warning("Rotated key %s not found in environment", vid)
                 continue
-            is_hex = len(key_hex) == 64
-            if is_hex:
-                try:
-                    key_bytes = bytes.fromhex(key_hex)
-                except ValueError:
-                    key_bytes = key_hex.encode("utf-8")
-            else:
-                key_bytes = key_hex.encode("utf-8")
+            key_bytes = _decode_key_material(key_raw, key_var)
+            activated_at = _parse_activated_at(f"PII_KEY_{vid}_ACTIVATED_AT", now)
             rotated.append(
                 KeyVersion(
                     version_id=vid,
                     key_bytes=key_bytes,
-                    activated_at=int(time.time()),
+                    activated_at=activated_at,
                 )
             )
 

@@ -94,6 +94,8 @@ describe('development-only verifier parity vector (off-chain)', () => {
     expect(unverified.jurisdictionMatchesVASP).toBeNull();
     expect(match.jurisdictionMatchesVASP).toBe(true);
     expect(mismatch.jurisdictionMatchesVASP).toBe(false);
+    expect(match.rejectionReasons).not.toContain('jurisdiction_mismatch');
+    expect(mismatch.rejectionReasons).toContain('jurisdiction_mismatch');
     expect(match.valid).toBe(unverified.valid);
     expect(mismatch.valid).toBe(unverified.valid);
     expect(match.proofValid).toBe(true);

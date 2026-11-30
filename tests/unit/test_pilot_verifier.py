@@ -697,3 +697,88 @@ async def test_worker_readiness_is_bounded_and_fail_closed(tmp_path, artifacts, 
     worker.proc.stdout = SimpleNamespace(readline=AsyncMock(side_effect=asyncio.TimeoutError))
     with pytest.raises(ProofInspectionError, match="^pairing_timeout$"):
         await verifier._await_ready(worker)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "error", "eof"])
+async def test_reused_idle_worker_is_reaped_on_failure_and_replaced(tmp_path, artifacts, failure):
+    if failure == "timeout":
+        source = (
+            b'const snarkjs={groth16:{verify:async(k,s)=>s[0]==="0"'
+            b"?true:new Promise(()=>{setInterval(()=>{},1000)})}};"
+        )
+        match = "^pairing_timeout$"
+    elif failure == "error":
+        source = b'const snarkjs={groth16:{verify:async(k,s)=>{if(s[0]==="0")return true;throw new Error("boom");}}};'
+        match = "^pairing_runtime_failed$"
+    else:
+        source = b'const snarkjs={groth16:{verify:async(k,s)=>{if(s[0]==="0")return true;process.exit(1);}}};'
+        match = "^pairing_runtime_failed$"
+
+    verifier = runtime(tmp_path, artifacts, source)
+    proof = json.dumps(synthetic_proof()).encode()
+
+    first = await verifier.inspect(proof, ["0"] * 8, expected_signals=["0"] * 8)
+    assert first.cryptographic_valid is True
+    (reused_proc,) = verifier.runtime_processes()
+    assert len(verifier._workers) == 1
+    assert len(verifier._idle) == 1
+
+    with pytest.raises(ProofInspectionError, match=match):
+        await verifier.inspect(proof, ["1"] * 8, expected_signals=["1"] * 8, timeout=1)
+
+    assert reused_proc.returncode is not None
+    with pytest.raises(ProcessLookupError):
+        os.kill(reused_proc.pid, 0)
+    assert verifier._workers == []
+    assert verifier.runtime_processes() == ()
+    assert len(verifier._idle) == 0
+
+    second = await verifier.inspect(proof, ["0"] * 8, expected_signals=["0"] * 8)
+    assert second.cryptographic_valid is True
+    (fresh_proc,) = verifier.runtime_processes()
+    assert fresh_proc is not reused_proc
+    await verifier.aclose()
+
+
+async def test_reused_idle_worker_is_reaped_on_cancellation_and_replaced(tmp_path, artifacts):
+    started_file = tmp_path / "reused_started"
+    source = (
+        "const fs=require('node:fs');"
+        "const snarkjs={groth16:{verify:async(k,s)=>{"
+        "if(s[0]==='0')return true;"
+        f"fs.writeFileSync({json.dumps(str(started_file))},String(process.pid));"
+        "return new Promise(()=>{setInterval(()=>{},1000)});"
+        "}}};"
+    ).encode()
+    verifier = runtime(tmp_path, artifacts, source)
+    proof = json.dumps(synthetic_proof()).encode()
+
+    first = await verifier.inspect(proof, ["0"] * 8, expected_signals=["0"] * 8)
+    assert first.cryptographic_valid is True
+    (reused_proc,) = verifier.runtime_processes()
+
+    task = asyncio.create_task(verifier.inspect(proof, ["1"] * 8, expected_signals=["1"] * 8, timeout=60))
+    try:
+        async with asyncio.timeout(5):
+            while not started_file.exists():
+                await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    assert reused_proc.returncode is not None
+    with pytest.raises(ProcessLookupError):
+        os.kill(reused_proc.pid, 0)
+    assert verifier._workers == []
+    assert verifier.runtime_processes() == ()
+    assert len(verifier._idle) == 0
+
+    second = await verifier.inspect(proof, ["0"] * 8, expected_signals=["0"] * 8)
+    assert second.cryptographic_valid is True
+    (fresh_proc,) = verifier.runtime_processes()
+    assert fresh_proc is not reused_proc
+    await verifier.aclose()
