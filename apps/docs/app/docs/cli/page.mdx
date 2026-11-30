@@ -8,7 +8,7 @@ export const metadata = {
 
 # CLI
 
-`@clearproof/cli` provides the pilot commands for the current `pilot-transfer-v3` profile, and local proof generation, verification and a synthetic demo for the legacy 16-signal profile only. Published npm version: **0.7.2**, checked October 7, 2026. It requires Node.js 22.12 or later.
+`@clearproof/cli` provides the pilot commands for the current `pilot-transfer-v3` profile, and local proof generation, verification and a synthetic demo for the legacy 16-signal profile only. Published npm version: **0.8.0**, checked November 30, 2026. It requires Node.js 22.12 or later.
 
 ## Install
 
@@ -21,7 +21,7 @@ Installation from npm was verified on September 26, 2026. You can also build fro
 
 ## Pilot commands
 
-These commands are in 0.7.2 and the source checkout (`report` from 0.6.0). Most call the authenticated pilot API; `verify-history` and `doctor` run offline.
+These commands are in 0.8.0 and the source checkout (`report` from 0.6.0). Most call the authenticated pilot API; `verify-history` and `doctor` run offline.
 
 | Command | Purpose |
 | --- | --- |
@@ -60,6 +60,6 @@ The demo uses synthetic, historical inputs and development artifacts. It demonst
 
 ## Recipes
 
-`clearproof recipes` lists step-by-step recipes and `clearproof recipes <name>` prints one. Nothing runs unless you add `--run`. With `--run` the CLI asks before each step and runs the steps of a recipe in one `bash` session started in the current directory, so a `cd` or `export` in one step applies to the next. Each step has a 60-second limit and cannot read from the terminal; steps that need typed confirmation or run longer are left for you to run and are marked in the recipe. Most recipes cover the legacy profile and say so at the top. Running steps in one session is in the source checkout and not in npm 0.7.2, where steps that begin with `cd` or `export` fail.
+`clearproof recipes` lists step-by-step recipes and `clearproof recipes <name>` prints one. Nothing runs unless you add `--run`. With `--run` the CLI asks before each step and runs the steps of a recipe in one `bash` session started in the current directory, so a `cd` or `export` in one step applies to the next. Each step has a 60-second limit and cannot read from the terminal; steps that need typed confirmation or run longer are left for you to run and are marked in the recipe. Most recipes cover the legacy profile and say so at the top. Running steps in one session is included in `@clearproof/cli` 0.8.0+ (earlier 0.7.2 builds ran each step in a separate process).
 
 See [quickstart](/docs/quickstart) and [project status](/docs/status).

@@ -7,12 +7,12 @@ cli-topic: sdk
 
 # TypeScript SDK
 
-`@clearproof/proof` provides API clients for the current `pilot-transfer-v3` profile, local proof generation and verification for the legacy 16-signal profile only, and counterparty discovery. Published version: **0.7.2**, checked October 7, 2026. It includes the pilot functions and the legacy 16-signal functions described below. Confirm the installed version before using its types.
+`@clearproof/proof` provides API clients for the current `pilot-transfer-v3` profile, local proof generation and verification for the legacy 16-signal profile only, and counterparty discovery. Published version: **0.8.0**, checked November 30, 2026. It includes the pilot functions and the legacy 16-signal functions described below. Confirm the installed version before using its types.
 
 ## Installation
 
 ```bash
-npm install @clearproof/proof@0.7.2
+npm install @clearproof/proof@0.8.0
 ```
 
 ## Current pilot: read-only inspection
