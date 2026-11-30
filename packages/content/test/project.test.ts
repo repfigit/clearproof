@@ -6,7 +6,11 @@ describe('public project status', () => {
   it('publishes explicit assurance and software capacity separately from circuit capacity', () => {
     expect(Object.isFrozen(PROJECT_STATUS)).toBe(true);
     expect(PROJECT_STATUS.assurance).toContain('development-only');
-    expect(PROJECT_STATUS.capacity).toContain('1,024 enrollments');
+    expect(PROJECT_STATUS.capacity).toContain('incremental issuance Merkle');
+    expect(PROJECT_STATUS.capacity).toContain('native C Poseidon');
+    expect(PROJECT_STATUS.capacity).toContain('PAIRING_PROCESS_LIMIT');
+    expect(PROJECT_STATUS.capacity).toContain('Production throughput has not been demonstrated');
+    expect(PROJECT_STATUS.checkedAt).toBe('2026-11-30');
     expect(PROJECT_STATUS.proofProfile).toBe('pilot-transfer-v3');
     expect(PROJECT_STATUS.schemaVersion).toBe(1);
     expect(Number.isFinite(Date.parse(PROJECT_STATUS.checkedAt))).toBe(true);

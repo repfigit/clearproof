@@ -180,12 +180,15 @@ _RUNNER = r"""
 const readline = require("node:readline");
 process.stdin.setEncoding("utf8");
 const lines = readline.createInterface({input: process.stdin, crlfDelay: Infinity, terminal: false});
-process.stdout.write("R\n");
 (async () => {
+    const key = JSON.parse(
+        require("node:fs").readFileSync(require("node:path").join(__dirname, "vkey.json"), "utf8")
+    );
+    process.stdout.write("R\n");
     for await (const line of lines) {
         if (line.length > 131072) { process.stdout.write("2\n"); continue; }
         try {
-            const {key, signals, proof} = JSON.parse(line);
+            const {signals, proof} = JSON.parse(line);
             const valid = await snarkjs.groth16.verify(key, signals, proof);
             process.stdout.write(valid === true ? "1\n" : "0\n");
         } catch (_) { process.stdout.write("2\n"); }
@@ -231,18 +234,28 @@ class PilotPairingVerifier:
     _unready: set = field(default_factory=set, repr=False, compare=False)
 
     def __post_init__(self):
-        # Write the already-verified snapshot exactly once; later calls only spawn.
+        # Write the already-verified snapshot and verification key once; later calls only spawn.
         directory = None
         try:
+            raw_key = getattr(self.artifacts, "verification_key_bytes", None)
+            if type(raw_key) is not bytes:
+                raise ValueError("invalid_verification_key")
+            key_bytes = json.dumps(strict_json(raw_key)).encode("ascii")
             directory = Path(tempfile.mkdtemp(prefix="clearproof-pairing-"))
             script = directory / "runtime.cjs"
             fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(self.bundle + b"\n" + _RUNNER.encode("ascii"))
+            vkey = directory / "vkey.json"
+            vfd = os.open(vkey, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(vfd, "wb") as stream:
+                stream.write(key_bytes)
         except OSError:
             if directory is not None:
                 shutil.rmtree(directory, ignore_errors=True)
             raise ProofInspectionError("pairing_runtime_unavailable") from None
+        except ValueError:
+            raise ProofInspectionError("pairing_runtime_failed") from None
         object.__setattr__(self, "_directory", directory)
         object.__setattr__(self, "_script", script)
         weakref.finalize(self, _dispose, directory, self._workers)
@@ -261,6 +274,7 @@ class PilotPairingVerifier:
         while self._idle:
             worker = self._idle.pop()
             if worker.proc.returncode is None:
+                holder["worker"] = worker
                 return worker
             if worker in self._workers:
                 self._workers.remove(worker)
@@ -368,7 +382,6 @@ class PilotPairingVerifier:
             raise ProofInspectionError("public_signal_context_mismatch")
         payload = json.dumps(
             {
-                "key": strict_json(self.artifacts.verification_key_bytes),
                 "signals": list(supplied),
                 "proof": proof.model_dump(mode="json"),
             }

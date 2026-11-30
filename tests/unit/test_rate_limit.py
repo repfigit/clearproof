@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 
 from src.api.main import create_app
 from src.api.middleware import auth, rate_limit
+from src.api.middleware.auth import JWTAuthDependency
 from src.api.middleware.rate_limit import (
     PrincipalRateLimiter,
     RateLimiter,
@@ -366,6 +367,7 @@ async def test_route_rate_limit_allow_deny_window_reset_and_spoofed_xff(monkeypa
         issuer_dids=("did:web:issuer.example",),
     )
     app.dependency_overrides[TenantPrincipalDependency] = lambda: principal
+    app.dependency_overrides[JWTAuthDependency] = lambda: {"sub": principal.actor_id, "tenant_id": principal.tenant_id}
     app.state.db = None
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -410,9 +412,136 @@ def test_every_pilot_wallet_and_auth_route_has_rate_limit_dependency():
         dependant = getattr(route, "dependant", None)
         assert dependant is not None
         dep_calls = [dep.call for dep in dependant.dependencies]
-        assert any(isinstance(call, RateLimiter) for call in dep_calls), f"Missing RateLimiter on {path}"
+        if path.startswith("/auth/"):
+            assert any(isinstance(call, RateLimiter) for call in dep_calls), f"Missing RateLimiter on {path}"
+        else:
+            assert any(isinstance(call, PrincipalRateLimiter) for call in dep_calls), (
+                f"Missing PrincipalRateLimiter on {path}"
+            )
         checked += 1
     assert checked >= 33
+
+
+async def test_pilot_route_per_principal_isolation_behind_shared_proxy(monkeypatch):
+    """Authenticated multi-tenant traffic behind one proxy IP is isolated per verified principal."""
+    import time
+
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    monkeypatch.setattr(auth, "AUTH_MODE", "jwt")
+    monkeypatch.setattr(
+        auth,
+        "JWT_PUBLIC_KEY",
+        key.public_key()
+        .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        .decode(),
+    )
+    monkeypatch.setenv("RATE_LIMIT_TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("RATE_LIMIT_PILOT_USAGE_MAX_REQUESTS", "2")
+    monkeypatch.setenv("RATE_LIMIT_PILOT_USAGE_WINDOW_SECONDS", "60")
+
+    def mint(tenant_id: str, actor_id: str, sub: str) -> str:
+        now = int(time.time())
+        return jwt.encode(
+            {
+                "tenant_id": tenant_id,
+                "actor_id": actor_id,
+                "roles": ["usage:read"],
+                "issuer_dids": [],
+                "iss": auth.JWT_ISSUER,
+                "aud": auth.JWT_AUDIENCE,
+                "sub": sub,
+                "iat": now,
+                "exp": now + 60,
+            },
+            key,
+            algorithm="ES256",
+        )
+
+    app = create_app()
+    app.state.db = None
+
+    token_a = mint("tenant-a", "actor-a", "sub-a")
+    token_b = mint("tenant-b", "actor-b", "sub-b")
+    token_c = mint("tenant-b", "actor-a", "sub-a")  # same sub, different tenant
+
+    shared_headers = {"X-Forwarded-For": "198.51.100.77"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        # Principal A uses its 2-request quota (returns 503 because db=None, not 401/429).
+        assert (
+            await client.get("/pilot/usage", headers={**shared_headers, "Authorization": f"Bearer {token_a}"})
+        ).status_code == 503
+        assert (
+            await client.get("/pilot/usage", headers={**shared_headers, "Authorization": f"Bearer {token_a}"})
+        ).status_code == 503
+        # 3rd request from Principal A is rate-limited (429).
+        r_limit = await client.get("/pilot/usage", headers={**shared_headers, "Authorization": f"Bearer {token_a}"})
+        assert r_limit.status_code == 429
+
+        # Principal B behind the exact same proxy IP is unaffected.
+        assert (
+            await client.get("/pilot/usage", headers={**shared_headers, "Authorization": f"Bearer {token_b}"})
+        ).status_code == 503
+        # Principal C (same sub as A, different tenant_id) is also isolated.
+        assert (
+            await client.get("/pilot/usage", headers={**shared_headers, "Authorization": f"Bearer {token_c}"})
+        ).status_code == 503
+
+        # Missing or invalid auth fails with 401 BEFORE 429 even though Principal A is exhausted.
+        assert (await client.get("/pilot/usage", headers=shared_headers)).status_code == 401
+        assert (
+            await client.get("/pilot/usage", headers={**shared_headers, "Authorization": "Bearer invalid.jwt.token"})
+        ).status_code == 401
+
+
+async def test_pilot_route_auth_runs_once_per_request_without_double_validation(monkeypatch):
+    """Router-level PrincipalRateLimiter shares FastAPI's cached JWTAuthDependency result."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.auth.siwe_auth import SIWEAuth
+
+    siwe_auth = SIWEAuth(domain="test.example")
+    now = datetime.now(timezone.utc)
+    siwe_auth._sessions.set(
+        "siwe-single-auth-tok",
+        {
+            "address": "0x1111111111111111111111111111111111111111",
+            "chain_id": 1,
+            "created_at": now.isoformat(),
+            "expires_at": (now + timedelta(hours=1)).isoformat(),
+        },
+    )
+    validate_calls = 0
+    original_validate = siwe_auth.validate_session
+
+    async def counting_validate(token: str):
+        nonlocal validate_calls
+        validate_calls += 1
+        return await original_validate(token)
+
+    monkeypatch.setattr(siwe_auth, "validate_session", counting_validate)
+    monkeypatch.setattr(auth, "AUTH_MODE", "siwe")
+    monkeypatch.setenv("SIWE_TENANT_ID", "tenant-siwe")
+    monkeypatch.setenv("SIWE_ROLES", "usage:read,evidence:read")
+
+    app = create_app()
+    app.state.db = None
+    app.state.siwe_auth = siwe_auth
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        resp_usage = await client.get("/pilot/usage", headers={"Authorization": "Bearer siwe-single-auth-tok"})
+        assert resp_usage.status_code == 503
+        assert validate_calls == 1
+
+        resp_wallet = await client.get(
+            f"/wallet/ownership/attestations/{'0x' + 'ab' * 32}",
+            headers={"Authorization": "Bearer siwe-single-auth-tok"},
+        )
+        assert resp_wallet.status_code == 503
+        assert validate_calls == 2
 
 
 def test_rate_limiter_resolve_pg_store_handles_starlette_request_without_app():

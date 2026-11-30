@@ -464,6 +464,7 @@ async def test_page_and_backfill_routes_use_actual_postgresql_and_preserve_reado
     import httpx
     from fastapi import FastAPI
 
+    from src.api.middleware.auth import JWTAuthDependency
     from src.api.routes.enrollment import router
     from src.auth.principal import TenantPrincipalDependency
 
@@ -476,7 +477,9 @@ async def test_page_and_backfill_routes_use_actual_postgresql_and_preserve_reado
     app.include_router(router)
     app.state.db = db
     app.state.record_cipher = cipher()
-    app.dependency_overrides[TenantPrincipalDependency] = lambda: principal()
+    who = principal()
+    app.dependency_overrides[TenantPrincipalDependency] = lambda: who
+    app.dependency_overrides[JWTAuthDependency] = lambda: {"sub": who.actor_id, "tenant_id": who.tenant_id}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic.local") as client:
         before = await counts(db)
         response = await client.post("/pilot/credential/list", json={"issuer_did": ISSUERS[0]})

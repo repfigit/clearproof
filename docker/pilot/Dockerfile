@@ -32,7 +32,7 @@ RUN apt-get update \
     && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
         > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update \
-    && apt-get install -y --no-install-recommends postgresql-18 \
+    && apt-get install -y --no-install-recommends postgresql-18 gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Circom: the same release binary and SHA-256 pin as CI.
@@ -58,6 +58,8 @@ ENV UV_LINK_MODE=copy \
 COPY --chown=node:node . .
 RUN npm exec --yes --package=npm@11.9.0 -- npm ci \
     && uv sync --frozen --extra dev --python 3.12 \
+    && .venv/bin/python scripts/build_native_poseidon.py \
+    && .venv/bin/python -c "from src.registry.poseidon import configure_poseidon_backend; assert configure_poseidon_backend('native') == 'native'" \
     && npm run build
 
 VOLUME /data

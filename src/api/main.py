@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 import jwt
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.datastructures import MutableHeaders
 
 from src.api.config import (
     AuthConfig,
@@ -165,6 +166,30 @@ async def lifespan(app: FastAPI):
         logger.info("ZK Travel Rule Compliance Bridge shutting down.")
 
 
+class SecurityHeadersMiddleware:
+    """Attach baseline HTTP security headers to every API response."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("Referrer-Policy", "no-referrer")
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+                headers.setdefault("Cache-Control", "no-store")
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 def create_app() -> FastAPI:
     """Build and return the configured FastAPI application."""
     app = FastAPI(
@@ -192,6 +217,7 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Idempotency-Key", "X-API-Key"],
     )
+    app.add_middleware(SecurityHeadersMiddleware)
 
     app.include_router(health_only_router)
     if legacy_api_enabled():

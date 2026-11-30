@@ -265,6 +265,35 @@ def test_native_differential_boundary_field_values(native_lib_path: Path) -> Non
     assert int.from_bytes(bytes(out_buf), "little") == poseidon_hash_python([p - 1, 1])
 
 
+def test_native_thread_safety_concurrent_hash_and_reload(native_lib_path: Path) -> None:
+    """Concurrent cached hashing and constant reloads under rwlock stay bit-exact."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    assert configure_poseidon_backend("native", lib_path=str(native_lib_path)) == "native"
+    lib = ctypes.CDLL(str(native_lib_path))
+    consts = poseidon_module._load_constants()
+    c_bytes = b"".join(v.to_bytes(32, "little") for v in consts["C"][1])
+    m_bytes = b"".join(v.to_bytes(32, "little") for row in consts["M"][1] for v in row)
+    sample = VECTORS[1][0]
+    expected = VECTORS[1][1]
+
+    def reader_worker(_idx: int) -> None:
+        for _ in range(25):
+            assert poseidon_hash(sample) == expected
+
+    def writer_worker(_idx: int) -> None:
+        for _ in range(10):
+            rc = lib.clearproof_poseidon_load_constants(
+                3, poseidon_module._N_ROUNDS_F, poseidon_module._N_ROUNDS_P[1], c_bytes, m_bytes
+            )
+            assert rc == 0
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(writer_worker, i) if i < 2 else pool.submit(reader_worker, i) for i in range(8)]
+        for fut in futures:
+            fut.result()
+
+
 def test_pilot_tree_roots_and_paths_identical_with_native_on_vs_off(native_lib_path: Path) -> None:
     """Merkle tree roots and membership paths are bit-exact with accelerator on vs off."""
     entries = [(f"{i:064x}", str((i * 997 + 13) % BN254_SCALAR_FIELD)) for i in range(1, 66)]

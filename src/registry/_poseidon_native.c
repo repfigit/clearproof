@@ -38,7 +38,24 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+static SRWLOCK g_params_lock = SRWLOCK_INIT;
+#define PARAMS_RDLOCK() AcquireSRWLockShared(&g_params_lock)
+#define PARAMS_RDUNLOCK() ReleaseSRWLockShared(&g_params_lock)
+#define PARAMS_WRLOCK() AcquireSRWLockExclusive(&g_params_lock)
+#define PARAMS_WRUNLOCK() ReleaseSRWLockExclusive(&g_params_lock)
+#else
+#include <pthread.h>
+static pthread_rwlock_t g_params_lock = PTHREAD_RWLOCK_INITIALIZER;
+#define PARAMS_RDLOCK() pthread_rwlock_rdlock(&g_params_lock)
+#define PARAMS_RDUNLOCK() pthread_rwlock_unlock(&g_params_lock)
+#define PARAMS_WRLOCK() pthread_rwlock_wrlock(&g_params_lock)
+#define PARAMS_WRUNLOCK() pthread_rwlock_unlock(&g_params_lock)
+#endif
 
 #define CLEARPROOF_POSEIDON_ABI_VERSION 1
 #define MAX_T 17
@@ -270,32 +287,39 @@ int clearproof_poseidon_load_constants(
         return -3;
     }
 
-    cached_params_t tmp;
-    memset(&tmp, 0, sizeof(tmp));
-    tmp.n_rounds_f = n_rounds_f;
-    tmp.n_rounds_p = n_rounds_p;
+    cached_params_t *tmp = calloc(1, sizeof(*tmp));
+    if (!tmp) {
+        return -8;
+    }
+    tmp->n_rounds_f = n_rounds_f;
+    tmp->n_rounds_p = n_rounds_p;
 
     size_t total_c = (size_t)(n_rounds_f + n_rounds_p) * t;
     for (size_t idx = 0; idx < total_c; ++idx) {
         fr_t v = fr_from_bytes(c_le32 + idx * 32U);
         if (fr_gte_mod(&v)) {
+            free(tmp);
             return -6;
         }
-        tmp.C[idx] = fr_to_mont(&v);
+        tmp->C[idx] = fr_to_mont(&v);
     }
 
     for (uint32_t i = 0; i < t; ++i) {
         for (uint32_t j = 0; j < t; ++j) {
             fr_t v = fr_from_bytes(m_le32 + ((size_t)i * t + j) * 32U);
             if (fr_gte_mod(&v)) {
+                free(tmp);
                 return -5;
             }
-            tmp.M[i][j] = fr_to_mont(&v);
+            tmp->M[i][j] = fr_to_mont(&v);
         }
     }
 
-    tmp.loaded = 1;
-    g_params[t] = tmp;
+    tmp->loaded = 1;
+    PARAMS_WRLOCK();
+    g_params[t] = *tmp;
+    PARAMS_WRUNLOCK();
+    free(tmp);
     return 0;
 }
 
@@ -310,10 +334,6 @@ int clearproof_poseidon_hash_cached(
     if (!inputs_le32 || !out_le32) {
         return -3;
     }
-    const cached_params_t *p = &g_params[t];
-    if (!p->loaded) {
-        return -7;
-    }
 
     fr_t state[MAX_T];
     memset(&state[0], 0, sizeof(fr_t));
@@ -325,7 +345,14 @@ int clearproof_poseidon_hash_cached(
         state[i] = fr_to_mont(&v);
     }
 
+    PARAMS_RDLOCK();
+    const cached_params_t *p = &g_params[t];
+    if (!p->loaded) {
+        PARAMS_RDUNLOCK();
+        return -7;
+    }
     poseidon_permute_mont(t, p->n_rounds_f, p->n_rounds_p, state, p->C, p->M);
+    PARAMS_RDUNLOCK();
 
     fr_t result = fr_from_mont(&state[0]);
     fr_to_bytes(out_le32, &result);
@@ -352,7 +379,6 @@ int clearproof_poseidon_hash(
     }
 
     fr_t state[MAX_T];
-    fr_t C_mont[MAX_ROUNDS * MAX_T];
     fr_t M_mont[MAX_T][MAX_T];
 
     memset(&state[0], 0, sizeof(fr_t));
@@ -365,9 +391,15 @@ int clearproof_poseidon_hash(
     }
 
     size_t total_c = (size_t)(n_rounds_f + n_rounds_p) * t;
+    fr_t *C_mont = calloc(total_c, sizeof(fr_t));
+    if (!C_mont) {
+        return -8;
+    }
+
     for (size_t idx = 0; idx < total_c; ++idx) {
         fr_t v = fr_from_bytes(c_le32 + idx * 32U);
         if (fr_gte_mod(&v)) {
+            free(C_mont);
             return -6;
         }
         C_mont[idx] = fr_to_mont(&v);
@@ -377,6 +409,7 @@ int clearproof_poseidon_hash(
         for (uint32_t j = 0; j < t; ++j) {
             fr_t v = fr_from_bytes(m_le32 + ((size_t)i * t + j) * 32U);
             if (fr_gte_mod(&v)) {
+                free(C_mont);
                 return -5;
             }
             M_mont[i][j] = fr_to_mont(&v);
@@ -384,6 +417,7 @@ int clearproof_poseidon_hash(
     }
 
     poseidon_permute_mont(t, n_rounds_f, n_rounds_p, state, C_mont, M_mont);
+    free(C_mont);
 
     fr_t result = fr_from_mont(&state[0]);
     fr_to_bytes(out_le32, &result);

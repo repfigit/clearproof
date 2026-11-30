@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from src.api.middleware.auth import JWTAuthDependency
 from src.api.routes import proof_jobs as route
 from src.auth.principal import Principal, TenantPrincipalDependency
 from src.services.proof_inspection import CurrentStatementConfiguration
@@ -47,6 +48,7 @@ async def api(db, monkeypatch):
     app.state.record_cipher = RecordCipher(KeyRing(KeyVersion("current", b"a" * 32, 0)))
     who = Principal(tenant_id=credential.tenant_id, actor_id="job-holder", roles=ROLES)
     app.dependency_overrides[TenantPrincipalDependency] = lambda: who
+    app.dependency_overrides[JWTAuthDependency] = lambda: {"sub": who.actor_id, "tenant_id": who.tenant_id}
     app.state.pilot_proving_targets = {
         (who.tenant_id, "synthetic-target"): ProvingTarget(
             CurrentStatementConfiguration(**inputs), fake, PilotSanctionsTree([])

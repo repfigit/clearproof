@@ -35,6 +35,7 @@ class TestRoundTrip:
         priv, pub = recipient_keypair
         plaintext = b'{"originator": {"name": "Alice"}, "transfer_id": "tx-1"}'
         envelope = seal_envelope(plaintext, pub, "proof-001")
+        assert open_envelope(envelope, priv, expected_aad="proof-001") == plaintext
         assert open_envelope(envelope, priv) == plaintext
 
     def test_envelope_schema(self, recipient_keypair: tuple[bytes, bytes]) -> None:
@@ -124,6 +125,42 @@ class TestBindingAndTamper:
         envelope["aad"] = "proof-999"
         with pytest.raises(ValueError, match="decryption failed"):
             open_envelope(envelope, priv)
+
+    def test_expected_aad_mismatch_fails(self, recipient_keypair: tuple[bytes, bytes]) -> None:
+        """Even a cryptographically valid envelope is rejected when expected_aad differs."""
+        priv, pub = recipient_keypair
+        envelope = seal_envelope(b"pii", pub, "proof-020")
+        with pytest.raises(ValueError, match="decryption failed"):
+            open_envelope(envelope, priv, expected_aad="proof-other")
+
+    @pytest.mark.parametrize("bad_aad", [None, 123, ["proof-020"]])
+    def test_non_string_aad_rejected(self, recipient_keypair: tuple[bytes, bytes], bad_aad) -> None:
+        priv, pub = recipient_keypair
+        envelope = seal_envelope(b"pii", pub, "proof-020")
+        envelope["aad"] = bad_aad
+        with pytest.raises(ValueError, match="decryption failed"):
+            open_envelope(envelope, priv)
+
+    def test_kid_mismatch_and_missing_kid_rejected(
+        self,
+        recipient_keypair: tuple[bytes, bytes],
+        other_keypair: tuple[bytes, bytes],
+    ) -> None:
+        priv, pub = recipient_keypair
+        _, other_pub = other_keypair
+        envelope = seal_envelope(b"pii", pub, "proof-025")
+
+        wrong_kid = {**envelope, "kid": derive_key_id(other_pub)}
+        with pytest.raises(ValueError, match="decryption failed"):
+            open_envelope(wrong_kid, priv)
+
+        missing_kid = {k: v for k, v in envelope.items() if k != "kid"}
+        with pytest.raises(ValueError, match="decryption failed"):
+            open_envelope(missing_kid, priv)
+
+        non_str_kid = {**envelope, "kid": 12345}
+        with pytest.raises(ValueError, match="decryption failed"):
+            open_envelope(non_str_kid, priv)
 
     def test_tampered_ciphertext_fails(self, recipient_keypair: tuple[bytes, bytes]) -> None:
         priv, pub = recipient_keypair

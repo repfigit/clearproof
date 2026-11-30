@@ -11,7 +11,12 @@ from src.storage.pilot_cipher import RecordCipher
 @pytest.fixture(autouse=True)
 def environment(monkeypatch):
     for name in list(module.os.environ):
-        if name.startswith("PII_KEY_") or name in ("PII_MASTER_KEY", "PII_ROTATED_KEYS"):
+        if name.startswith("PII_KEY_") or name in (
+            "PII_MASTER_KEY",
+            "PII_MASTER_KEY_VERSION",
+            "PII_MASTER_KEY_ACTIVATED_AT",
+            "PII_ROTATED_KEYS",
+        ):
             monkeypatch.delenv(name)
     monkeypatch.setattr(module.time, "time", lambda: 10_000_000)
 
@@ -144,3 +149,80 @@ def test_rotated_key_forms_whitespace_and_missing_entries(monkeypatch, caplog):
     assert ring.get_key("missing") is None
     assert "missing" in caplog.text
     assert "cd" * 32 not in caplog.text
+
+
+def test_versioned_active_key_allows_rotating_v1_and_decrypts_prior_records(monkeypatch):
+    monkeypatch.setenv("PII_MASTER_KEY", "11" * 32)
+    initial_ring = module.load_keyring()
+    assert initial_ring.active_key.version_id == "v1"
+    encrypted = RecordCipher(initial_ring).seal("tenant", "credential", "record", 1, {"synthetic": "payload"})
+
+    # Rotating to v2 while retaining v1 in PII_ROTATED_KEYS succeeds and decrypts v1 records.
+    monkeypatch.setenv("PII_MASTER_KEY", "22" * 32)
+    monkeypatch.setenv("PII_MASTER_KEY_VERSION", "v2")
+    monkeypatch.setenv("PII_ROTATED_KEYS", "v1")
+    monkeypatch.setenv("PII_KEY_v1", "11" * 32)
+    rotated_ring = module.load_keyring()
+    assert rotated_ring.active_key.version_id == "v2"
+    assert rotated_ring.active_key.key_bytes == bytes.fromhex("22" * 32)
+    assert rotated_ring.get_key("v1").key_bytes == bytes.fromhex("11" * 32)
+    rotated_cipher = RecordCipher(rotated_ring)
+    assert rotated_cipher.open("tenant", "credential", "record", {**encrypted, "revision": 1}) == {
+        "synthetic": "payload"
+    }
+    assert rotated_cipher.seal("tenant", "credential", "record", 2, {})["key_id"] != encrypted["key_id"]
+
+    # Default v1 active key with v1 also in PII_ROTATED_KEYS still raises Duplicate.
+    monkeypatch.delenv("PII_MASTER_KEY_VERSION")
+    with pytest.raises(ValueError, match="Duplicate"):
+        module.load_keyring()
+
+
+@pytest.mark.parametrize("weak_key", ["short", "ab" * 15, "é" * 15])
+def test_weak_rotated_keys_fail_closed_without_disclosing_material(monkeypatch, weak_key):
+    monkeypatch.setenv("PII_MASTER_KEY", "ab" * 32)
+    monkeypatch.setenv("PII_ROTATED_KEYS", "v1")
+    monkeypatch.setenv("PII_KEY_v1", weak_key)
+    with pytest.raises(RuntimeError, match="PII_KEY_v1") as exc_info:
+        module.load_keyring()
+    assert weak_key not in str(exc_info.value)
+
+
+def test_explicit_activated_at_preserves_key_ttls_across_restarts(monkeypatch):
+    now = 10_000_000
+    old_ts = now - 86400 * 91
+    active_ts = now - 86400 * 10
+    monkeypatch.setenv("PII_MASTER_KEY", "22" * 32)
+    monkeypatch.setenv("PII_MASTER_KEY_VERSION", "v2")
+    monkeypatch.setenv("PII_MASTER_KEY_ACTIVATED_AT", str(active_ts))
+    monkeypatch.setenv("PII_ROTATED_KEYS", "v1,v0")
+    monkeypatch.setenv("PII_KEY_v1", "11" * 32)
+    monkeypatch.setenv("PII_KEY_v1_ACTIVATED_AT", str(old_ts))
+    monkeypatch.setenv("PII_KEY_v0", "00" * 32)
+    monkeypatch.setenv("PII_KEY_v0_ACTIVATED_AT", "0")
+
+    ring = module.load_keyring()
+    assert ring.active_key.activated_at == active_ts
+    assert ring.active_key.expires_at == active_ts + module.DEFAULT_KEY_TTL_SECONDS
+    assert ring.active_key.is_expired is False
+
+    v1 = ring.get_key("v1")
+    assert v1.activated_at == old_ts
+    assert v1.expires_at == old_ts + module.DEFAULT_KEY_TTL_SECONDS
+    assert v1.is_expired is True
+
+    v0 = ring.get_key("v0")
+    assert v0.activated_at == 0
+    assert v0.is_expired is True
+
+
+@pytest.mark.parametrize("env_name", ["PII_MASTER_KEY_ACTIVATED_AT", "PII_KEY_v1_ACTIVATED_AT"])
+@pytest.mark.parametrize("bad_value", ["-1", "+10", "1.5", "abc", "²"])
+def test_invalid_activated_at_timestamps_fail_closed(monkeypatch, env_name, bad_value):
+    monkeypatch.setenv("PII_MASTER_KEY", "22" * 32)
+    monkeypatch.setenv("PII_MASTER_KEY_VERSION", "v2")
+    monkeypatch.setenv("PII_ROTATED_KEYS", "v1")
+    monkeypatch.setenv("PII_KEY_v1", "11" * 32)
+    monkeypatch.setenv(env_name, bad_value)
+    with pytest.raises(RuntimeError, match=env_name):
+        module.load_keyring()

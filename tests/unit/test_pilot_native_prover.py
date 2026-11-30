@@ -70,6 +70,10 @@ async def test_anonymous_transport_is_sealed_private_and_leaves_no_plaintext_fil
         assert PRIVATE["holder_secret"] not in repr(args) + repr(kwargs)
         assert "PRIVATE_TEST_ENVIRONMENT" not in kwargs["env"]
         directory = Path(kwargs["cwd"])
+        if directory == target.verifier._directory:
+            assert sorted(p.name for p in directory.iterdir()) == ["runtime.cjs", "vkey.json"]
+            assert PRIVATE["holder_secret"].encode() not in (directory / "runtime.cjs").read_bytes()
+            return await spawn(*args, **kwargs)
         assert sorted(p.name for p in directory.iterdir()) == ["runtime.cjs"]
         assert PRIVATE["holder_secret"].encode() not in (directory / "runtime.cjs").read_bytes()
         assert 1 <= len(json.loads(args[5])) <= 4
@@ -88,15 +92,25 @@ async def test_anonymous_transport_is_sealed_private_and_leaves_no_plaintext_fil
 
     monkeypatch.setattr(module.asyncio, "create_subprocess_exec", inspect_spawn)
     before = {p.name: p.read_bytes() for p in bundle[0].iterdir()}
-    result = await target.prove(PRIVATE, expected_signals=SIGNALS)
-    assert result.public_signals == tuple(SIGNALS)
-    assert json.loads(result.proof)["curve"] == "bn128"
-    assert PRIVATE["holder_secret"] not in repr(result) + repr(target)
-    assert len(observed) == 3 and all(not path.exists() for path in observed)
-    assert {p.name: p.read_bytes() for p in bundle[0].iterdir()} == before
-    for fd in set(inherited):
-        with pytest.raises(OSError):
-            os.fstat(fd)
+    try:
+        result = await target.prove(PRIVATE, expected_signals=SIGNALS)
+        assert result.public_signals == tuple(SIGNALS)
+        assert json.loads(result.proof)["curve"] == "bn128"
+        assert PRIVATE["holder_secret"] not in repr(result) + repr(target)
+        assert len(observed) == 2 and all(not path.exists() for path in observed)
+        assert {p.name: p.read_bytes() for p in bundle[0].iterdir()} == before
+        cached_fds = set(target._snapshots.descriptors.values())
+        assert len(cached_fds) == 3
+        for fd in set(inherited) - cached_fds:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+        target.close()
+        for fd in set(inherited):
+            with pytest.raises(OSError):
+                os.fstat(fd)
+    finally:
+        target.close()
+        await target.verifier.aclose()
 
 
 @pytest.mark.parametrize("timeout", [True, 0, 121, 1.5])
@@ -172,8 +186,13 @@ async def test_native_signal_mismatch_is_rejected_before_pairing(bundle):
 
 
 async def test_independent_pairing_failure_cannot_fall_back_or_return_a_proof(bundle):
-    with pytest.raises(PilotProvingError, match="^native_runtime_failed$"):
-        await native(bundle, source=runtime(pairing=False)).prove(PRIVATE, expected_signals=SIGNALS)
+    target = native(bundle, source=runtime(pairing=False))
+    try:
+        with pytest.raises(PilotProvingError, match="^native_pairing_failed$"):
+            await target.prove(PRIVATE, expected_signals=SIGNALS)
+    finally:
+        target.close()
+        await target.verifier.aclose()
 
 
 @pytest.mark.parametrize("size", [0, 9000])
@@ -422,8 +441,6 @@ async def test_defensive_phase_results_are_rejected(bundle, monkeypatch, phase):
                 return b"unexpected"
             if phase == "witness-empty":
                 return b"1"
-        if pins and pins["mode"] == "verify" and phase == "pairing-result":
-            return b"unexpected"
         result = await original(*args, **kwargs)
         if pins is None and phase == "bad-json":
             proof = kwargs["descriptors"][-2]
@@ -433,11 +450,125 @@ async def test_defensive_phase_results_are_rejected(bundle, monkeypatch, phase):
         return result
 
     monkeypatch.setattr(module, "_run", altered)
-    with pytest.raises(
-        PilotProvingError,
-        match="native_witness_failed|native_witness_limit|native_pairing_failed|invalid_proving_result",
-    ):
+    if phase == "pairing-result":
+        from src.prover.pilot_verifier import ProofInspectionError
+
+        async def bad_inspect(self, *args, **kwargs):
+            raise ProofInspectionError("pairing_runtime_failed")
+
+        monkeypatch.setattr(type(target.verifier), "inspect", bad_inspect)
+    try:
+        with pytest.raises(
+            PilotProvingError,
+            match="native_witness_failed|native_witness_limit|native_pairing_failed|invalid_proving_result",
+        ):
+            await target.prove(PRIVATE, expected_signals=SIGNALS)
+    finally:
+        target.close()
+        await target.verifier.aclose()
+
+
+async def test_repeated_and_concurrent_prove_reuses_cached_memfds_and_pooled_verifier(bundle, monkeypatch):
+    # Verify actual wasm bytes are read from /proc/self/fd/N on every prove() call
+    # and the proving key is read by the native executable on every prove() call.
+    wasm_expected = (bundle[0] / "wasm.bin").read_bytes()
+    wasm_source = (
+        f"const expected = Buffer.from({list(wasm_expected)});"
+        "const snarkjs={wtns:{calculate:async(witness,wasm,output)=>{"
+        "if(!Buffer.from(wasm).equals(expected)) throw new Error('wasm-mismatch');"
+        "output.data=Buffer.from(JSON.stringify(witness));}},"
+        "groth16:{verify:async()=>true}};"
+    ).encode()
+    target = native(bundle, source=wasm_source)
+
+    snapshot_calls = 0
+    original_snapshot = module._snapshot
+
+    def counting_snapshot(*args, **kwargs):
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+        return original_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_snapshot", counting_snapshot)
+
+    verifier_spawns = 0
+    original_spawn = asyncio.create_subprocess_exec
+
+    async def counting_spawn(*args, **kwargs):
+        nonlocal verifier_spawns
+        if kwargs.get("cwd") == str(target.verifier._directory):
+            verifier_spawns += 1
+        return await original_spawn(*args, **kwargs)
+
+    monkeypatch.setattr(module.asyncio, "create_subprocess_exec", counting_spawn)
+
+    try:
+        r1 = await target.prove(PRIVATE, expected_signals=SIGNALS, timeout=120)
+        r2 = await target.prove(PRIVATE, expected_signals=SIGNALS, timeout=120)
+        assert verifier_spawns == 1  # pooled verifier reused across repeated sequential calls
+        r3, r4 = await asyncio.gather(
+            target.prove(PRIVATE, expected_signals=SIGNALS, timeout=120),
+            target.prove(PRIVATE, expected_signals=SIGNALS, timeout=120),
+        )
+        assert all(r.public_signals == tuple(SIGNALS) for r in (r1, r2, r3, r4))
+        assert snapshot_calls == 3  # binary, wasm, proving_key cached once
+        assert verifier_spawns <= 2
+        cached_fds = list(target._snapshots.descriptors.values())
+        assert len(cached_fds) == 3
+
+        target.close()
+        target.close()  # idempotent
+        for fd in cached_fds:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+        with pytest.raises(PilotProvingError, match="^native_runtime_unavailable$"):
+            await target.prove(PRIVATE, expected_signals=SIGNALS)
+    finally:
+        target.close()
+        await target.verifier.aclose()
+
+
+async def test_gc_finalizer_closes_cached_memfds(bundle):
+    import gc
+
+    target = native(bundle)
+    verifier = target.verifier
+    try:
         await target.prove(PRIVATE, expected_signals=SIGNALS)
+        cached_fds = list(target._snapshots.descriptors.values())
+        assert len(cached_fds) == 3
+        del target
+        gc.collect()
+        for fd in cached_fds:
+            with pytest.raises(OSError):
+                os.fstat(fd)
+    finally:
+        await verifier.aclose()
+
+
+@pytest.mark.parametrize(
+    "exc_factory,expected_code",
+    [
+        (lambda: module.PairingCapacityExceeded("pairing_capacity_exceeded"), "pairing_capacity_exceeded"),
+        (lambda: module.ProofInspectionError("pairing_timeout"), "proving_timeout"),
+        (lambda: module.ProofInspectionError("pairing_runtime_unavailable"), "native_runtime_unavailable"),
+        (lambda: module.ProofInspectionError("pairing_runtime_failed"), "native_pairing_failed"),
+    ],
+)
+async def test_pooled_verifier_errors_map_to_pilot_proving_error(bundle, monkeypatch, exc_factory, expected_code):
+    target = native(bundle)
+
+    async def failing_inspect(self, *args, **kwargs):
+        assert 1 <= kwargs["timeout"] <= 60
+        raise exc_factory()
+
+    monkeypatch.setattr(type(target.verifier), "inspect", failing_inspect)
+    try:
+        with pytest.raises(PilotProvingError, match=f"^{expected_code}$"):
+            await target.prove(PRIVATE, expected_signals=SIGNALS, timeout=120)
+    finally:
+        target.close()
+        await target.verifier.aclose()
 
 
 @pytest.mark.parametrize("race", ["already-gone", "cancel-during-reap"])

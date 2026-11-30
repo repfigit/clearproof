@@ -8,7 +8,16 @@ export const metadata = {
 
 # TypeScript SDK
 
-`@clearproof/proof` provides API clients for the current `pilot-transfer-v3` profile, local proof generation and verification for the legacy 16-signal profile only, and counterparty discovery. Published version: **0.7.2**, checked October 7, 2026. It includes the pilot functions and the legacy 16-signal functions described below. Confirm the installed version before using its types.
+`@clearproof/proof` provides API clients for the current `pilot-transfer-v3` profile, local proof generation and verification for the legacy 16-signal profile only, and counterparty discovery. Published version: **0.7.2**, checked November 30, 2026. It includes the pilot functions and the legacy 16-signal functions described below. Confirm the installed version before using its types.
+
+## Local legacy vs. API-backed pilot capabilities
+
+| Capability | Local legacy (`compliance.circom`, 16 signals) | Authenticated API-backed (`pilot-transfer-v3`, 8 signals) |
+| --- | --- | --- |
+| Proof generation & pairing | Local `snarkjs` (`generateProof`, `verifyProof`) with caller-supplied `.wasm`, `.zkey` and `.vkey` | Server-side via authenticated API (`inspectCurrentProof`, `authorizeCurrentProof`, proving jobs) |
+| State, roots & revocation | None locally; caller supplies witnesses and threshold table | Operator-configured API + PostgreSQL own current roots, revocation, policy and nullifier consumption |
+| Authorization status | Demo and parity path only; never pilot authorization | Consumes one pilot authorization only via `authorizeCurrentProof` (`POST /pilot/proof/authorize`) after `ALLOW` |
+| Route & signing helpers | `discoverVASP`, `supportsChain`, `DiscoveryClient` | `PILOT_AND_WALLET_ROUTES`, `reportEndpoint`, `requestReport`, `walletOwnershipSigningMessage`, `siweWalletOwnershipMessage` |
 
 ## Installation
 
@@ -44,9 +53,10 @@ Use the [complete local pilot](/docs/quickstart#current-profile-complete-local-p
 | `inspectCurrentProof` | Read-only inspection of a `pilot-transfer-v3` proof through the authenticated API |
 | `authorizeCurrentProof` | Request consumption of one authorization; returns the receipt |
 | `createObservation`, `readObservation`, `listObservations`, `reportObservationCohort` | Non-authorizing observations and cohort reports |
-| `requestReport`, `reportEndpoint` | Authenticated report requests |
+| `PILOT_AND_WALLET_ROUTES`, `reportEndpoint`, `requestReport` | Published `readonly` route-template list covering all 31 authenticated `/pilot/*` and `/wallet/ownership/*` endpoints (`ReportPath`), origin-validated URL builder and bounded POST client |
 | `canonicalBytes`, `recordDigest` | Canonical encoding and domain-separated digests, matching the Python implementation |
 | `walletOwnershipSigningMessage` | Validate a wallet ownership challenge against retained context and return the exact text to sign with EIP-191 `personal_sign` |
+| `siweWalletOwnershipMessage` | Render the deterministic EIP-4361 (SIWE) message byte-for-byte matching the server for a validated `clearproof-wallet-challenge-v2` challenge |
 
 These use server-selected trust: the API owns current roots, policy and consumption. The client validates response shape and profile (`pilot-transfer-v3`) but does not independently establish current state.
 

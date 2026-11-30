@@ -388,7 +388,11 @@ class PrincipalRateLimiter(RateLimiter):
 
     async def __call__(self, request: Request, claims: Any = Depends(JWTAuthDependency)) -> None:
         subject = claims.get("sub") if isinstance(claims, dict) else None
-        principal = subject if isinstance(subject, str) and subject else None
+        tenant = claims.get("tenant_id") if isinstance(claims, dict) else None
+        if isinstance(subject, str) and subject:
+            principal = f"{tenant}\x00{subject}" if isinstance(tenant, str) and tenant else subject
+        else:
+            principal = None
         await self._check(request, self._identify_client(request, principal))
 
 
@@ -404,20 +408,30 @@ auth_nonce_limiter = RateLimiter(max_requests=60, window_seconds=60, env_prefix=
 auth_verify_limiter = RateLimiter(max_requests=30, window_seconds=60, env_prefix="RATE_LIMIT_AUTH_VERIFY")
 
 # Pilot routes (default 120/min per tier; operators can tighten via env overrides)
-pilot_proof_limiter = RateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_PROOF")
-pilot_authorization_limiter = RateLimiter(
+pilot_proof_limiter = PrincipalRateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_PROOF")
+pilot_authorization_limiter = PrincipalRateLimiter(
     max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_AUTHORIZATION"
 )
-pilot_proof_jobs_limiter = RateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_PROOF_JOBS")
-pilot_credential_limiter = RateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_CREDENTIAL")
-pilot_policy_limiter = RateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_POLICY")
-pilot_events_limiter = RateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_EVENTS")
-pilot_fireblocks_limiter = RateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_FIREBLOCKS")
-pilot_readiness_limiter = RateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_READINESS")
-pilot_usage_limiter = RateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_USAGE")
+pilot_proof_jobs_limiter = PrincipalRateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_PROOF_JOBS"
+)
+pilot_credential_limiter = PrincipalRateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_CREDENTIAL"
+)
+pilot_policy_limiter = PrincipalRateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_POLICY")
+pilot_events_limiter = PrincipalRateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_EVENTS")
+pilot_fireblocks_limiter = PrincipalRateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_FIREBLOCKS"
+)
+pilot_readiness_limiter = PrincipalRateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_READINESS"
+)
+pilot_usage_limiter = PrincipalRateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_USAGE")
 
 # Wallet ownership routes (challenge/verify/recheck invoke crypto + optional RPC)
-wallet_ownership_limiter = RateLimiter(max_requests=60, window_seconds=60, env_prefix="RATE_LIMIT_WALLET_OWNERSHIP")
+wallet_ownership_limiter = PrincipalRateLimiter(
+    max_requests=60, window_seconds=60, env_prefix="RATE_LIMIT_WALLET_OWNERSHIP"
+)
 
 ALL_LIMITERS: tuple[RateLimiter, ...] = (
     auth_nonce_limiter,
