@@ -10,7 +10,7 @@ export const metadata = {
 
 This is a development setup guide. Use synthetic data and testnet funds. Nothing in Clearproof is independently audited, every proving key is a development key, and the pilot contracts are not deployed on any network. There is no guaranteed setup or proving time.
 
-The commands on this page that need no circuit artifacts and no PostgreSQL were rerun from a source checkout on November 11, 2026. The complete pilot run was last checked on September 25, 2026.
+This page was last checked on November 30, 2026 (updating the container runner, native Poseidon build option, and source-checkout notes). The commands on this page that need no circuit artifacts and no PostgreSQL were rerun from a source checkout on November 11, 2026; the complete host pilot run was last checked on September 25, 2026.
 
 ## Two proof profiles
 
@@ -42,7 +42,21 @@ The CLI installs from npm with `npm install -g @clearproof/cli` (verified Septem
 
 ## Current profile: complete local pilot
 
-The current profile has no example that runs without generated circuit artifacts. There are two levels.
+### Single-command Docker container (recommended)
+
+The fastest way to run the complete eight-signal pilot from a clean machine needs only Docker with the Compose plugin:
+
+```bash
+git clone --branch main https://github.com/repfigit/clearproof.git
+cd clearproof
+docker compose -f compose.pilot.yaml up --build
+```
+
+The container packages Node, Python 3.12, PostgreSQL 18 and Circom 2.2.2, downloads the SHA-256-pinned `2^17` powers-of-tau file on first run, builds development artifacts and runs the complete synthetic pilot acceptance suite without exposing network ports. See the [pilot container guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/pilot-container.md) to read retained reports or reset the `pilot-data` volume.
+
+### Manual host-prerequisites path
+
+Running directly on the host without Docker has two levels.
 
 ### Without Circom or PostgreSQL
 
@@ -71,6 +85,12 @@ cd clearproof
 npm exec --yes --package=npm@11.9.0 -- npm ci
 uv sync --frozen --extra dev --python 3.12
 npm run build
+```
+
+Optionally, if a 64-bit C compiler (`gcc` or `clang`) is installed, build the native C BN254 Poseidon accelerator (`_poseidon_native`) for faster issuance-tree hashing (pure Python remains the bit-exact fallback; see [native Poseidon operations](https://github.com/repfigit/clearproof/blob/main/docs/operations/native-poseidon.md)):
+
+```bash
+uv run python scripts/build_native_poseidon.py
 ```
 
 To generate development artifacts for both proof profiles and run the pilot end to end, follow the [local acceptance guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/local-pilot-acceptance.md):

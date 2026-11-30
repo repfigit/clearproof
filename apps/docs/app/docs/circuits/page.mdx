@@ -68,6 +68,12 @@ circom node_modules/@clearproof/circuits/circuits/pilot_compliance.circom -l nod
 
 `circuits/MANIFEST.json` in the package lists the SHA-256 of each repository file and each packaged file; the only change is that `circomlib` includes are rewritten to `circomlib/...`. `circomlib` is licensed GPL-3.0 and is a peer dependency, not bundled.
 
+## Pre-audit profile freeze and proof-system benchmarks
+
+The source checkout pins a pre-audit circuit profile in [`specs/preaudit-circuit-profile-v1.json`](https://github.com/repfigit/clearproof/blob/main/specs/preaudit-circuit-profile-v1.json) (`clearproof-preaudit-2026-11`, validated fail-closed by `src/prover/preaudit_profile.py`) before any audit or production MPC ceremony. The freeze locks the `pilot-transfer-v3` signal schema and tree depths (8 signals, depths 32/20/20), BN254 and BLS12-381 scalar-field and Poseidon digests, source bundle SHA-256 hashes and compiled R1CS digests. Alongside the BN254 pilot circuit, the profile includes curve-correct BLS12-381 Poseidon parameters (`circuits/lib/poseidon_bls12381.circom`, `circuits/generated/poseidon_bls12381_constants.circom`, `src/registry/poseidon_constants_bls12381.json`, `poseidon_hash_bls12381()`) and the staged wallet-ownership extension circuit `circuits/wallet_ownership_credential_bls12381.circom` (AIF-67; no deployed verifier accepts the staged extension yet).
+
+Groth16 remains the current proof system. Measured `fflonk` vs Groth16 benchmarks on `pilot-transfer-v3` (`225,642` vs `362,824` / `282,218` verifier gas, `47.23 s` vs `2.80 s` snarkjs proving on 4 pinned cores, `+512 B` calldata) and modeled L2 crossover thresholds (`scripts/l2_cost_model.py`) are documented in the [fflonk benchmark](https://github.com/repfigit/clearproof/blob/main/docs/internal/FFLONK_BENCHMARK.md) and [L2 cost model](https://github.com/repfigit/clearproof/blob/main/docs/internal/FFLONK_L2_COST_MODEL.md).
+
 ## Building development artifacts
 
 ```bash

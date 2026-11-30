@@ -15,12 +15,23 @@ This page covers local and testnet evaluation. A production launch still needs l
 | Variable | Purpose |
 | --- | --- |
 | `PII_MASTER_KEY` | Required at API startup: 64 valid hex characters or at least 32 UTF-8 bytes; generate a random secret |
+| `PII_MASTER_KEY_VERSION` | Optional version identifier for the active `PII_MASTER_KEY` (default `v1`) used in key rotation |
 | `HKDF_SALT` | Required stable random deployment salt; passed to HKDF as UTF-8 bytes, including hex-looking values. Keep it with retained legacy ciphertext |
 | `ALLOW_INSECURE_HKDF_SALT` | Exactly `1` explicitly permits the historical default for local tests/demos only; never configure it in production |
 | `AUTH_MODE` | Select the supported API-key, JWT or SIWE authentication mode |
 | `API_KEY` | Required for protected requests in API-key mode |
-| `DATABASE_URL` | PostgreSQL connection. Required by the pilot routes; without it only the legacy in-memory demo path works |
+| `SIWE_TENANT_ID` | Required tenant ID bound to SIWE sessions for `/pilot/*` and `/wallet/ownership/*` routes in `AUTH_MODE=siwe` |
+| `SIWE_ROLES` | Comma-separated roles bound to authenticated SIWE sessions when `SIWE_TENANT_ID` is configured |
+| `SIWE_ISSUER_DIDS` | Optional comma-separated canonical `did:web` issuer scopes bound to SIWE principals |
+| `SIWE_MAX_SESSIONS` | Maximum tracked SIWE sessions (default `10000`; persisted in PostgreSQL `siwe_sessions` when `DATABASE_URL` is set) |
+| `SIWE_MAX_NONCES` | Maximum tracked SIWE auth nonces (positive integer, default `10000`; persisted in PostgreSQL when `DATABASE_URL` is set) |
+| `PILOT_SIWE_DOMAIN` | Optional domain enabling EIP-4361 (SIWE) v2 challenges from `POST /wallet/ownership/challenge`; unset keeps canonical v1 challenges |
+| `RATE_LIMIT_TRUSTED_PROXIES` | Comma-separated proxy IPs/CIDRs trusted to supply `X-Forwarded-For` for rate-limit keying (unset/empty ignores `X-Forwarded-For`) |
+| `DATABASE_URL` | PostgreSQL connection. Required by the pilot routes (also persists incremental Merkle roots, rate-limit buckets, SIWE sessions and nonces); without it only the legacy in-memory demo path works |
 | `CIRCUIT_ARTIFACTS_DIR` | Compatible local circuit artifacts |
+| `PAIRING_PROCESS_LIMIT` | Pooled read-only Node pairing worker cap per Python process (`1..32`, default `2`; invalid values fail startup) |
+| `CLEARPROOF_POSEIDON_BACKEND` | Optional BN254 Poseidon backend: `auto` (default, uses native C library if loadable else pure Python), `native` (require native, fail closed) or `python` |
+| `CLEARPROOF_POSEIDON_LIB` | Optional explicit path to the compiled `_poseidon_native.{so,dylib,dll}` shared library |
 | `PILOT_PROVING_FACTORY` | Operator-owned `module:callable` returning tenant-bound proving targets for the API and separate job worker |
 | `PILOT_INSPECTION_FACTORY` | Operator-owned `module:callable` returning tenant-bound `InspectionTarget` values for the inspect, evaluate, observe and readiness routes; unset leaves them at 503 |
 | `PILOT_AUTHORIZATION_FACTORY` | Operator-owned `module:callable` returning tenant-bound `AuthorizationTarget` values for `POST /pilot/proof/authorize`; unset leaves it at 503 |
