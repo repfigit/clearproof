@@ -746,8 +746,7 @@ async def test_worker_readiness_is_bounded_and_fail_closed(tmp_path, artifacts, 
 async def test_reused_idle_worker_is_reaped_on_failure_and_replaced(tmp_path, artifacts, failure):
     if failure == "timeout":
         source = (
-            b'const snarkjs={groth16:{verify:async(k,s)=>s[0]==="0"'
-            b"?true:new Promise(()=>{setInterval(()=>{},1000)})}};"
+            b'const snarkjs={groth16:{verify:async(k,s)=>s[0]==="0"?true:new Promise(()=>{setInterval(()=>{},1000)})}};'
         )
         match = "^pairing_timeout$"
     elif failure == "error":

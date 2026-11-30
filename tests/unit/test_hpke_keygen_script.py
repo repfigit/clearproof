@@ -35,8 +35,7 @@ def check_key_output(output):
     assert lines[3] == f"# key id (kid fingerprint): {fingerprint}"
     envelope = seal_envelope(b"synthetic operational key test", public, "synthetic-keygen-envelope")
     assert (
-        open_envelope(envelope, private, expected_aad="synthetic-keygen-envelope")
-        == b"synthetic operational key test"
+        open_envelope(envelope, private, expected_aad="synthetic-keygen-envelope") == b"synthetic operational key test"
     )
     return public
 
