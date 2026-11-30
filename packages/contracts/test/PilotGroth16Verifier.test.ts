@@ -140,3 +140,92 @@ const location = process.env.CLEARPROOF_PILOT_TEST_ARTIFACTS;
   });
 
 });
+
+describe("PilotGroth16Verifier immutable key unit checks", function () {
+  const P1: G1 = ["1", "2"];
+  const negP1: G1 = ["1", (Q - 2n).toString()];
+  // EVM precompile order for the BN254 G2 generator P2 and its negation -P2.
+  const P2: G2 = [
+    [
+      "11559732032986387107991004021392285783925812861821192530917403151452391805634",
+      "10857046999023057135944570762232829481370756359578518086990519993285655852781",
+    ],
+    [
+      "4082367875863433681332203403145435568316851327593401208105741076214120093531",
+      "8495653923123431417604973247489272438418190587263600148770280649306958101930",
+    ],
+  ];
+  const negP2: G2 = [
+    P2[0],
+    [(Q - BigInt(P2[1][0])).toString(), (Q - BigInt(P2[1][1])).toString()],
+  ];
+
+  async function deploySynthetic() {
+    const manifestDigest = ethers.id("synthetic-manifest");
+    const key: PilotGroth16Verifier.VerificationKeyStruct = {
+      alpha: P1,
+      beta: P2,
+      gamma: P2,
+      delta: P2,
+      ic: Array(9).fill(P1) as PilotGroth16Verifier.VerificationKeyStruct["ic"],
+    };
+    const factory = await ethers.getContractFactory("PilotGroth16Verifier");
+    const contract = await factory.deploy(key, manifestDigest);
+    return { contract, factory, key, manifestDigest };
+  }
+
+  it("verifies pairings with immutable VK coordinates and preserves metadata/commitment", async function () {
+    const { contract, key, manifestDigest } = await deploySynthetic();
+    expect(await contract.assurance()).to.equal("development-unapproved");
+    expect(await contract.proofProfile()).to.equal("pilot-transfer-v3");
+    expect(await contract.artifactManifestDigest()).to.equal(manifestDigest);
+    const commitment = ethers.keccak256(
+      ethers.AbiCoder.defaultAbiCoder().encode(
+        ["tuple(uint256[2] alpha,uint256[2][2] beta,uint256[2][2] gamma,uint256[2][2] delta,uint256[2][9] ic)"],
+        [key],
+      ),
+    );
+    expect(await contract.verificationKeyCommitment()).to.equal(commitment);
+
+    const zeroSignals = Array(8).fill("0");
+    // e(-P1, P2) * e(P1, P2) * e(P1, P2) * e(-P1, P2) == 1
+    expect(await contract.verifyProof(P1, P2, negP1, zeroSignals)).to.equal(true);
+    // Changing any single public signal from 0 to 1 adds ic[i+1]=P1, breaking the pairing.
+    for (let i = 0; i < 8; i++) {
+      const changed = [...zeroSignals];
+      changed[i] = "1";
+      expect(await contract.verifyProof(P1, P2, negP1, changed)).to.equal(false);
+    }
+    // Mutating alpha, beta, gamma, delta or ic[0] in the immutable VK changes the pairing outcome.
+    const { factory } = await deploySynthetic();
+    for (const mutated of [
+      { ...key, alpha: negP1 },
+      { ...key, beta: negP2 },
+      { ...key, gamma: negP2 },
+      { ...key, delta: negP2 },
+      { ...key, ic: [negP1, ...key.ic.slice(1)] as PilotGroth16Verifier.VerificationKeyStruct["ic"] },
+    ]) {
+      const other = await factory.deploy(mutated, manifestDigest);
+      expect(await other.verifyProof(P1, P2, negP1, zeroSignals)).to.equal(false);
+    }
+  });
+
+  it("enforces < Q bounds on calldata proof points and < R bounds on public signals", async function () {
+    const { contract } = await deploySynthetic();
+    const zeroSignals = Array(8).fill("0");
+    for (const [badA, badB, badC] of [
+      [[P1[0], (BigInt(P1[1]) + Q).toString()], P2, negP1],
+      [P1, [[Q.toString(), P2[0][1]], P2[1]], negP1],
+      [P1, P2, [Q.toString(), negP1[1]]],
+    ]) {
+      await expect(contract.verifyProof(badA as G1, badB as G2, badC as G1, zeroSignals))
+        .to.be.revertedWithCustomError(contract, "InvalidCoordinate");
+    }
+    for (let i = 0; i < 8; i++) {
+      const badSignals = [...zeroSignals];
+      badSignals[i] = R.toString();
+      await expect(contract.verifyProof(P1, P2, negP1, badSignals))
+        .to.be.revertedWithCustomError(contract, "NoncanonicalSignal");
+    }
+  });
+});

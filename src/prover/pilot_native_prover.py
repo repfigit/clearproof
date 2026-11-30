@@ -7,6 +7,7 @@ import ctypes
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import shutil
@@ -14,13 +15,15 @@ import signal
 import stat
 import sys
 import tempfile
+import threading
+import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.prover.pilot_artifacts import strict_json
 from src.prover.pilot_prover import MAX_INPUT, PilotProver, PilotProvingError, ProvingResult, bounded_output
-from src.prover.pilot_verifier import PilotProof, public_signals
+from src.prover.pilot_verifier import PairingCapacityExceeded, PilotProof, ProofInspectionError, public_signals
 
 MAX_WITNESS = 4 * 1024 * 1024
 MAX_BINARY = 64 * 1024 * 1024
@@ -50,15 +53,12 @@ process.stdin.on('data', chunk => {
 });
 process.stdin.on('end', async () => {
     try {
+        if (pins.mode !== 'witness') process.exit(2);
         const data = JSON.parse(input);
-        if (pins.mode === 'witness') {
-            const output = {type: 'mem'};
-            await snarkjs.wtns.calculate(data.witness, fs.readFileSync(pins.wasm), output);
-            if (!output.data || output.data.byteLength > 4194304) process.exit(2);
-            fs.writeFileSync(pins.witness, output.data);
-        } else {
-            if (!await snarkjs.groth16.verify(data.key, data.signals, data.proof)) process.exit(2);
-        }
+        const output = {type: 'mem'};
+        await snarkjs.wtns.calculate(data.witness, fs.readFileSync(pins.wasm), output);
+        if (!output.data || output.data.byteLength > 4194304) process.exit(2);
+        fs.writeFileSync(pins.witness, output.data);
         process.stdout.write('1', () => process.exit(0));
     } catch { process.exit(2); }
 });
@@ -219,6 +219,30 @@ async def _run(command, *, descriptors, cpus, directory, payload=b""):
                 raise asyncio.CancelledError
 
 
+class _SnapshotCache:
+    __slots__ = ("_lock", "closed", "descriptors")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.closed = False
+        self.descriptors: dict[str, int] = {}
+
+    def close(self) -> None:
+        with self._lock:
+            self.closed = True
+            descriptors = list(self.descriptors.values())
+            self.descriptors.clear()
+        for fd in reversed(descriptors):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _close_snapshots(cache: _SnapshotCache) -> None:
+    cache.close()
+
+
 @dataclass(frozen=True)
 class PilotNativeProver:
     """Bounded Linux backend; the independently pinned JS runtime still pairs proofs.
@@ -232,6 +256,51 @@ class PilotNativeProver:
     binary: Path = field(repr=False)
     binary_sha256: str
     cpus: tuple[int, ...]
+    _snapshots: _SnapshotCache = field(default_factory=_SnapshotCache, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        weakref.finalize(self, _close_snapshots, self._snapshots)
+
+    def close(self) -> None:
+        """Close cached kernel-sealed immutable memfd snapshots."""
+        self._snapshots.close()
+
+    def _cached_snapshots(self) -> dict[str, int]:
+        cache = self._snapshots
+        with cache._lock:
+            if cache.closed:
+                raise PilotProvingError("native_runtime_unavailable")
+            if cache.descriptors:
+                return dict(cache.descriptors)
+            created: list[int] = []
+            try:
+                executable = _snapshot(self.binary, self.binary_sha256, MAX_BINARY, created, executable=True)
+                artifacts = self.verifier.artifacts.manifest
+                wasm_entry = artifacts.wasm
+                wasm_fd = _snapshot(
+                    self.javascript.root / wasm_entry.filename,
+                    wasm_entry.sha256,
+                    MAX_KEY,
+                    created,
+                    size=wasm_entry.size,
+                )
+                key_entry = artifacts.proving_key
+                key_fd = _snapshot(
+                    self.javascript.root / key_entry.filename,
+                    key_entry.sha256,
+                    MAX_KEY,
+                    created,
+                    size=key_entry.size,
+                )
+            except BaseException:
+                for fd in reversed(created):
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                raise
+            cache.descriptors = {"binary": executable, "wasm": wasm_fd, "proving_key": key_fd}
+            return dict(cache.descriptors)
 
     @classmethod
     def load(cls, javascript, *, binary, binary_sha256, cpus=None):
@@ -287,18 +356,12 @@ class PilotNativeProver:
             raise PilotProvingError("proving_input_limit")
         try:
             async with asyncio.timeout(timeout):
+                deadline = asyncio.get_running_loop().time() + timeout
+                snapshots = self._cached_snapshots()
                 with (
                     _memory_files() as fds,
                     tempfile.TemporaryDirectory(prefix="clearproof-native-runtime-") as directory,
                 ):
-                    executable = _snapshot(self.binary, self.binary_sha256, MAX_BINARY, fds, executable=True)
-                    artifacts = self.verifier.artifacts.manifest
-                    files = {}
-                    for name, maximum in (("wasm", MAX_KEY), ("proving_key", MAX_KEY)):
-                        entry = getattr(artifacts, name)
-                        files[name] = _snapshot(
-                            self.javascript.root / entry.filename, entry.sha256, maximum, fds, size=entry.size
-                        )
                     private = {name: _private_file(fds) for name in ("witness", "proof", "public")}
                     script = Path(directory) / "runtime.cjs"
                     script.write_bytes(self.verifier.bundle + b"\n" + _RUNNER.encode("ascii"))
@@ -307,11 +370,15 @@ class PilotNativeProver:
                         f"--max-old-space-size={self.javascript.heap_mb}",
                         str(script),
                     ]
-                    pins = {"mode": "witness", "wasm": files["wasm"], "witness": private["witness"]}
+                    pins = {
+                        "mode": "witness",
+                        "wasm": f"/proc/self/fd/{snapshots['wasm']}",
+                        "witness": private["witness"],
+                    }
                     if (
                         await _run(
                             [*node_command, json.dumps(pins)],
-                            descriptors=[files["wasm"], private["witness"]],
+                            descriptors=[snapshots["wasm"], private["witness"]],
                             cpus=self.cpus,
                             directory=directory,
                             payload=payload,
@@ -324,11 +391,11 @@ class PilotNativeProver:
                     _seal(private["witness"])
                     await _run(
                         [
-                            f"/proc/self/fd/{executable}",
-                            f"/proc/self/fd/{files['proving_key']}",
+                            f"/proc/self/fd/{snapshots['binary']}",
+                            f"/proc/self/fd/{snapshots['proving_key']}",
                             *(f"/proc/self/fd/{private[name]}" for name in ("witness", "proof", "public")),
                         ],
-                        descriptors=[executable, files["proving_key"], *private.values()],
+                        descriptors=[snapshots["binary"], snapshots["proving_key"], *private.values()],
                         cpus=self.cpus,
                         directory=directory,
                     )
@@ -345,20 +412,24 @@ class PilotNativeProver:
                     actual = public_signals(strict_json(_read(private["public"], 2048), limit=2048))
                     if actual != expected:
                         raise PilotProvingError("proving_signal_mismatch")
-                    verified = await _run(
-                        [*node_command, json.dumps({"mode": "verify"})],
-                        descriptors=[],
-                        cpus=self.cpus,
-                        directory=directory,
-                        payload=json.dumps(
-                            {
-                                "proof": proof,
-                                "signals": actual,
-                                "key": strict_json(self.verifier.artifacts.verification_key_bytes),
-                            }
-                        ).encode("ascii"),
-                    )
-                    if verified != b"1":
+                    remaining = max(1, min(60, math.ceil(deadline - asyncio.get_running_loop().time())))
+                    try:
+                        inspection = await self.verifier.inspect(
+                            encoded,
+                            actual,
+                            expected_signals=expected,
+                            timeout=remaining,
+                        )
+                    except PairingCapacityExceeded:
+                        raise PilotProvingError("pairing_capacity_exceeded") from None
+                    except ProofInspectionError as exc:
+                        code = str(exc)
+                        if code == "pairing_timeout":
+                            raise PilotProvingError("proving_timeout") from None
+                        if code == "pairing_runtime_unavailable":
+                            raise PilotProvingError("native_runtime_unavailable") from None
+                        raise PilotProvingError("native_pairing_failed") from None
+                    if not inspection.cryptographic_valid:
                         raise PilotProvingError("native_pairing_failed")
                     return ProvingResult(encoded, actual)
         except TimeoutError:

@@ -476,17 +476,26 @@ async def test_bundle_is_written_once_and_workers_are_reused(tmp_path, artifacts
     source = b'const snarkjs={groth16:{verify:async(k,s)=>s[0]==="0"}};'
     verifier = runtime(tmp_path, artifacts, source)
     script = verifier._script
-    assert list(verifier._directory.iterdir()) == [script]
+    vkey = verifier._directory / "vkey.json"
+    assert sorted(p.name for p in verifier._directory.iterdir()) == ["runtime.cjs", "vkey.json"]
+    assert (vkey.stat().st_mode & 0o777) == 0o600
     script_bytes = script.read_bytes()
+    vkey_bytes = vkey.read_bytes()
     assert script_bytes.startswith(source) and b"readline.createInterface" in script_bytes
-    stage = (script.stat().st_ino, script.stat().st_size, hashlib.sha256(script_bytes).hexdigest())
+    stage = (
+        (script.stat().st_ino, script.stat().st_size, hashlib.sha256(script_bytes).hexdigest()),
+        (vkey.stat().st_ino, vkey.stat().st_size, hashlib.sha256(vkey_bytes).hexdigest()),
+    )
 
     first = await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["0"] * 8, expected_signals=["0"] * 8)
     second = await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["1"] * 8, expected_signals=["1"] * 8)
     assert (first.cryptographic_valid, second.cryptographic_valid) == (True, False)
     assert len(spawned) == 1
-    assert (script.stat().st_ino, script.stat().st_size, hashlib.sha256(script.read_bytes()).hexdigest()) == stage
-    assert list(verifier._directory.iterdir()) == [script]
+    assert (
+        (script.stat().st_ino, script.stat().st_size, hashlib.sha256(script.read_bytes()).hexdigest()),
+        (vkey.stat().st_ino, vkey.stat().st_size, hashlib.sha256(vkey.read_bytes()).hexdigest()),
+    ) == stage
+    assert sorted(p.name for p in verifier._directory.iterdir()) == ["runtime.cjs", "vkey.json"]
     await verifier.aclose()
     assert not verifier._directory.exists()
 
@@ -581,11 +590,45 @@ async def test_exchange_treats_stream_limit_and_eof_as_runtime_failure(tmp_path,
 
 async def test_oversized_payload_fails_before_spawn(tmp_path, artifacts, monkeypatch):
     verifier = runtime(tmp_path, artifacts, b"const snarkjs={groth16:{verify:async()=>true}};")
-    # strict_json caps the raw key at 64 KiB; widen only this projection to cross the line limit.
-    monkeypatch.setattr(pv, "strict_json", lambda _raw, **_kw: {"padding": "x" * MAX_PAIRING_PAYLOAD})
+    monkeypatch.setattr(pv.PilotProof, "model_dump", lambda *_args, **_kw: {"padding": "x" * MAX_PAIRING_PAYLOAD})
     with pytest.raises(ProofInspectionError, match="^pairing_runtime_failed$"):
         await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["0"] * 8, expected_signals=["0"] * 8)
     assert verifier.runtime_processes() == ()
+
+
+async def test_startup_vkey_is_loaded_once_and_omitted_from_per_proof_stdin(tmp_path, artifacts, monkeypatch):
+    key_artifacts = InspectedArtifacts(artifacts.manifest, b'{"vk_tag":"pinned"}')
+    verifier = runtime(
+        tmp_path,
+        key_artifacts,
+        b'const snarkjs={groth16:{verify:async(k,s)=>k.vk_tag==="pinned"&&s[0]==="0"}};',
+    )
+    sent: list[bytes] = []
+    original_exchange = pv.PilotPairingVerifier._exchange
+
+    async def capture_exchange(self, worker, payload, timeout):
+        sent.append(payload)
+        return await original_exchange(self, worker, payload, timeout)
+
+    monkeypatch.setattr(pv.PilotPairingVerifier, "_exchange", capture_exchange)
+    # Fail if inspect() tries to re-parse verification_key_bytes via strict_json on the hot path.
+    original_strict_json = pv.strict_json
+
+    def guard_strict_json(raw, **kwargs):
+        if raw == key_artifacts.verification_key_bytes:
+            raise AssertionError("unexpected strict_json on verification_key_bytes")
+        return original_strict_json(raw, **kwargs)
+
+    monkeypatch.setattr(pv, "strict_json", guard_strict_json)
+
+    first = await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["0"] * 8, expected_signals=["0"] * 8)
+    second = await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["1"] * 8, expected_signals=["1"] * 8)
+    assert (first.cryptographic_valid, second.cryptographic_valid) == (True, False)
+    assert len(sent) == 2
+    for payload in sent:
+        decoded = json.loads(payload)
+        assert set(decoded) == {"signals", "proof"}
+    await verifier.aclose()
 
 
 async def test_configured_limit_rebuilds_the_shared_pool(tmp_path, artifacts, monkeypatch):
