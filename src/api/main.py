@@ -25,6 +25,7 @@ from src.api.config import (
 )
 from src.api.routes.auth import router as auth_router
 from src.api.routes.authorization import router as authorization_router
+from src.api.routes.bilateral import router as bilateral_router
 from src.api.routes.credential import router as credential_router
 from src.api.routes.discovery import HpkePublicKeyCache
 from src.api.routes.discovery import router as discovery_router
@@ -245,6 +246,7 @@ def create_app() -> FastAPI:
     app.include_router(authorization_router)
     app.include_router(trust_profiles_router)
     app.include_router(transfer_sessions_router)
+    app.include_router(bilateral_router)
     app.include_router(usage_router)
     app.include_router(events_router)
     app.include_router(fireblocks_router)

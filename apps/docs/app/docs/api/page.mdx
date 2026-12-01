@@ -39,6 +39,7 @@ Protected routes require the configured authentication (`api-key`, `jwt`, or `si
 | `GET /pilot/readiness/{capability}/{target_id}` | Tenant-scoped configuration preflight for `inspection` or `proving`; no proof work or consumption |
 | `POST /pilot/profiles`, `/pilot/profiles/read` | Create, update or read encrypted tenant trust profiles |
 | `POST /pilot/sessions`, `/pilot/sessions/read` | Create or inspect dynamic per-transfer sessions bound to a tenant trust profile |
+| `POST /pilot/bilateral/send`, `/pilot/bilateral/receive` | Deliver or receive signed peer-to-peer HTTP TRP-v3 `pilot-transfer-v3` evidence and HPKE v2 envelopes |
 
 Proving jobs require explicit `proof:generate`, `policy:read` and `evidence:decrypt` roles, PostgreSQL and an independently configured worker. The API does not start a prover. Queue limits apply across workers; a full queue returns `429` with `Retry-After`. A running cancellation keeps its slot until cleanup is acknowledged. Completed results are rechecked against current enrollment, policy, approved roots and time before retrieval; completion never consumes authorization. See the [proving jobs runbook](https://github.com/repfigit/clearproof/blob/main/docs/operations/pilot-proving-jobs.md) for configuration, retry and recovery.
 

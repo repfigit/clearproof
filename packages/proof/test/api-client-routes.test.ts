@@ -31,6 +31,8 @@ const EXPECTED_ROUTES = [
   '/pilot/profiles/read',
   '/pilot/sessions',
   '/pilot/sessions/read',
+  '/pilot/bilateral/send',
+  '/pilot/bilateral/receive',
   '/wallet/ownership/challenge',
   '/wallet/ownership/verify',
   '/wallet/ownership/attestations/{attestation_id}',

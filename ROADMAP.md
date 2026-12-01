@@ -10,6 +10,7 @@ The next bounded delivery is governed by the [adoption pilot implementation plan
 - Follow-on gates F1–F5 (external credentials, re-screening, trusted distribution, live paid pilot, production authorization) are all open. None has met its start condition.
 - The Phase 0–5 checklists below predate the pilot and have not been reconciled item by item. For implemented capability, trust the plan's execution log and the README.
 - **2026-12-01 Sprint 1 runtime upgrade (unreleased on `0.8.0` checkout):** Added encrypted PostgreSQL tenant trust profiles (`/pilot/profiles`, `/pilot/profiles/read`), dynamic per-transfer sessions (`/pilot/sessions`, `/pilot/sessions/read`) composed with operator-pinned runtimes (`PILOT_RUNTIME_FACTORY`), optional startup `WalletOwnershipConfig`, unified `CIRCUIT_ARTIFACTS_DIR`/`ZK_ARTIFACTS_DIR` artifact lookup, wired `/metrics` counters, and removed the unused `zk` (`ezkl`/`torch`/`onnx`) extra.
+- **2026-12-01 Sprint 2 bilateral interop upgrade (unreleased on `0.8.0` checkout):** Added signed networked HTTP TRP-v3 bilateral protocol & transport (`/pilot/bilateral/send`, `/pilot/bilateral/receive` with `.well-known` HPKE verification, Ed25519 peer auth, HPKE v2 decryption and durable counterparty event ingestion), upgraded gRPC TRISA to carry `pilot-transfer-v3` evidence envelopes with `ConfirmAddress` handler, certificate-derived `KeyExchange.not_after`, and populated `public_key_signature`, and added Ed25519 VP signing/verification to `TAIP10Bridge`.
 
 ## Positioning
 

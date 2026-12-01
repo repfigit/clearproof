@@ -433,6 +433,12 @@ pilot_profiles_limiter = PrincipalRateLimiter(
 pilot_sessions_limiter = PrincipalRateLimiter(
     max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_SESSIONS"
 )
+pilot_bilateral_limiter = PrincipalRateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_BILATERAL"
+)
+pilot_bilateral_receive_limiter = RateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_BILATERAL_RECEIVE"
+)
 
 # Wallet ownership routes (challenge/verify/recheck invoke crypto + optional RPC)
 wallet_ownership_limiter = PrincipalRateLimiter(
@@ -453,6 +459,8 @@ ALL_LIMITERS: tuple[RateLimiter, ...] = (
     pilot_usage_limiter,
     pilot_profiles_limiter,
     pilot_sessions_limiter,
+    pilot_bilateral_limiter,
+    pilot_bilateral_receive_limiter,
     wallet_ownership_limiter,
 )
 
