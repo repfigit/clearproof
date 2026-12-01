@@ -345,7 +345,7 @@ def _get_db(app) -> Optional[Database]:
 
 
 async def _transfers_last_24h(db: Optional[Database], commitment: str) -> int:
-    if db is None or not db.is_ready:
+    if db is None or not getattr(db, "is_ready", False):
         return 0
     cutoff = int(time.time()) - 86400
     try:

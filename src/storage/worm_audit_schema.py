@@ -1,7 +1,7 @@
 """PostgreSQL schema for tenant-scoped append-only (WORM) hash-chained audit ledger."""
 
 WORM_AUDIT_MIGRATION = """
-CREATE TABLE pilot_worm_audit (
+CREATE TABLE IF NOT EXISTS pilot_worm_audit (
     tenant_id TEXT NOT NULL,
     sequence BIGINT NOT NULL CHECK (sequence BETWEEN 1 AND 9007199254740991),
     entry_id TEXT NOT NULL CHECK (entry_id ~ '^[0-9a-f]{64}$' AND length(entry_id) = 64),
@@ -25,6 +25,7 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+DROP TRIGGER IF EXISTS pilot_worm_audit_no_update_delete ON pilot_worm_audit;
 CREATE TRIGGER pilot_worm_audit_no_update_delete
     BEFORE UPDATE OR DELETE ON pilot_worm_audit
     FOR EACH ROW EXECUTE FUNCTION prevent_pilot_worm_audit_mutation();

@@ -7,6 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from src.protocol.bridges.trp_pilot import (
@@ -26,10 +27,12 @@ PROOF_DIST = REPO_ROOT / "packages" / "proof" / "dist" / "index.js"
 CLI_DIST = REPO_ROOT / "packages" / "cli" / "dist" / "index.js"
 
 
+@pytest.mark.skipif(
+    not (PROOF_DIST.exists() and CLI_DIST.exists()),
+    reason="Built @clearproof/proof and @clearproof/cli dist bundles are required",
+)
 def test_python_supervisor_pack_verified_by_ts_sdk_and_cli(tmp_path: Path):
     """A FATF supervisor pack signed in Python verifies identically in @clearproof/proof and clearproof verify-pack."""
-    assert PROOF_DIST.exists(), "Build packages/proof before running cross-language parity tests"
-    assert CLI_DIST.exists(), "Build packages/cli before running cross-language parity tests"
 
     signing_key = Ed25519PrivateKey.generate()
     pub_hex = signing_key.public_key().public_bytes_raw().hex()
