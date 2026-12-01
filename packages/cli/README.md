@@ -4,7 +4,8 @@ Command-line tool for Clearproof. Nothing here is audited, and no production pro
 
 | Commands | Profile | What they do |
 | --- | --- | --- |
-| `inspect-current`, `authorize-current`, `observation`, `policy diff`, `investigation` | Current pilot (`pilot-transfer-v3`, 8 public signals) | Call an authenticated Clearproof API that an operator runs. The CLI does not generate or verify pilot proofs itself. |
+| `inspect-current`, `authorize-current`, `observation`, `policy diff`, `investigation` | Current pilot (`pilot-transfer-v3`, 8 public signals) | Call an authenticated Clearproof API that an operator runs. |
+| `verify-pack`, `sandbox` | Current pilot (pure Node, no Python) | Offline verification of FATF supervision evidence packs (`verify-pack`) and turnkey two-VASP TRP-v3 + WORM supervision sandbox (`sandbox`). |
 | `doctor`, `counterparty`, `verify-history` | Current pilot | Run local/offline checks via `--python <executable>` from a source checkout (see below). |
 | `prove`, `verify`, `demo`, `explain` | Legacy demo (16 public signals) | Local snarkjs proving/verification and legacy signal explanation using artifacts you supply. Not the current profile. |
 | `help`, `recipes`, `report` | Both | Documentation, recipes and a pre-filled issue link. |

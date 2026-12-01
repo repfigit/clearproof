@@ -1,0 +1,496 @@
+/** Pure-TypeScript offline verifiers for pilot-transfer-v3 proofs, FATF supervisor packs, and TRP-v3 bilateral messages. */
+import { createHash, createPublicKey, verify as cryptoVerify } from 'node:crypto';
+import * as snarkjs from 'snarkjs';
+import { canonicalBytes, recordDigest } from './canonical.js';
+import { isFieldElementArray } from './field.js';
+import {
+  PILOT_PUBLIC_SIGNAL_COUNT,
+  PILOT_SIGNAL_INDICES,
+  PROFILE,
+  PROOF_LIFETIME_SECONDS,
+} from './generated-signals.js';
+
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+const HEX32_RE = /^[0-9a-f]{64}$/;
+const HEX64_RE = /^[0-9a-f]{128}$/;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MAX_ADDRESS_BIGINT = 1n << 160n;
+
+export const GENESIS_WORM_HASH = '0'.repeat(64);
+
+/** BSA § 5318(g)(2) anti-tipping-off and raw-PII keys strictly forbidden in external supervisor packs. */
+export const FORBIDDEN_SUPERVISOR_KEYS: ReadonlySet<string> = new Set([
+  'sar_review_flag',
+  'sar_risk_score',
+  'sar_reasons',
+  'sar_filed',
+  'sar_advisory',
+  'raw_pii',
+  'originator_name',
+  'beneficiary_name',
+  'originator_address',
+  'beneficiary_address',
+]);
+
+export interface PilotPublicSignals {
+  projectionCommitment: string;
+  authorizedIssuerRoot: string;
+  sanctionsRoot: string;
+  authorizationNullifier: string;
+  evaluatedAt: number;
+  proofExpiresAt: number;
+  domainChainId: number;
+  domainRegistry: string;
+}
+
+export interface PilotVerifyOptions {
+  expectedChainId?: number;
+  expectedRegistry?: string;
+  expectedSanctionsRoot?: string;
+  expectedAuthorizedIssuerRoot?: string;
+  expectedProjectionCommitment?: string;
+  now?: number;
+}
+
+export interface PilotVerifyResult {
+  valid: boolean;
+  proofValid: boolean;
+  profile: typeof PROFILE;
+  signals: PilotPublicSignals | null;
+  rejectionReasons: string[];
+}
+
+export interface WormAuditEntryHashInput {
+  tenant_id: string;
+  sequence: number;
+  prev_hash: string;
+  event_type: string;
+  actor_id: string;
+  transfer_ref: string;
+  occurred_at: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface OfflineVerificationResult {
+  valid: boolean;
+  reasons: string[];
+}
+
+export interface BilateralRequestVerifyOptions {
+  expectedSenderDid?: string;
+  expectedRecipientDid?: string;
+  now?: number;
+}
+
+export interface BilateralResponseVerifyOptions {
+  expectedRequestId?: string;
+  expectedReceiptId?: string;
+  expectedResponderDid?: string;
+  now?: number;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+function derivedKeyId(domain: string, publicKeyHex: string): string {
+  if (!HEX32_RE.test(publicKeyHex)) throw new Error('Ed25519 public key must be 64 lowercase hex characters');
+  return createHash('sha256')
+    .update(domain, 'ascii')
+    .update(Buffer.from([0]))
+    .update(Buffer.from(publicKeyHex, 'hex'))
+    .digest('hex');
+}
+
+function verifyEd25519Hex(publicKeyHex: string, message: Buffer, signatureHex: string): boolean {
+  if (!HEX32_RE.test(publicKeyHex) || !HEX64_RE.test(signatureHex)) return false;
+  const spki = Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(publicKeyHex, 'hex')]);
+  const key = createPublicKey({ key: spki, format: 'der', type: 'spki' });
+  return cryptoVerify(null, message, key, Buffer.from(signatureHex, 'hex'));
+}
+
+/** Parse and range-validate the 8 public signals of the `pilot-transfer-v3` Groth16 circuit. */
+export function parsePilotPublicSignals(publicSignals: unknown): PilotPublicSignals | null {
+  if (!isFieldElementArray(publicSignals, PILOT_PUBLIC_SIGNAL_COUNT)) return null;
+  const evaluatedAtBig = BigInt(publicSignals[PILOT_SIGNAL_INDICES.evaluated_at]);
+  const expiresAtBig = BigInt(publicSignals[PILOT_SIGNAL_INDICES.proof_expires_at]);
+  const chainIdBig = BigInt(publicSignals[PILOT_SIGNAL_INDICES.domain_chain_id]);
+  const registryBig = BigInt(publicSignals[PILOT_SIGNAL_INDICES.domain_registry]);
+  if (
+    evaluatedAtBig > MAX_SAFE_BIGINT ||
+    expiresAtBig > MAX_SAFE_BIGINT ||
+    chainIdBig > MAX_SAFE_BIGINT ||
+    registryBig >= MAX_ADDRESS_BIGINT
+  ) {
+    return null;
+  }
+  return {
+    projectionCommitment: publicSignals[PILOT_SIGNAL_INDICES.projection_commitment],
+    authorizedIssuerRoot: publicSignals[PILOT_SIGNAL_INDICES.authorized_issuer_root],
+    sanctionsRoot: publicSignals[PILOT_SIGNAL_INDICES.sanctions_root],
+    authorizationNullifier: publicSignals[PILOT_SIGNAL_INDICES.authorization_nullifier],
+    evaluatedAt: Number(evaluatedAtBig),
+    proofExpiresAt: Number(expiresAtBig),
+    domainChainId: Number(chainIdBig),
+    domainRegistry: `0x${registryBig.toString(16).padStart(40, '0')}`,
+  };
+}
+
+/** Pure-TypeScript `pilot-transfer-v3` Groth16 verifier with domain, root, nullifier, and lifetime binding. */
+export async function verifyPilotProof(
+  proof: unknown,
+  publicSignals: unknown,
+  verificationKey: unknown,
+  options: PilotVerifyOptions = {},
+): Promise<PilotVerifyResult> {
+  if (!Array.isArray(publicSignals) || publicSignals.length !== PILOT_PUBLIC_SIGNAL_COUNT) {
+    return { valid: false, proofValid: false, profile: PROFILE, signals: null, rejectionReasons: ['invalid_signal_count'] };
+  }
+  if (!isFieldElementArray(publicSignals)) {
+    return { valid: false, proofValid: false, profile: PROFILE, signals: null, rejectionReasons: ['malformed_public_signals'] };
+  }
+  const signals = parsePilotPublicSignals(publicSignals);
+  if (signals === null) {
+    return { valid: false, proofValid: false, profile: PROFILE, signals: null, rejectionReasons: ['invalid_signal_bounds'] };
+  }
+  if (!isPlainObject(proof) || !isPlainObject(verificationKey)) {
+    return { valid: false, proofValid: false, profile: PROFILE, signals, rejectionReasons: ['invalid_proof_or_vkey'] };
+  }
+
+  const proofValid = await snarkjs.groth16.verify(verificationKey, publicSignals, proof);
+  const rejectionReasons: string[] = [];
+  if (!proofValid) rejectionReasons.push('groth16_invalid');
+  if (signals.authorizationNullifier === '0') rejectionReasons.push('zero_nullifier');
+  if (
+    signals.evaluatedAt <= 0 ||
+    signals.proofExpiresAt <= signals.evaluatedAt ||
+    signals.proofExpiresAt - signals.evaluatedAt > PROOF_LIFETIME_SECONDS
+  ) {
+    rejectionReasons.push('invalid_proof_window');
+  }
+  if (options.now !== undefined) {
+    if (options.now < signals.evaluatedAt) rejectionReasons.push('proof_not_yet_valid');
+    if (options.now > signals.proofExpiresAt) rejectionReasons.push('proof_expired');
+  }
+  if (options.expectedChainId !== undefined && signals.domainChainId !== options.expectedChainId) {
+    rejectionReasons.push('chain_id_mismatch');
+  }
+  if (
+    options.expectedRegistry !== undefined &&
+    signals.domainRegistry !== options.expectedRegistry.toLowerCase()
+  ) {
+    rejectionReasons.push('registry_mismatch');
+  }
+  if (
+    options.expectedSanctionsRoot !== undefined &&
+    signals.sanctionsRoot !== options.expectedSanctionsRoot
+  ) {
+    rejectionReasons.push('sanctions_root_mismatch');
+  }
+  if (
+    options.expectedAuthorizedIssuerRoot !== undefined &&
+    signals.authorizedIssuerRoot !== options.expectedAuthorizedIssuerRoot
+  ) {
+    rejectionReasons.push('issuer_root_mismatch');
+  }
+  if (
+    options.expectedProjectionCommitment !== undefined &&
+    signals.projectionCommitment !== options.expectedProjectionCommitment
+  ) {
+    rejectionReasons.push('projection_commitment_mismatch');
+  }
+
+  return {
+    valid: rejectionReasons.length === 0,
+    proofValid,
+    profile: PROFILE,
+    signals,
+    rejectionReasons,
+  };
+}
+
+/** Derive the canonical 64-hex WORM checkpoint key ID from a raw 32-byte Ed25519 public key (hex). */
+export function wormCheckpointKeyId(publicKeyHex: string): string {
+  return derivedKeyId('clearproof/worm-checkpoint-key/v1', publicKeyHex);
+}
+
+/** Derive the canonical 64-hex TRP-v3 bilateral peer key ID from a raw 32-byte Ed25519 public key (hex). */
+export function bilateralKeyId(publicKeyHex: string): string {
+  return derivedKeyId('clearproof/bilateral-peer-key/v1', publicKeyHex);
+}
+
+/** Compute the domain-separated SHA-256 hash of a WORM audit entry (byte-for-byte identical to Python). */
+export function computeWormEntryHash(entry: WormAuditEntryHashInput): string {
+  return recordDigest('clearproof/worm-audit-entry/v1', {
+    tenant_id: entry.tenant_id,
+    sequence: entry.sequence,
+    prev_hash: entry.prev_hash,
+    event_type: entry.event_type,
+    actor_id: entry.actor_id,
+    transfer_ref: entry.transfer_ref,
+    occurred_at: entry.occurred_at,
+    metadata: entry.metadata,
+  });
+}
+
+/** Recursively check whether a JSON structure contains any BSA § 5318(g)(2) SAR or raw-PII keys. */
+export function containsForbiddenSupervisorKeys(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsForbiddenSupervisorKeys);
+  if (isPlainObject(value)) {
+    for (const [key, item] of Object.entries(value)) {
+      if (FORBIDDEN_SUPERVISOR_KEYS.has(key) || containsForbiddenSupervisorKeys(item)) return true;
+    }
+  }
+  return false;
+}
+
+/** Verify a signed WORM audit checkpoint offline against an Ed25519 public key (64 lowercase hex). */
+export function verifyWormCheckpointOffline(checkpoint: unknown, publicKeyHex: string): boolean {
+  if (!isPlainObject(checkpoint) || !HEX32_RE.test(publicKeyHex)) return false;
+  if (
+    checkpoint.schema_version !== 'clearproof-worm-checkpoint-v1' ||
+    typeof checkpoint.tenant_id !== 'string' ||
+    checkpoint.tenant_id.length === 0 ||
+    !isPositiveSafeInt(checkpoint.from_sequence) ||
+    !isPositiveSafeInt(checkpoint.to_sequence) ||
+    !isPositiveSafeInt(checkpoint.entry_count) ||
+    typeof checkpoint.head_hash !== 'string' ||
+    !HEX32_RE.test(checkpoint.head_hash) ||
+    !isNonNegativeSafeInt(checkpoint.signed_at) ||
+    typeof checkpoint.key_id !== 'string' ||
+    typeof checkpoint.signature !== 'string'
+  ) {
+    return false;
+  }
+  if (checkpoint.key_id !== wormCheckpointKeyId(publicKeyHex)) return false;
+  const unsigned: Record<string, unknown> = {
+    schema_version: checkpoint.schema_version,
+    tenant_id: checkpoint.tenant_id,
+    from_sequence: checkpoint.from_sequence,
+    to_sequence: checkpoint.to_sequence,
+    entry_count: checkpoint.entry_count,
+    head_hash: checkpoint.head_hash,
+    signed_at: checkpoint.signed_at,
+    key_id: checkpoint.key_id,
+  };
+  const message = Buffer.concat([Buffer.from('clearproof/worm-checkpoint/v1\0', 'ascii'), canonicalBytes(unsigned)]);
+  return verifyEd25519Hex(publicKeyHex, message, checkpoint.signature);
+}
+
+/**
+ * Verify a FATF Supervision evidence pack (`clearproof-supervisor-evidence-pack-v1`) completely offline
+ * in pure Node/TypeScript (checksums, BSA § 5318(g)(2) SAR redaction, hash chain, and Ed25519 checkpoint).
+ */
+export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string): OfflineVerificationResult {
+  if (!isPlainObject(pack) || pack.schema_version !== 'clearproof-supervisor-evidence-pack-v1') {
+    return { valid: false, reasons: ['invalid_schema'] };
+  }
+  const { entries, csv, checksums, checkpoint, tenant_id: tenantId } = pack;
+  if (
+    !Array.isArray(entries) ||
+    entries.length === 0 ||
+    typeof csv !== 'string' ||
+    !isPlainObject(checksums) ||
+    !isPlainObject(checkpoint) ||
+    typeof tenantId !== 'string' ||
+    tenantId.length === 0
+  ) {
+    return { valid: false, reasons: ['malformed_pack'] };
+  }
+
+  const reasons: string[] = [];
+  let computedEntriesSha = '';
+  try {
+    computedEntriesSha = createHash('sha256').update(canonicalBytes(entries)).digest('hex');
+  } catch {
+    computedEntriesSha = '';
+  }
+  if (computedEntriesSha !== checksums.entries_sha256) reasons.push('entries_checksum_mismatch');
+
+  const computedCsvSha = createHash('sha256').update(Buffer.from(csv, 'utf8')).digest('hex');
+  if (computedCsvSha !== checksums.csv_sha256) reasons.push('csv_checksum_mismatch');
+
+  if (containsForbiddenSupervisorKeys(entries)) reasons.push('forbidden_sar_or_pii_key_present');
+
+  if (!verifyWormCheckpointOffline(checkpoint, publicKeyHex)) reasons.push('invalid_checkpoint_signature');
+  if (checkpoint.tenant_id !== tenantId) reasons.push('checkpoint_tenant_mismatch');
+
+  let expectedPrev = GENESIS_WORM_HASH;
+  let expectedSeq = 1;
+  for (const rawEntry of entries) {
+    if (
+      !isPlainObject(rawEntry) ||
+      rawEntry.sequence !== expectedSeq ||
+      rawEntry.prev_hash !== expectedPrev ||
+      typeof rawEntry.entry_hash !== 'string'
+    ) {
+      reasons.push('broken_hash_chain');
+      break;
+    }
+    if (!rawEntry.metadata_redacted) {
+      if (
+        typeof rawEntry.event_type !== 'string' ||
+        typeof rawEntry.actor_id !== 'string' ||
+        typeof rawEntry.transfer_ref !== 'string' ||
+        !isNonNegativeSafeInt(rawEntry.occurred_at) ||
+        !isPlainObject(rawEntry.metadata)
+      ) {
+        reasons.push('entry_hash_mismatch');
+        break;
+      }
+      let recomputed = '';
+      try {
+        recomputed = computeWormEntryHash({
+          tenant_id: tenantId,
+          sequence: rawEntry.sequence,
+          prev_hash: rawEntry.prev_hash,
+          event_type: rawEntry.event_type,
+          actor_id: rawEntry.actor_id,
+          transfer_ref: rawEntry.transfer_ref,
+          occurred_at: rawEntry.occurred_at,
+          metadata: rawEntry.metadata,
+        });
+      } catch {
+        recomputed = '';
+      }
+      if (recomputed !== rawEntry.entry_hash) {
+        reasons.push('entry_hash_mismatch');
+        break;
+      }
+    }
+    expectedPrev = rawEntry.entry_hash;
+    expectedSeq += 1;
+  }
+
+  if (entries.length === checkpoint.entry_count && expectedPrev !== checkpoint.head_hash) {
+    reasons.push('head_hash_mismatch');
+  }
+
+  return { valid: reasons.length === 0, reasons };
+}
+
+/** Verify a signed HTTP TRP-v3 bilateral request offline against the sender VASP's Ed25519 public key. */
+export function verifyBilateralRequestOffline(
+  request: unknown,
+  senderPublicKeyHex: string,
+  options: BilateralRequestVerifyOptions = {},
+): OfflineVerificationResult {
+  if (!isPlainObject(request) || request.schema_version !== 'clearproof-trp-pilot-request-v3') {
+    return { valid: false, reasons: ['invalid_schema'] };
+  }
+  if (
+    request.profile !== 'clearproof-trp-pilot-v3' ||
+    request.trp_version !== '3.1.0' ||
+    typeof request.request_id !== 'string' ||
+    typeof request.sender_did !== 'string' ||
+    typeof request.recipient_did !== 'string' ||
+    !isNonNegativeSafeInt(request.sent_at) ||
+    typeof request.key_id !== 'string' ||
+    !isPlainObject(request.payload) ||
+    typeof request.signature !== 'string'
+  ) {
+    return { valid: false, reasons: ['malformed_request'] };
+  }
+
+  const reasons: string[] = [];
+  if (recordDigest('clearproof/trp-pilot-payload/v3', request.payload) !== request.request_id) {
+    reasons.push('payload_digest_mismatch');
+  }
+  if (!HEX32_RE.test(senderPublicKeyHex) || request.key_id !== bilateralKeyId(senderPublicKeyHex)) {
+    reasons.push('key_id_mismatch');
+  } else {
+    const unsigned = {
+      schema_version: request.schema_version,
+      profile: request.profile,
+      trp_version: request.trp_version,
+      request_id: request.request_id,
+      sender_did: request.sender_did,
+      recipient_did: request.recipient_did,
+      sent_at: request.sent_at,
+      key_id: request.key_id,
+      payload: request.payload,
+    };
+    const msg = Buffer.concat([Buffer.from('clearproof/trp-pilot-request/v3\0', 'ascii'), canonicalBytes(unsigned)]);
+    if (!verifyEd25519Hex(senderPublicKeyHex, msg, request.signature)) reasons.push('invalid_signature');
+  }
+
+  if (options.expectedSenderDid !== undefined && request.sender_did !== options.expectedSenderDid) {
+    reasons.push('sender_did_mismatch');
+  }
+  if (options.expectedRecipientDid !== undefined && request.recipient_did !== options.expectedRecipientDid) {
+    reasons.push('recipient_did_mismatch');
+  }
+  if (options.now !== undefined && request.sent_at > options.now) {
+    reasons.push('sent_in_future');
+  }
+  return { valid: reasons.length === 0, reasons };
+}
+
+/** Verify a signed HTTP TRP-v3 bilateral response offline against the responder VASP's Ed25519 public key. */
+export function verifyBilateralResponseOffline(
+  response: unknown,
+  responderPublicKeyHex: string,
+  options: BilateralResponseVerifyOptions = {},
+): OfflineVerificationResult {
+  if (!isPlainObject(response) || response.schema_version !== 'clearproof-trp-pilot-response-v3') {
+    return { valid: false, reasons: ['invalid_schema'] };
+  }
+  if (
+    response.profile !== 'clearproof-trp-pilot-v3' ||
+    response.trp_version !== '3.1.0' ||
+    typeof response.request_id !== 'string' ||
+    typeof response.receipt_id !== 'string' ||
+    typeof response.responder_did !== 'string' ||
+    typeof response.sender_did !== 'string' ||
+    !isNonNegativeSafeInt(response.responded_at) ||
+    typeof response.key_id !== 'string' ||
+    typeof response.outcome !== 'string' ||
+    typeof response.reason !== 'string' ||
+    typeof response.signature !== 'string'
+  ) {
+    return { valid: false, reasons: ['malformed_response'] };
+  }
+
+  const reasons: string[] = [];
+  if (!HEX32_RE.test(responderPublicKeyHex) || response.key_id !== bilateralKeyId(responderPublicKeyHex)) {
+    reasons.push('key_id_mismatch');
+  } else {
+    const unsigned = {
+      schema_version: response.schema_version,
+      profile: response.profile,
+      trp_version: response.trp_version,
+      request_id: response.request_id,
+      receipt_id: response.receipt_id,
+      responder_did: response.responder_did,
+      sender_did: response.sender_did,
+      responded_at: response.responded_at,
+      key_id: response.key_id,
+      outcome: response.outcome,
+      reason: response.reason,
+    };
+    const msg = Buffer.concat([Buffer.from('clearproof/trp-pilot-response/v3\0', 'ascii'), canonicalBytes(unsigned)]);
+    if (!verifyEd25519Hex(responderPublicKeyHex, msg, response.signature)) reasons.push('invalid_signature');
+  }
+
+  if (options.expectedRequestId !== undefined && response.request_id !== options.expectedRequestId) {
+    reasons.push('request_id_mismatch');
+  }
+  if (options.expectedReceiptId !== undefined && response.receipt_id !== options.expectedReceiptId) {
+    reasons.push('receipt_id_mismatch');
+  }
+  if (options.expectedResponderDid !== undefined && response.responder_did !== options.expectedResponderDid) {
+    reasons.push('responder_did_mismatch');
+  }
+  if (options.now !== undefined && response.responded_at > options.now) {
+    reasons.push('responded_in_future');
+  }
+  return { valid: reasons.length === 0, reasons };
+}

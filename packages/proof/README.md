@@ -4,11 +4,12 @@ TypeScript SDK for Clearproof. Nothing in it is audited, and no production provi
 
 | Part | Functions | What they do |
 | --- | --- | --- |
-| Current pilot profile (`pilot-transfer-v3`, 8 public signals) | `inspectCurrentProof`, `authorizeCurrentProof`, `createObservation`, `readObservation`, `listObservations`, `reportObservationCohort`, `requestReport`, `reportEndpoint` | HTTP clients for a Clearproof API that an operator runs. They do not generate or verify a proof locally. They check the response schema, profile and digests; the selected API is the trust boundary. |
+| Current pilot API clients (`pilot-transfer-v3`, 8 public signals) | `inspectCurrentProof`, `authorizeCurrentProof`, `createObservation`, `readObservation`, `listObservations`, `reportObservationCohort`, `requestReport`, `reportEndpoint` | HTTP clients for a Clearproof API that an operator runs. They check the response schema, profile and digests; the selected API is the trust boundary. |
+| Offline pure-TypeScript verifiers (`pilot-transfer-v3`, WORM packs, TRP-v3) | `parsePilotPublicSignals`, `verifyPilotProof`, `verifyWormCheckpointOffline`, `verifySupervisorPackOffline`, `verifyBilateralRequestOffline`, `verifyBilateralResponseOffline`, `computeWormEntryHash`, `containsForbiddenSupervisorKeys`, `wormCheckpointKeyId`, `bilateralKeyId` | Standalone Node/TypeScript verification with zero Python runtime required: `pilot-transfer-v3` Groth16 pairing + signal/domain/lifetime checks, FATF supervisor evidence pack verification (checksums, BSA § 5318(g)(2) SAR anti-tipping-off redaction, hash chain, Ed25519 checkpoint), and signed TRP-v3 bilateral request/response verification. |
 | Legacy demo profile (16 public signals) | `generateProof`, `verifyProof` | Local Groth16 proving and verification with snarkjs, using artifacts the caller supplies. Not the current profile. |
 | Helpers | `DiscoveryClient`, `discoverVASP`, `canonicalBytes`, `recordDigest`, `walletOwnershipSigningMessage`, `siweWalletOwnershipMessage`, field and threshold helpers | Counterparty discovery, canonical encoding and wallet-ownership message text. |
 
-This package has no local prover or verifier for `pilot-transfer-v3`. Pilot proofs are generated and checked by the Python gateway in the source repository.
+Pilot proof *generation* still runs through the Python gateway in the source repository; offline verification of `pilot-transfer-v3` proofs, FATF supervisor packs, and signed TRP-v3 messages runs directly in Node/TypeScript.
 
 Everything is exported from the package root. The `exports` map does not allow subpath imports.
 

@@ -44,3 +44,27 @@ export type {
   WalletOwnershipCredential,
   ExpectedWalletOwnershipContext,
 } from './wallet-ownership.js';
+
+export {
+  GENESIS_WORM_HASH,
+  FORBIDDEN_SUPERVISOR_KEYS,
+  parsePilotPublicSignals,
+  verifyPilotProof,
+  wormCheckpointKeyId,
+  bilateralKeyId,
+  computeWormEntryHash,
+  containsForbiddenSupervisorKeys,
+  verifyWormCheckpointOffline,
+  verifySupervisorPackOffline,
+  verifyBilateralRequestOffline,
+  verifyBilateralResponseOffline,
+} from './pilot-verifier.js';
+export type {
+  PilotPublicSignals,
+  PilotVerifyOptions,
+  PilotVerifyResult,
+  WormAuditEntryHashInput,
+  OfflineVerificationResult,
+  BilateralRequestVerifyOptions,
+  BilateralResponseVerifyOptions,
+} from './pilot-verifier.js';
