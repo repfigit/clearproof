@@ -36,8 +36,8 @@ async def pg_db():
         await db.close()
 
 
-async def test_pg_migration_24_and_dynamic_multi_transfer_lifecycle(pg_db):
-    # Verify migration 24 is applied
+async def test_pg_migration_29_and_dynamic_multi_transfer_lifecycle(pg_db):
+    # Verify migration 29 (and latest schema) is applied
     async with pg_db.connection() as conn:
         row = await (await conn.execute("SELECT max(version) FROM schema_migrations")).fetchone()
         assert row[0] == SCHEMA_VERSION
