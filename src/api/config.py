@@ -334,6 +334,25 @@ class WalletOwnershipConfig:
             siwe_domain=siwe_domain,
         )
 
+    @classmethod
+    def optional_from_env(cls, env: Optional[Mapping[str, str]] = None) -> Optional[WalletOwnershipConfig]:
+        """Parse wallet/enrollment chain config if any setting is present, else None.
+
+        Allows the API to boot cleanly for routes that do not require wallet
+        ownership or enrollment configuration, while failing closed at startup
+        on any partial or malformed configuration.
+        """
+        source = os.environ if env is None else env
+        keys = (
+            "PILOT_CHAIN_ID",
+            "PILOT_REGISTRY_ADDRESS",
+            "WALLET_OWNERSHIP_DELEGATION_RECHECK_SECONDS",
+            "PILOT_SIWE_DOMAIN",
+        )
+        if not any((source.get(key) or "").strip() for key in keys):
+            return None
+        return cls.from_env(source)
+
 
 def get_wallet_ownership_config(request: Optional[Request] = None) -> WalletOwnershipConfig:
     """Return ``app.state.wallet_ownership_config``, lazily resolving when absent.

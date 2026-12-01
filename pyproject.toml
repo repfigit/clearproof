@@ -26,15 +26,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# zk extra: ezkl-based zkML advisory scoring for SAR risk classification.
-# Intended use: run a trained ezkl model on transaction metadata to produce
-# a risk score (0-100) that feeds the SAR advisory workflow. Not required
-# for core ZK compliance proofs (those use the Circom/snarkjs path).
-zk = [
-    "ezkl>=15.0",
-    "torch>=2.2",
-    "onnx>=1.16",
-]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
@@ -43,7 +34,7 @@ dev = [
     "grpcio>=1.62",
     "pytest-cov>=7.1.0",
 ]
-all = ["clearproof[zk,dev]"]
+all = ["clearproof[dev]"]
 
 [build-system]
 requires = ["setuptools>=68"]

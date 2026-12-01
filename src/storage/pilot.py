@@ -47,6 +47,8 @@ _WRITE_ROLES = {
     "issuer-root": "tenant:admin",
     "sanctions-root": "tenant:admin",
     "root-source": "tenant:admin",
+    "trust-profile": "tenant:admin",
+    "transfer-session": "proof:generate",
 }
 _OPERATIONS = {
     "issue-credential": "credential:issue",
@@ -58,6 +60,8 @@ _OPERATIONS = {
     "approve-policy": "policy:approve",
     "activate-policy": "policy:activate",
     "update-root": "tenant:admin",
+    "upsert-trust-profile": "tenant:admin",
+    "create-transfer-session": "proof:generate",
 }
 
 
@@ -262,6 +266,7 @@ class PilotTransaction:
             "wallet-quota",
             "enrollment-inventory",
             "wallet-delegation-log",
+            "trust-profile",
         ):
             raise RecordConflict("Pilot record is immutable")
         revision = (row["revision"] if row else 0) + 1

@@ -115,6 +115,7 @@ async def serve():
     by the API. Signals cancel the active job and wait for its runtime cleanup.
     SQL stores queue limits; replicas cannot independently multiply them.
     """
+    from src.api.target_configuration import load_operator_runtimes
     from src.services.proving_configuration import load_proving_targets
     from src.storage.database import Database
     from src.storage.keyring import load_keyring
@@ -125,10 +126,13 @@ async def serve():
     await db.connect()
     try:
         targets = await load_proving_targets(db, cipher)
-        if not targets:
-            raise RuntimeError("Configure operator proving targets before starting a worker")
+        runtimes = await load_operator_runtimes(db, cipher)
+        if not targets and not runtimes:
+            raise RuntimeError("Configure operator proving targets or runtimes before starting a worker")
         stop = asyncio.Event()
-        task = asyncio.create_task(ProofJobWorker(ProofJobService(db, cipher, targets)).run(stop))
+        task = asyncio.create_task(
+            ProofJobWorker(ProofJobService(db, cipher, targets, runtimes=runtimes or None)).run(stop)
+        )
         loop = asyncio.get_running_loop()
 
         def shutdown():

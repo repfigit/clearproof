@@ -29,7 +29,10 @@ def service(request: Request, principal: Principal):
         raise HTTPException(status_code=503, detail="Pilot database is unavailable")
     try:
         return ProofJobService(
-            db, require_record_cipher(request), getattr(request.app.state, "pilot_proving_targets", None)
+            db,
+            require_record_cipher(request),
+            getattr(request.app.state, "pilot_proving_targets", None),
+            runtimes=getattr(request.app.state, "pilot_runtimes", None),
         )
     except (ValueError, TypeError, KeyError, RuntimeError):
         raise HTTPException(status_code=503, detail="Pilot proving configuration is unavailable") from None

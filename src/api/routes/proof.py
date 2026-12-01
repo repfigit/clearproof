@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from src.api.dependencies import get_credential_registry
 from src.api.middleware.auth import JWTAuthDependency
 from src.api.middleware.rate_limit import PrincipalRateLimiter
+from src.api.routes.health import metrics
 from src.prover.snarkjs_prover import ProverError, SnarkJSProver
 from src.registry.credential_registry import CredentialRegistry
 from src.registry.issuer_registry import IssuerRegistry
@@ -176,7 +177,8 @@ def _get_vasp_did() -> str:
 
 
 def _artifact_path(name: str) -> str:
-    return os.path.join(os.getenv("CIRCUIT_ARTIFACTS_DIR", "./artifacts"), name)
+    base = os.getenv("CIRCUIT_ARTIFACTS_DIR") or os.getenv("ZK_ARTIFACTS_DIR") or "./artifacts"
+    return os.path.join(base, name)
 
 
 def _artifact_stamp(path: str) -> Optional[tuple[int, int]]:
@@ -497,11 +499,14 @@ async def generate_proof(
     circuit_inputs = {name: str(value) if isinstance(value, int) else value for name, value in circuit_inputs.items()}
 
     # 9. Generate proof
+    prove_start = time.monotonic()
     try:
         proof_result, public_signals = await _prover.fullprove(circuit_inputs)
     except (ProverError, FileNotFoundError, RuntimeError) as exc:
         logger.error("Proof generation failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Proof generation temporarily unavailable") from exc
+    metrics.proof_generated_count += 1
+    metrics.proof_generation_total_ms += (time.monotonic() - prove_start) * 1000.0
 
     # 10. Build compliance proof
     proof_id = str(uuid.uuid4())
@@ -678,11 +683,14 @@ async def verify_proof(
     signals = request.public_signals
     values = _parse_public_signals(signals)
 
+    verify_start = time.monotonic()
     try:
         valid = await _prover.verify(request.groth16_proof, signals)
     except Exception as exc:
         logger.error("Proof verification failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Proof verification temporarily unavailable")
+    metrics.proof_verified_count += 1
+    metrics.proof_verification_total_ms += (time.monotonic() - verify_start) * 1000.0
 
     rejection_reasons: list[str] = []
     if not valid:

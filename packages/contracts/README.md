@@ -14,7 +14,7 @@ Sources are under `contracts/` and Hardhat artifacts (ABI and bytecode) under `a
 
 ## Pilot contracts (`pilot-transfer-v3`, current profile)
 
-Not deployed anywhere. There is no committed deployment record and no deployment script for them in this package. The repository's tests and local acceptance run deploy them to a local development EVM only.
+Not deployed on any public network; there is no committed deployment record for them. In a source checkout, `scripts/deploy-pilot.ts` (`make deploy-pilot NETWORK=<testnet>`) deploys `PilotGroth16Verifier`, `PilotCurrentRegistry` and `PilotRootCheckpoint` strictly to local Hardhat or `testnet: true` networks with no mainnet override, and the repository's tests and local acceptance run exercise them on a local development EVM.
 
 | Contract | Role |
 |----------|------|

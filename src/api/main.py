@@ -37,9 +37,15 @@ from src.api.routes.policy import router as policy_router
 from src.api.routes.proof import router as proof_router
 from src.api.routes.proof_jobs import router as proof_jobs_router
 from src.api.routes.readiness import router as readiness_router
+from src.api.routes.transfer_sessions import router as transfer_sessions_router
+from src.api.routes.trust_profiles import router as trust_profiles_router
 from src.api.routes.usage import router as usage_router
 from src.api.routes.wallet_ownership import router as wallet_ownership_router
-from src.api.target_configuration import load_authorization_targets, load_inspection_targets
+from src.api.target_configuration import (
+    load_authorization_targets,
+    load_inspection_targets,
+    load_operator_runtimes,
+)
 from src.auth.siwe_auth import SIWEAuth
 from src.sar.encryption import hkdf_salt
 from src.services.proving_configuration import load_proving_targets
@@ -110,7 +116,7 @@ async def lifespan(app: FastAPI):
     except (ValueError, TypeError, RuntimeError) as exc:
         raise RuntimeError("Invalid wallet ownership RPC configuration") from exc
     try:
-        wallet_ownership_config = WalletOwnershipConfig.from_env()
+        wallet_ownership_config = WalletOwnershipConfig.optional_from_env()
     except (KeyError, ValueError, TypeError) as exc:
         raise RuntimeError("Invalid wallet ownership configuration") from exc
 
@@ -125,6 +131,7 @@ async def lifespan(app: FastAPI):
     app.state.wallet_web3 = wallet_web3
     app.state.wallet_ownership_config = wallet_ownership_config
     app.state.hpke_public_key = hpke_public_key
+    app.state.pilot_runtimes = None
     try:
         db_url = os.getenv("DATABASE_URL")
         if db_url:
@@ -148,6 +155,8 @@ async def lifespan(app: FastAPI):
             app.state.pilot_inspection_targets = await load_inspection_targets(db, record_cipher)
         if os.getenv("PILOT_AUTHORIZATION_FACTORY"):
             app.state.pilot_authorization_targets = await load_authorization_targets(db, record_cipher)
+        if os.getenv("PILOT_RUNTIME_FACTORY"):
+            app.state.pilot_runtimes = await load_operator_runtimes(db, record_cipher)
         yield
     finally:
         app.state.db = None
@@ -160,6 +169,7 @@ async def lifespan(app: FastAPI):
         app.state.wallet_web3 = None
         app.state.wallet_ownership_config = None
         app.state.hpke_public_key = None
+        app.state.pilot_runtimes = None
         await close_wallet_web3(wallet_web3)
         if db is not None:
             await db.close()
@@ -233,6 +243,8 @@ def create_app() -> FastAPI:
     app.include_router(pilot_proof_router)
     app.include_router(proof_jobs_router)
     app.include_router(authorization_router)
+    app.include_router(trust_profiles_router)
+    app.include_router(transfer_sessions_router)
     app.include_router(usage_router)
     app.include_router(events_router)
     app.include_router(fireblocks_router)
