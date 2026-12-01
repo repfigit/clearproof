@@ -344,6 +344,25 @@ def _get_db(app) -> Optional[Database]:
     return getattr(getattr(app, "state", None), "db", None)
 
 
+async def _transfers_last_24h(db: Optional[Database], commitment: str) -> int:
+    if db is None or not db.is_ready:
+        return 0
+    cutoff = int(time.time()) - 86400
+    try:
+        async with db.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT COUNT(*) FROM nullifiers n "
+                    "JOIN proofs p ON p.proof_id = n.proof_id "
+                    "WHERE n.credential_commitment = %s AND p.proof_generated_at >= %s",
+                    (commitment, cutoff),
+                )
+                row = await cur.fetchone()
+                return int(row[0]) if row else 0
+    except Exception:
+        return 0
+
+
 async def _check_sanctions_staleness(db: Optional[Database]) -> None:
     if db is None:
         return
@@ -422,17 +441,18 @@ async def generate_proof(
 
     recipient_pubkey = await _resolve_recipient_key(request)
 
-    # 4d. Evaluate SAR flags
+    # 4d. Evaluate SAR flags (with live 24h velocity from PostgreSQL when connected)
+    commitment = _cred_registry.get_commitment(request.credential_id)
+    transfers_24h = await _transfers_last_24h(db, commitment)
     sar_result = evaluate_sar_flags(
         tier,
         request.jurisdiction,
-        additional_signals={"transfers_last_24h": 0},
+        additional_signals={"transfers_last_24h": transfers_24h},
     )
 
     # 5. Build circuit inputs
     issuer_registry = _get_issuer_registry(http_request.app)
     issuer_did_int = _encode_did(credential.issuer_did)
-    commitment = _cred_registry.get_commitment(request.credential_id)
     commitment_int = int(commitment, 16) if commitment.startswith("0x") else int(commitment)
 
     sanctions_tree = await asyncio.to_thread(_load_sanctions_tree)

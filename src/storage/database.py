@@ -35,6 +35,7 @@ from src.storage.pilot_schema import (
 )
 from src.storage.proof_job_schema import PROOF_JOBS_MIGRATION
 from src.storage.signals import PUBLIC_SIGNALS_CONSTRAINT, migrate_public_signals
+from src.storage.worm_audit_schema import WORM_AUDIT_MIGRATION
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +158,7 @@ _SCHEMA_MIGRATIONS = [
     SIWE_NONCES_MIGRATION,
     RATE_LIMIT_BUCKET_NAMESPACE_MIGRATION,
     DYNAMIC_RUNTIME_MIGRATION,
+    WORM_AUDIT_MIGRATION,
 ]
 
 SCHEMA_VERSION = len(_SCHEMA_MIGRATIONS)

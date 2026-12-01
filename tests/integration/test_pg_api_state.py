@@ -30,6 +30,7 @@ from src.storage.api_state import (
     hash_nonce,
     hash_session_token,
 )
+from src.storage.api_state_schema import RATE_LIMIT_BUCKETS_MIGRATION, SIWE_NONCES_MIGRATION
 from src.storage.database import _SCHEMA_MIGRATIONS, SCHEMA_VERSION, Database
 from tests.integration.test_pilot_storage import db as db  # noqa: F401
 from tests.unit.test_siwe_auth import signed
@@ -119,7 +120,7 @@ async def test_upgrade_from_pre_api_state_schema_preserves_existing_records(monk
     target_url = make_conninfo(admin, options=f"-c search_path={schema}")
     monkeypatch.setenv("DATABASE_URL", target_url)
 
-    pre_count = len(_SCHEMA_MIGRATIONS) - 2
+    pre_count = _SCHEMA_MIGRATIONS.index(RATE_LIMIT_BUCKETS_MIGRATION)
     async with await psycopg.AsyncConnection.connect(target_url) as conn:
         await conn.execute(
             """
@@ -629,7 +630,7 @@ async def test_upgrade_backfills_rate_limit_bucket_namespace_and_creates_siwe_no
     target_url = make_conninfo(admin, options=f"-c search_path={schema}")
     monkeypatch.setenv("DATABASE_URL", target_url)
 
-    pre_count = len(_SCHEMA_MIGRATIONS) - 2
+    pre_count = _SCHEMA_MIGRATIONS.index(SIWE_NONCES_MIGRATION)
     async with await psycopg.AsyncConnection.connect(target_url) as conn:
         await conn.execute(
             """

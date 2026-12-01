@@ -23,6 +23,7 @@ from src.api.config import (
     close_wallet_web3,
     legacy_api_enabled,
 )
+from src.api.routes.audit import router as audit_router
 from src.api.routes.auth import router as auth_router
 from src.api.routes.authorization import router as authorization_router
 from src.api.routes.bilateral import router as bilateral_router
@@ -247,6 +248,7 @@ def create_app() -> FastAPI:
     app.include_router(trust_profiles_router)
     app.include_router(transfer_sessions_router)
     app.include_router(bilateral_router)
+    app.include_router(audit_router)
     app.include_router(usage_router)
     app.include_router(events_router)
     app.include_router(fireblocks_router)
