@@ -932,6 +932,8 @@ async def test_proof_job_service_dynamic_runtime_resolution(monkeypatch):
         ProofJobService(db, ciph, None, runtimes=None)
 
     svc = ProofJobService(db, ciph, None, runtimes={fx["principal"].tenant_id: runtime})
+    with pytest.raises(ProofJobError, match="proving_target_not_found"):
+        svc.target(fx["principal"], "missing-static-target")
     resolved = await svc.resolve_target(fx["principal"], "sess-job")
     assert resolved.prover is prover
     assert (await svc.resolve_target(fx["principal"], "sess-job", digest=resolved.digest)).digest == resolved.digest

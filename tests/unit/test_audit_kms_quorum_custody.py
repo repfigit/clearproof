@@ -104,6 +104,21 @@ class _FakeWormDB:
                     t_rows = [r for r in db.rows if r["tenant_id"] == tenant and r["sequence"] > after_seq]
                     t_rows.sort(key=lambda r: r["sequence"])
                     self._result = t_rows[:limit]
+                elif sql.startswith("INSERT INTO pilot_worm_audit"):
+                    keys = (
+                        "tenant_id",
+                        "sequence",
+                        "entry_id",
+                        "prev_hash",
+                        "entry_hash",
+                        "event_type",
+                        "occurred_at",
+                        "key_id",
+                        "content_tag",
+                        "nonce",
+                        "ciphertext",
+                    )
+                    db.rows.append(dict(zip(keys, params)))
 
             async def fetchone(self):
                 return self._result[0] if self._result else None

@@ -133,65 +133,63 @@ class WormAuditLedger:
         canonical_bytes(request.metadata)
 
         async with asyncio.timeout(30):
-            async with self._db.connection() as conn:
-                async with conn.transaction():
-                    await conn.execute("SELECT pg_advisory_xact_lock(%s)", (self._lock_key(),))
-                    async with conn.cursor(row_factory=dict_row) as cur:
-                        await cur.execute(
-                            "SELECT sequence, entry_hash FROM pilot_worm_audit "
-                            "WHERE tenant_id = %s ORDER BY sequence DESC LIMIT 1",
-                            (self.tenant_id,),
-                        )
-                        last = await cur.fetchone()
-                    next_seq = 1 if last is None else int(last["sequence"]) + 1
-                    prev_hash = GENESIS_HASH if last is None else str(last["entry_hash"])
-                    entry_hash = compute_worm_entry_hash(
-                        tenant_id=self.tenant_id,
-                        sequence=next_seq,
-                        prev_hash=prev_hash,
-                        event_type=request.event_type,
-                        actor_id=self._principal.actor_id,
-                        transfer_ref=request.transfer_ref,
-                        occurred_at=request.occurred_at,
-                        metadata=request.metadata,
-                    )
-                    entry_id = record_digest(
-                        "clearproof/worm-audit-id/v1",
-                        {"tenant_id": self.tenant_id, "sequence": next_seq, "entry_hash": entry_hash},
-                    )
-                    record_body = {
-                        "schema_version": "clearproof-worm-entry-v1",
-                        "tenant_id": self.tenant_id,
-                        "sequence": next_seq,
-                        "entry_id": entry_id,
-                        "prev_hash": prev_hash,
-                        "entry_hash": entry_hash,
-                        "event_type": request.event_type,
-                        "actor_id": self._principal.actor_id,
-                        "transfer_ref": request.transfer_ref,
-                        "occurred_at": request.occurred_at,
-                        "metadata": request.metadata,
-                    }
-                    sealed = self._cipher.seal(self.tenant_id, "worm-audit", entry_id, next_seq, record_body)
-                    await conn.execute(
-                        "INSERT INTO pilot_worm_audit "
-                        "(tenant_id, sequence, entry_id, prev_hash, entry_hash, event_type, occurred_at, "
-                        " key_id, content_tag, nonce, ciphertext) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                        (
-                            self.tenant_id,
-                            next_seq,
-                            entry_id,
-                            prev_hash,
-                            entry_hash,
-                            request.event_type,
-                            request.occurred_at,
-                            sealed["key_id"],
-                            sealed["content_tag"],
-                            sealed["nonce"],
-                            sealed["ciphertext"],
-                        ),
-                    )
+            async with self._db.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute("SELECT pg_advisory_xact_lock(%s)", (self._lock_key(),))
+                await cur.execute(
+                    "SELECT sequence, entry_hash FROM pilot_worm_audit "
+                    "WHERE tenant_id = %s ORDER BY sequence DESC LIMIT 1",
+                    (self.tenant_id,),
+                )
+                last = await cur.fetchone()
+                next_seq = 1 if last is None else int(last["sequence"]) + 1
+                prev_hash = GENESIS_HASH if last is None else str(last["entry_hash"])
+                entry_hash = compute_worm_entry_hash(
+                    tenant_id=self.tenant_id,
+                    sequence=next_seq,
+                    prev_hash=prev_hash,
+                    event_type=request.event_type,
+                    actor_id=self._principal.actor_id,
+                    transfer_ref=request.transfer_ref,
+                    occurred_at=request.occurred_at,
+                    metadata=request.metadata,
+                )
+                entry_id = record_digest(
+                    "clearproof/worm-audit-id/v1",
+                    {"tenant_id": self.tenant_id, "sequence": next_seq, "entry_hash": entry_hash},
+                )
+                record_body = {
+                    "schema_version": "clearproof-worm-entry-v1",
+                    "tenant_id": self.tenant_id,
+                    "sequence": next_seq,
+                    "entry_id": entry_id,
+                    "prev_hash": prev_hash,
+                    "entry_hash": entry_hash,
+                    "event_type": request.event_type,
+                    "actor_id": self._principal.actor_id,
+                    "transfer_ref": request.transfer_ref,
+                    "occurred_at": request.occurred_at,
+                    "metadata": request.metadata,
+                }
+                sealed = self._cipher.seal(self.tenant_id, "worm-audit", entry_id, next_seq, record_body)
+                await cur.execute(
+                    "INSERT INTO pilot_worm_audit "
+                    "(tenant_id, sequence, entry_id, prev_hash, entry_hash, event_type, occurred_at, "
+                    " key_id, content_tag, nonce, ciphertext) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        self.tenant_id,
+                        next_seq,
+                        entry_id,
+                        prev_hash,
+                        entry_hash,
+                        request.event_type,
+                        request.occurred_at,
+                        sealed["key_id"],
+                        sealed["content_tag"],
+                        sealed["nonce"],
+                        sealed["ciphertext"],
+                    ),
+                )
         return {
             "schema_version": "clearproof-worm-receipt-v1",
             "tenant_id": self.tenant_id,
