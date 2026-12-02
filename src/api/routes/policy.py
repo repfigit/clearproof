@@ -11,6 +11,7 @@ from src.auth.principal import Principal, TenantPrincipalDependency
 from src.policy.diff import MAX_INPUT_BYTES, PolicyDiffRequest, compare_policies
 from src.protocol.transfer import OpaqueId, Record
 from src.prover.pilot_artifacts import strict_json
+from src.services.policy_activation import PolicyActivationRequest, PolicyActivationService
 from src.services.policy_review import (
     PolicyRecordMissing,
     PolicyReviewRequest,
@@ -50,7 +51,12 @@ class ApprovalBody(Record):
     idempotency_key: OpaqueId
 
 
-def review_service(request: Request, principal: Principal) -> PolicyReviewService:
+class ActivationBody(Record):
+    activation: PolicyActivationRequest
+    idempotency_key: OpaqueId
+
+
+def _policy_db_and_cipher(request: Request):
     db = getattr(request.app.state, "db", None)
     if db is None or not db.is_ready:
         raise HTTPException(status_code=503, detail="Pilot database is unavailable")
@@ -58,6 +64,11 @@ def review_service(request: Request, principal: Principal) -> PolicyReviewServic
         cipher = require_record_cipher(request)
     except (KeyError, ValueError, RuntimeError):
         raise HTTPException(status_code=503, detail="Pilot encryption configuration is unavailable") from None
+    return db, cipher
+
+
+def review_service(request: Request, principal: Principal) -> PolicyReviewService:
+    db, cipher = _policy_db_and_cipher(request)
     return PolicyReviewService(db, cipher, principal)
 
 
@@ -94,3 +105,24 @@ async def diff_stored_policy(request: Request, principal: Principal = Depends(Te
         raise HTTPException(status_code=404, detail="Retained policy or case is unavailable") from None
     except (ValueError, TypeError, RecursionError):
         raise HTTPException(status_code=422, detail="Invalid retained policy comparison") from None
+
+
+@router.post("/activate", summary="Activate a previously reviewed and approved policy for its scope")
+async def activate_policy(request: Request, principal: Principal = Depends(TenantPrincipalDependency)):
+    principal.require("policy:activate")
+    principal.require("evidence:decrypt")
+    raw = await read_policy_body(request)
+    try:
+        strict_json(raw, limit=MAX_INPUT_BYTES)
+        body = ActivationBody.model_validate_json(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(status_code=422, detail="Invalid policy activation request") from None
+    db, cipher = _policy_db_and_cipher(request)
+    try:
+        return await PolicyActivationService(db, cipher, principal).activate(
+            body.activation, idempotency_key=body.idempotency_key, now=int(time.time())
+        )
+    except RecordConflict:
+        raise HTTPException(status_code=409, detail="Policy activation revision or idempotency conflict") from None
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Reviewed policy cannot be activated") from None

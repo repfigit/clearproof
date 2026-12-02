@@ -32,6 +32,7 @@ from src.reconciliation.events import SourceEvent, TransferScope
 from src.sar.hpke_envelope import derive_key_id
 from src.sar.pilot_envelope import RecipientTrustStore
 from src.services.event_ingestion import EventIngestionService
+from src.storage.bilateral_replay import BilateralReplayStore
 
 
 class BilateralTransportError(RuntimeError):
@@ -88,6 +89,7 @@ class BilateralReceiverConfig:
     disposition_policy: Callable[[dict], tuple[BilateralOutcome, str]] | None = None
     events: EventIngestionService | None = None
     seen_request_ids: set[str] | None = None
+    replay_store: BilateralReplayStore | None = None
 
 
 class BilateralTransportService:
@@ -285,6 +287,10 @@ class BilateralReceiverService:
     ) -> SignedBilateralResponse:
         if self.config.seen_request_ids is not None and signed_request.request_id in self.config.seen_request_ids:
             raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
+        if self.config.replay_store is not None and await self.config.replay_store.is_seen(
+            self.config.recipient_did, signed_request.request_id
+        ):
+            raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
         transfer, context = await self._resolve_transfer_and_context(signed_request)
         verified = verify_and_open_bilateral_request(
             signed_request,
@@ -337,6 +343,15 @@ class BilateralReceiverService:
                 evidence_digest=record_digest("clearproof/provider-evidence/v1", evidence),
             )
             await self.config.events._ingest_with_evidence(source_event, now=now, evidence=(evidence,))
+        if self.config.replay_store is not None:
+            claimed = await self.config.replay_store.claim(
+                self.config.recipient_did,
+                verified["request_id"],
+                sender_did=verified["sender_did"],
+                received_at=now,
+            )
+            if not claimed:
+                raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
         if self.config.seen_request_ids is not None:
             self.config.seen_request_ids.add(verified["request_id"])
 

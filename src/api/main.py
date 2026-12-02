@@ -24,6 +24,7 @@ from src.api.config import (
     legacy_api_enabled,
 )
 from src.api.routes.admin_api_keys import router as admin_api_keys_router
+from src.api.routes.audit import evidence_router
 from src.api.routes.audit import router as audit_router
 from src.api.routes.auth import router as auth_router
 from src.api.routes.authorization import router as authorization_router
@@ -52,6 +53,7 @@ from src.api.runtime_bootstrap import (
     load_bilateral_endpoints,
     load_custody_integrations,
     load_declarative_runtimes,
+    load_evidence_recipients,
     load_root_quorum_policies,
 )
 from src.api.target_configuration import (
@@ -146,6 +148,10 @@ async def lifespan(app: FastAPI):
     except (KeyError, ValueError, TypeError, RecursionError) as exc:
         raise RuntimeError("Invalid root quorum policy configuration") from exc
     try:
+        evidence_recipients = load_evidence_recipients()
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise RuntimeError("Invalid evidence recipient configuration") from exc
+    try:
         declarative_runtimes = load_declarative_runtimes()
     except (KeyError, ValueError, TypeError, RuntimeError, OSError, RecursionError) as exc:
         raise RuntimeError("Invalid declarative runtime configuration") from exc
@@ -170,6 +176,7 @@ async def lifespan(app: FastAPI):
     app.state.audit_checkpoint_signers = audit_checkpoint_signers or None
     app.state.custody_integrations = custody_integrations or None
     app.state.root_quorum_policies = root_quorum_policies or None
+    app.state.evidence_recipients = evidence_recipients or None
     app.state.bilateral_senders = None
     app.state.bilateral_receivers = None
     app.state.wallet_web3 = wallet_web3
@@ -226,6 +233,7 @@ async def lifespan(app: FastAPI):
         app.state.audit_checkpoint_signers = None
         app.state.custody_integrations = None
         app.state.root_quorum_policies = None
+        app.state.evidence_recipients = None
         app.state.bilateral_senders = None
         app.state.bilateral_receivers = None
         app.state.wallet_web3 = None
@@ -309,6 +317,7 @@ def create_app() -> FastAPI:
     app.include_router(transfer_sessions_router)
     app.include_router(bilateral_router)
     app.include_router(audit_router)
+    app.include_router(evidence_router)
     app.include_router(admin_api_keys_router)
     app.include_router(custody_router)
     app.include_router(roots_quorum_router)

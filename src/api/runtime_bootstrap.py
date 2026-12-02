@@ -24,18 +24,24 @@ from src.adapters.custody_webhook import (
 )
 from src.api.routes.custody import CustodyIntegrationRuntime
 from src.protocol.bridges.trp_pilot import BilateralPeerAuthority, BilateralPeerTrustStore
-from src.protocol.decision_attestation import DecisionAuthority, DecisionSigner
+from src.protocol.decision_attestation import DecisionAuthority, DecisionSigner, DecisionTrustStore
+from src.protocol.discovery import DiscoveryClient
+from src.protocol.information_approval import InformationAuthority, InformationTrustStore
 from src.protocol.root_quorum import RootQuorumPolicy
 from src.protocol.root_snapshot import RootKind
-from src.protocol.transfer import Hex32, OpaqueId, Record
+from src.protocol.transfer import Hex32, OpaqueId, Record, Transfer, VerificationContext
 from src.prover.pilot_artifacts import inspect_artifacts, strict_json
+from src.prover.pilot_native_prover import select_pilot_backend
 from src.prover.pilot_prover import PilotProver
 from src.prover.pilot_verifier import PilotPairingVerifier
 from src.reconciliation.events import TransferScope
 from src.registry.pilot_sanctions import PilotSanctionsTree
+from src.sar.pilot_envelope import RecipientAuthority, RecipientTrustStore
 from src.services.bilateral_transport import BilateralReceiverConfig, BilateralSenderConfig
+from src.services.evidence_export import EvidenceRecipient
 from src.services.proving_configuration import FACTORY_REFERENCE
 from src.services.trust_profile import OperatorRuntime
+from src.storage.bilateral_replay import BilateralReplayStore
 from src.storage.pilot import _identifier
 
 
@@ -67,7 +73,34 @@ class DeclarativeBilateralSenderSpec(Record):
     source_id: OpaqueId
     scope: TransferScope | None = None
     peers: tuple[BilateralPeerAuthority, ...] = Field(min_length=1, max_length=256)
+    enable_discovery: bool = False
     timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+
+
+class DeclarativeBilateralTransferPair(Record):
+    transfer: Transfer
+    context: VerificationContext
+
+
+class DeclarativeBilateralReceiverSpec(Record):
+    recipient_did: str = Field(min_length=1, max_length=512)
+    signing_key_hex: str = Field(pattern=r"^[0-9a-f]{64}$", min_length=64, max_length=64)
+    source_id: OpaqueId
+    peers: tuple[BilateralPeerAuthority, ...] = Field(min_length=1, max_length=256)
+    decision_authorities: tuple[DecisionAuthority, ...] = Field(min_length=1, max_length=64)
+    information_authorities: tuple[InformationAuthority, ...] = Field(min_length=1, max_length=64)
+    recipient_authorities: tuple[RecipientAuthority, ...] = Field(min_length=1, max_length=64)
+    private_keys_hex: dict[str, str] = Field(min_length=1, max_length=64)
+    transfers: tuple[DeclarativeBilateralTransferPair, ...] = Field(default=(), max_length=256)
+    use_durable_replay: bool = True
+
+
+class DeclarativeBilateralReceiversConfig(Record):
+    receivers: tuple[DeclarativeBilateralReceiverSpec, ...] = Field(min_length=1, max_length=256)
+
+
+class EvidenceRecipientsConfig(Record):
+    recipients: tuple[EvidenceRecipient, ...] = Field(min_length=1, max_length=256)
 
 
 class RootQuorumPoliciesConfig(Record):
@@ -158,9 +191,69 @@ def load_declarative_bilateral_senders(env: Mapping[str, str] | None = None) -> 
             peer_trust=BilateralPeerTrustStore(list(item.peers)),
             source_id=item.source_id,
             scope=item.scope,
+            discovery_client=DiscoveryClient() if item.enable_discovery else None,
             timeout_seconds=item.timeout_seconds,
         )
     return senders
+
+
+def load_declarative_bilateral_receivers(
+    db=None, env: Mapping[str, str] | None = None
+) -> dict[str, BilateralReceiverConfig]:
+    """Load inbound TRP-v3 bilateral receiver configs from ``PILOT_BILATERAL_RECEIVERS``."""
+    source = os.environ if env is None else env
+    raw = source.get("PILOT_BILATERAL_RECEIVERS", "")
+    if not raw:
+        return {}
+    raw_bytes = raw.encode("utf-8")
+    strict_json(raw_bytes, limit=262144)
+    parsed = DeclarativeBilateralReceiversConfig.model_validate_json(raw_bytes)
+    receivers: dict[str, BilateralReceiverConfig] = {}
+    replay_store = BilateralReplayStore(db) if db is not None else None
+    for item in parsed.receivers:
+        if item.recipient_did in receivers:
+            raise ValueError("Duplicate bilateral receiver DID")
+        private_keys: dict[str, bytes] = {}
+        for key_id, priv_hex in item.private_keys_hex.items():
+            raw_priv = bytes.fromhex(priv_hex)
+            if len(raw_priv) != 32:
+                raise ValueError("HPKE private key must be 32 bytes")
+            private_keys[key_id] = raw_priv
+        transfers_by_digest = (
+            {pair.transfer.digest: (pair.transfer, pair.context) for pair in item.transfers} if item.transfers else None
+        )
+        receivers[item.recipient_did] = BilateralReceiverConfig(
+            recipient_did=item.recipient_did,
+            signing_key=Ed25519PrivateKey.from_private_bytes(bytes.fromhex(item.signing_key_hex)),
+            peer_trust=BilateralPeerTrustStore(list(item.peers)),
+            decision_trust=DecisionTrustStore(list(item.decision_authorities)),
+            information_trust=InformationTrustStore(list(item.information_authorities)),
+            recipient_trust=RecipientTrustStore(list(item.recipient_authorities)),
+            private_keys=private_keys,
+            source_id=item.source_id,
+            transfers_by_digest=transfers_by_digest,
+            replay_store=replay_store if item.use_durable_replay else None,
+            seen_request_ids=set() if (not item.use_durable_replay or replay_store is None) else None,
+        )
+    return receivers
+
+
+def load_evidence_recipients(env: Mapping[str, str] | None = None) -> dict[tuple[str, str], EvidenceRecipient]:
+    """Load approved encrypted-evidence reviewer keys from ``PILOT_EVIDENCE_RECIPIENTS``."""
+    source = os.environ if env is None else env
+    raw = source.get("PILOT_EVIDENCE_RECIPIENTS", "")
+    if not raw:
+        return {}
+    raw_bytes = raw.encode("utf-8")
+    strict_json(raw_bytes, limit=65536)
+    parsed = EvidenceRecipientsConfig.model_validate_json(raw_bytes)
+    recipients: dict[tuple[str, str], EvidenceRecipient] = {}
+    for recipient in parsed.recipients:
+        key = (recipient.tenant_id, recipient.reviewer_id)
+        if key in recipients:
+            raise ValueError("Duplicate evidence recipient for tenant and reviewer")
+        recipients[key] = recipient
+    return recipients
 
 
 async def load_bilateral_endpoints(
@@ -171,7 +264,7 @@ async def load_bilateral_endpoints(
     """Load bilateral senders and receivers from declarative env config and/or ``PILOT_BILATERAL_FACTORY``."""
     source = os.environ if env is None else env
     senders = load_declarative_bilateral_senders(source)
-    receivers: dict[str, BilateralReceiverConfig] = {}
+    receivers = load_declarative_bilateral_receivers(db, source)
     factory = source.get("PILOT_BILATERAL_FACTORY", "")
     if not factory:
         return senders, receivers
@@ -220,13 +313,14 @@ def load_declarative_runtimes(env: Mapping[str, str] | None = None) -> dict[str,
         bundle = Path(spec.bundle_path)
         node = Path(spec.node_path)
         if spec.enable_prover:
-            prover = PilotProver.load(
+            js_prover = PilotProver.load(
                 root,
                 trusted_digest=spec.trusted_digest,
                 bundle_path=bundle,
                 bundle_sha256=spec.bundle_sha256,
                 node=node,
             )
+            prover = select_pilot_backend(js_prover)
             verifier = prover.verifier
         else:
             artifacts = inspect_artifacts(root, trusted_digest=spec.trusted_digest)

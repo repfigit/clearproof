@@ -16,6 +16,7 @@ from src.storage.api_state_schema import (
     SIWE_NONCES_MIGRATION,
     SIWE_SESSIONS_MIGRATION,
 )
+from src.storage.bilateral_replay_schema import BILATERAL_REPLAY_MIGRATION
 from src.storage.enrollment_inventory_schema import ENROLLMENT_INVENTORY_MIGRATION
 from src.storage.merkle_schema import ISSUANCE_MERKLE_MIGRATION
 from src.storage.pilot_schema import (
@@ -161,6 +162,7 @@ _SCHEMA_MIGRATIONS = [
     DYNAMIC_RUNTIME_MIGRATION,
     WORM_AUDIT_MIGRATION,
     TENANT_API_KEYS_MIGRATION,
+    BILATERAL_REPLAY_MIGRATION,
 ]
 
 SCHEMA_VERSION = len(_SCHEMA_MIGRATIONS)

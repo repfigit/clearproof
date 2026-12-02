@@ -73,6 +73,16 @@ async def enqueue_job(request: Request, principal: Principal = Depends(TenantPri
     )
 
 
+@router.get("", summary="List recent proof job metadata for the authenticated tenant")
+async def list_jobs(request: Request, principal: Principal = Depends(TenantPrincipalDependency)):
+    jobs = service(request, principal)
+    try:
+        payload = await jobs.list_jobs(principal)
+    except (DatabaseError, RecordIntegrityError, RuntimeError):
+        raise HTTPException(status_code=503, detail="Pilot proof job listing is unavailable") from None
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/{job_id}", summary="Read owned job metadata and a currently valid completed result")
 async def read_job(job_id: str, request: Request, principal: Principal = Depends(TenantPrincipalDependency)):
     jobs = service(request, principal)

@@ -8,6 +8,7 @@ export const PILOT_AND_WALLET_ROUTES = [
   '/pilot/credential/backfill',
   '/pilot/credential/revoke',
   '/pilot/policy/approve',
+  '/pilot/policy/activate',
   '/pilot/policy/diff',
   '/pilot/policy/diff/stored',
   '/pilot/proof/inspect',
@@ -37,11 +38,13 @@ export const PILOT_AND_WALLET_ROUTES = [
   '/pilot/audit/append',
   '/pilot/audit/verify',
   '/pilot/audit/export',
+  '/pilot/evidence/export',
   '/pilot/custody/{integration_id}',
   '/pilot/admin/api-keys',
   '/pilot/admin/api-keys/{key_id}/revoke',
   '/pilot/admin/api-keys/{key_id}/rotate',
   '/pilot/roots/quorum-publish',
+  '/pilot/roots/quorum-status',
   '/pilot/sanctions/rescreen',
   '/wallet/ownership/challenge',
   '/wallet/ownership/verify',
@@ -56,10 +59,12 @@ export type ReportPath = (typeof PILOT_AND_WALLET_ROUTES)[number];
 
 /** Pilot and wallet-ownership routes that accept HTTP GET (some, such as `/pilot/admin/api-keys`, also accept POST). */
 export const GET_PILOT_AND_WALLET_ROUTES: ReadonlySet<ReportPath> = new Set([
+  '/pilot/proof/jobs',
   '/pilot/proof/jobs/{job_id}',
   '/pilot/usage',
   '/pilot/readiness/{capability}/{target_id}',
   '/pilot/admin/api-keys',
+  '/pilot/roots/quorum-status',
   '/wallet/ownership/attestations/{attestation_id}',
   '/wallet/ownership/evidence/{attestation_id}',
 ]);

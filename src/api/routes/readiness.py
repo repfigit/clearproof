@@ -10,23 +10,28 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from src.api.config import require_record_cipher
 from src.api.middleware.rate_limit import pilot_readiness_limiter
+from src.api.routes.custody import CustodyIntegrationRuntime
 from src.api.routes.pilot_proof import InspectionTarget
 from src.auth.principal import Principal, TenantPrincipalDependency
+from src.protocol.root_quorum import RootQuorumPolicy
 from src.protocol.transfer import Epoch, OpaqueId, Record, VerificationContext
 from src.prover.pilot_native_prover import PilotNativeProver
 from src.prover.pilot_prover import PilotProver
 from src.prover.pilot_roots import verify_pilot_roots
 from src.prover.pilot_verifier import PilotPairingVerifier
+from src.services.bilateral_transport import BilateralReceiverConfig, BilateralSenderConfig
 from src.services.proof_inspection import CurrentStatementConfiguration
 from src.services.proof_jobs import ProvingTarget
+from src.services.trust_profile import OperatorRuntime
 from src.storage.database import SCHEMA_VERSION
+from src.storage.key_provider import KeyProvider
 
 router = APIRouter(
     prefix="/pilot/readiness",
     tags=["pilot-readiness"],
     dependencies=[Depends(pilot_readiness_limiter)],
 )
-Capability = Literal["inspection", "proving"]
+Capability = Literal["inspection", "proving", "runtime", "kms", "bilateral", "custody", "quorum"]
 
 
 class ReadinessChecks(Record):
@@ -48,8 +53,62 @@ class ReadinessReport(Record):
     production_eligible: Literal[False] = False
 
 
+def _check_extended_capability(request: Request, principal: Principal, capability: Capability, target_id: str) -> None:
+    if capability == "runtime":
+        runtimes = getattr(request.app.state, "pilot_runtimes", None)
+        runtime = runtimes.get(principal.tenant_id) if isinstance(runtimes, dict) else None
+        if not isinstance(runtime, OperatorRuntime):
+            raise ValueError("Unavailable declarative runtime")
+        if target_id == "prover" and not isinstance(runtime.prover, (PilotProver, PilotNativeProver)):
+            raise ValueError("Unavailable runtime prover")
+        node = runtime.verifier.node
+        if not node.is_absolute() or not node.is_file() or not os.access(node, os.X_OK):
+            raise ValueError("Unavailable verifier runtime")
+        return
+    if capability == "kms":
+        provider = getattr(request.app.state, "key_provider", None)
+        if not isinstance(provider, KeyProvider):
+            raise ValueError("Unavailable KMS provider")
+        if target_id != "active" and target_id != provider.provider_id:
+            raise ValueError("KMS provider target mismatch")
+        probe_dek = bytes(range(32))
+        aad = f"readiness:{principal.tenant_id}".encode("utf-8")
+        if provider.unwrap_dek(provider.wrap_dek(probe_dek, aad=aad), aad=aad) != probe_dek:
+            raise ValueError("KMS probe round-trip failed")
+        return
+    if capability == "bilateral":
+        senders = getattr(request.app.state, "bilateral_senders", None)
+        receivers = getattr(request.app.state, "bilateral_receivers", None)
+        if target_id == "sender":
+            if not isinstance(senders, dict) or not isinstance(senders.get(principal.tenant_id), BilateralSenderConfig):
+                raise ValueError("Unavailable bilateral sender")
+            return
+        if target_id == "receiver":
+            if not isinstance(receivers, dict) or not any(
+                isinstance(cfg, BilateralReceiverConfig) for cfg in receivers.values()
+            ):
+                raise ValueError("Unavailable bilateral receiver")
+            return
+        raise ValueError("Unsupported bilateral readiness target")
+    if capability == "custody":
+        integrations = getattr(request.app.state, "custody_integrations", None)
+        if not isinstance(integrations, dict) or not isinstance(
+            integrations.get((principal.tenant_id, target_id)), CustodyIntegrationRuntime
+        ):
+            raise ValueError("Unavailable custody integration")
+        return
+    policies = getattr(request.app.state, "root_quorum_policies", None)
+    if not isinstance(policies, dict) or not isinstance(
+        policies.get((principal.tenant_id, target_id)), RootQuorumPolicy
+    ):
+        raise ValueError("Unavailable root quorum policy")
+
+
 def check_target(request: Request, principal: Principal, capability: Capability, target_id: str, now: int) -> None:
     """Check operator-selected loaded inputs, never caller-supplied trust."""
+    if capability not in ("inspection", "proving"):
+        _check_extended_capability(request, principal, capability, target_id)
+        return
     attribute = "pilot_inspection_targets" if capability == "inspection" else "pilot_proving_targets"
     targets = getattr(request.app.state, attribute, None)
     if type(targets) is not dict or len(targets) > 256:

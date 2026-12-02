@@ -14,7 +14,7 @@ from src.protocol.root_quorum import QuorumDisagreementError, QuorumError, RootQ
 from src.protocol.root_snapshot import RootKind
 from src.prover.pilot_artifacts import strict_json
 from src.services.quorum_roots import QuorumPublishRequest, QuorumRootService
-from src.storage.pilot import RecordConflict
+from src.storage.pilot import PilotStore, RecordConflict
 
 router = APIRouter(
     prefix="/pilot/roots",
@@ -77,3 +77,71 @@ async def quorum_publish_root(
         raise HTTPException(status_code=409, detail="Root revision or idempotency conflict") from None
     except (QuorumError, ValueError):
         raise HTTPException(status_code=422, detail="Root quorum threshold, scope, or freshness check failed") from None
+
+
+@router.get(
+    "/quorum-status",
+    summary="Inspect configured N-of-M root quorum policies and latest retained root heads for the tenant",
+)
+async def quorum_status(
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(TenantPrincipalDependency),
+):
+    response.headers["Cache-Control"] = "no-store"
+    principal.require("evidence:read")
+    principal.require("evidence:decrypt")
+    if request.query_params:
+        raise HTTPException(status_code=422, detail="Quorum status does not accept query parameters")
+    policies = getattr(request.app.state, "root_quorum_policies", None)
+    if not isinstance(policies, dict):
+        raise HTTPException(status_code=503, detail="Root quorum policy configuration is unavailable")
+    tenant_policies = sorted(
+        (policy for (tenant_id, _kind), policy in policies.items() if tenant_id == principal.tenant_id),
+        key=lambda item: item.kind,
+    )
+    db = getattr(request.app.state, "db", None)
+    if db is None or not db.is_ready:
+        raise HTTPException(status_code=503, detail="Pilot database is unavailable")
+    try:
+        cipher = require_record_cipher(request)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Pilot encryption configuration is unavailable") from None
+
+    store = PilotStore(db, cipher, principal)
+    statuses = []
+    async with store.transaction() as tx:
+        for policy in tenant_policies:
+            ids = await tx.record_ids(policy.kind, limit=16)
+            heads = []
+            for record_id in ids:
+                row = await tx.read(policy.kind, record_id)
+                if row is None:  # pragma: no cover
+                    continue
+                snap = row.value.get("snapshot", {})
+                heads.append(
+                    {
+                        "record_id": record_id,
+                        "revision": row.revision,
+                        "root": snap.get("root"),
+                        "issued_at": snap.get("issued_at"),
+                        "expires_at": snap.get("expires_at"),
+                    }
+                )
+            statuses.append(
+                {
+                    "kind": policy.kind,
+                    "chain_id": policy.chain_id,
+                    "registry_address": policy.registry_address,
+                    "threshold": policy.threshold,
+                    "operator_count": len(policy.authorities),
+                    "max_staleness_seconds": policy.max_staleness_seconds,
+                    "heads": heads,
+                }
+            )
+    return {
+        "schema_version": "clearproof-root-quorum-status-v1",
+        "tenant_id": principal.tenant_id,
+        "checked_at": quorum_time(),
+        "policies": statuses,
+    }

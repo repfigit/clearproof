@@ -432,3 +432,30 @@ class ProofJobQueue:
                 WHERE singleton""",
                 (max_concurrent, max_pending, max_tenant_pending),
             )
+
+    async def list_jobs(self, principal: Principal, *, limit: int = 50) -> list[dict]:
+        """List recent job metadata for the authenticated tenant without decrypting private inputs."""
+        authorize(principal)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ProofJobError("invalid_limit")
+        async with self._transaction() as cur:
+            await cur.execute(
+                """SELECT job_id, status, attempts, created_at, expires_at, last_error
+                FROM proof_jobs
+                WHERE tenant_id = %s
+                ORDER BY created_at DESC, job_id DESC
+                LIMIT %s""",
+                (principal.tenant_id, limit),
+            )
+            rows = await cur.fetchall()
+            return [
+                {
+                    "job_id": row["job_id"],
+                    "status": row["status"],
+                    "attempts": row["attempts"],
+                    "created_at": row["created_at"],
+                    "expires_at": row["expires_at"],
+                    "last_error": row["last_error"],
+                }
+                for row in rows
+            ]

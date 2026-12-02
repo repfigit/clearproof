@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import time
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -11,7 +13,9 @@ from src.api.config import require_record_cipher
 from src.api.middleware.rate_limit import pilot_audit_limiter
 from src.api.request_body import read_private_body
 from src.auth.principal import Principal, TenantPrincipalDependency
+from src.protocol.transfer import Hex32, OpaqueId, Record
 from src.prover.pilot_artifacts import strict_json
+from src.services.evidence_export import EvidenceExportService, EvidenceRecipient
 from src.services.supervisor_export import SupervisorExportRequest, SupervisorExportService
 from src.storage.pilot_cipher import RecordIntegrityError
 from src.storage.worm_audit import WormAuditAppendRequest, WormAuditLedger
@@ -21,6 +25,17 @@ router = APIRouter(
     tags=["pilot-audit"],
     dependencies=[Depends(pilot_audit_limiter)],
 )
+
+evidence_router = APIRouter(
+    prefix="/pilot/evidence",
+    tags=["pilot-evidence"],
+    dependencies=[Depends(pilot_audit_limiter)],
+)
+
+
+class EvidenceExportBody(Record):
+    receipt_id: Hex32
+    reviewer_id: OpaqueId
 
 
 def audit_time() -> int:
@@ -102,3 +117,46 @@ async def export_audit(request: Request, response: Response, principal: Principa
         raise HTTPException(status_code=422, detail="Audit ledger cannot be exported") from None
     except RecordIntegrityError:
         raise HTTPException(status_code=503, detail="Stored audit ledger failed AEAD integrity check") from None
+
+
+@evidence_router.post(
+    "/export",
+    summary="Export an HPKE-encrypted authorization evidence bundle for an approved offline reviewer",
+)
+async def export_evidence_bundle(
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(TenantPrincipalDependency),
+):
+    response.headers["Cache-Control"] = "no-store"
+    principal.require("evidence:export")
+    principal.require("evidence:decrypt")
+    if request.query_params:
+        raise HTTPException(status_code=422, detail="Evidence export selectors belong in the private body")
+    raw = await read_private_body(request, limit=2048)
+    try:
+        strict_json(raw, limit=2048)
+        body = EvidenceExportBody.model_validate_json(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(status_code=422, detail="Invalid evidence export request") from None
+
+    recipients = getattr(request.app.state, "evidence_recipients", None)
+    recipient = recipients.get((principal.tenant_id, body.reviewer_id)) if isinstance(recipients, dict) else None
+    if not isinstance(recipient, EvidenceRecipient):
+        raise HTTPException(status_code=404, detail="Approved evidence reviewer is unavailable")
+    db, cipher = _db_and_cipher(request)
+    try:
+        bundle = await EvidenceExportService(db, cipher, principal, recipient).export(body.receipt_id, now=audit_time())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Authorization evidence bundle cannot be exported") from None
+    except RecordIntegrityError:
+        raise HTTPException(status_code=503, detail="Stored evidence failed AEAD integrity check") from None
+    return {
+        "schema_version": "clearproof-encrypted-evidence-export-v1",
+        "tenant_id": principal.tenant_id,
+        "receipt_id": body.receipt_id,
+        "reviewer_id": body.reviewer_id,
+        "bundle_sha256": hashlib.sha256(bundle).hexdigest(),
+        "bundle_size": len(bundle),
+        "bundle_b64": base64.b64encode(bundle).decode("ascii"),
+    }

@@ -203,3 +203,12 @@ class ProofJobService:
         except (ValueError, TypeError, KeyError, RuntimeError):
             response["result_error"] = "current_state_rejected"
         return response
+
+    async def list_jobs(self, principal: Principal, *, limit: int = 50) -> dict:
+        jobs = await self.queue.list_jobs(principal, limit=limit)
+        return {
+            "schema_version": "clearproof-proof-job-list-v1",
+            "tenant_id": principal.tenant_id,
+            "authorization_consumed": False,
+            "jobs": jobs,
+        }

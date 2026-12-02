@@ -111,22 +111,33 @@ class ProofJobWorker:
 async def serve():
     """Operator command: python -m src.prover.proof_job_worker.
 
-    Configure DATABASE_URL, the same PII keyring and PILOT_PROVING_FACTORY used
-    by the API. Signals cancel the active job and wait for its runtime cleanup.
+    Configure DATABASE_URL, the same PII keyring/KMS provider, and proving targets or
+    declarative runtimes (`PILOT_RUNTIME_CONFIG` / `PILOT_RUNTIME_FACTORY`) used by the
+    API. Signals cancel the active job and wait for its runtime cleanup.
     SQL stores queue limits; replicas cannot independently multiply them.
     """
+    from src.api.runtime_bootstrap import load_declarative_runtimes
     from src.api.target_configuration import load_operator_runtimes
     from src.services.proving_configuration import load_proving_targets
     from src.storage.database import Database
+    from src.storage.key_provider import load_key_provider_from_env
     from src.storage.keyring import load_keyring
     from src.storage.pilot_cipher import RecordCipher
 
-    cipher = RecordCipher(load_keyring())
+    keyring = load_keyring()
+    key_provider = load_key_provider_from_env(keyring)
+    cipher = RecordCipher(keyring, key_provider=key_provider)
+    declarative_runtimes = load_declarative_runtimes()
     db = Database(pool_min=1, pool_max=4)
     await db.connect()
     try:
         targets = await load_proving_targets(db, cipher)
-        runtimes = await load_operator_runtimes(db, cipher)
+        factory_runtimes = await load_operator_runtimes(db, cipher)
+        runtimes = dict(declarative_runtimes)
+        for tenant_id, runtime in factory_runtimes.items():
+            if tenant_id in runtimes:
+                raise RuntimeError("Duplicate runtime configured in both PILOT_RUNTIME_CONFIG and factory")
+            runtimes[tenant_id] = runtime
         if not targets and not runtimes:
             raise RuntimeError("Configure operator proving targets or runtimes before starting a worker")
         stop = asyncio.Event()
