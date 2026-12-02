@@ -12,6 +12,19 @@ export const metadata = {
   },
   description:
     'Development documentation for clearproof: pilot-stage proof components, encrypted transfer information, current limitations and planned workflows.',
+  openGraph: {
+    type: 'website',
+    siteName: 'clearproof docs',
+    title: 'clearproof — privacy-focused evidence for crypto transfers',
+    description:
+      'Apache-2.0 ZK transfer-compliance evidence (Groth16 + RFC 9180 HPKE + EVM checkpoints). Pre-audit pilot with live benchmarks and in-browser verification.',
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'clearproof — privacy-focused evidence for crypto transfers',
+    description:
+      'Apache-2.0 ZK transfer-compliance evidence (Groth16 + RFC 9180 HPKE + EVM checkpoints). Pre-audit pilot with live benchmarks and in-browser verification.',
+  },
 };
 
 const navbar = (
