@@ -11,6 +11,28 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-01
+
+Pre-production release across all five `@clearproof/*` npm packages and the Python project. Circuits and contracts remain unaudited with development-only proving keys.
+
+### Added
+
+- **Pure-TypeScript offline verifiers (`@clearproof/proof`):** Standalone `verifyPilotProof`, `parsePilotPublicSignals`, offline FATF supervisor pack verifier (`verifySupervisorPackOffline`, `verifyWormCheckpointOffline`), and offline TRP-v3 bilateral request/response verifiers with Python ↔ TypeScript parity tests.
+- **Turnkey pure-Node CLI commands (`@clearproof/cli`):** `clearproof verify-pack` and `clearproof sandbox` for zero-Python/zero-Postgres local evaluation and offline evidence inspection.
+- **Networked bilateral interop:** Signed HTTP TRP-v3 bilateral protocol & transport (`/pilot/bilateral/send`, `/pilot/bilateral/receive` with `.well-known` HPKE verification, Ed25519 peer auth, HPKE v2 decryption, and durable counterparty event ingestion), upgraded gRPC TRISA v3 carrying `pilot-transfer-v3` evidence envelopes (`ConfirmAddress`, certificate-derived `KeyExchange.not_after`, populated `public_key_signature`), and Ed25519 VP signing/verification in `TAIP10Bridge`.
+- **WORM audit ledger, KMS & root quorum:** PostgreSQL hash-chained WORM encrypted audit ledger (`pilot_worm_audit` with DB-level UPDATE/DELETE immutability trigger, migration 30), signed SAR-redacted FATF Supervision Best Practices evidence pack export (`/pilot/audit/append`, `/verify`, `/export`), pluggable KMS/HSM `KeyProvider` + `EnvelopeCipher` DEK wrapping/rotation, N-of-M multi-operator sanctions/issuer root quorum & disagreement halt, generalized signed custody webhook adapter, and PostgreSQL-backed 24h transfer velocity in SAR review.
+- **Dynamic trust profiles & transfer sessions:** Migration 29 encrypted PostgreSQL tenant trust profiles (`/pilot/profiles`, `/pilot/profiles/read`), dynamic per-transfer sessions (`/pilot/sessions`, `/pilot/sessions/read`) composed with operator-pinned runtimes (`PILOT_RUNTIME_FACTORY`), unified `CIRCUIT_ARTIFACTS_DIR`/`ZK_ARTIFACTS_DIR` lookup, and wired `/metrics` counters.
+- **Docs site (`apps/docs`):** Static OpenGraph & Twitter 1200×630 PNG social cards (`/opengraph-image`, `/twitter-image`) and zero-install in-browser BN254 Groth16 proof tamper verifier (`/playground`, PR #176), plus `UP-2026-008` release notes (PR #172).
+
+### Changed
+
+- Removed the unused `zk` (`ezkl`/`torch`/`onnx`) optional Python extra.
+- Updated `npm` dev dependencies (`#174`) and `uv` dependencies (`#175`).
+
+### Fixed
+
+- Made WORM migration idempotent, guarded `FakeDatabase.is_ready`, skipped TS parity test when `dist/` is absent, and ensured 100% combined Python branch coverage across `proof_jobs` and `worm_audit`.
+
 ## [0.8.0] - 2026-11-30
 
 Pre-production release across all five `@clearproof/*` npm packages and the Python project. Circuits and contracts remain unaudited with development-only proving keys.
