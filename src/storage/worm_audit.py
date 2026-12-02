@@ -107,6 +107,92 @@ def verify_worm_checkpoint(checkpoint: WormAuditCheckpoint, public_key: Ed25519P
         return False
 
 
+def worm_lock_key(tenant_id: str) -> int:
+    return int.from_bytes(
+        hashlib.sha256(("clearproof/worm-audit/" + tenant_id).encode()).digest()[:8],
+        "big",
+        signed=True,
+    )
+
+
+async def append_worm_entry_on_conn(
+    conn,
+    cipher: RecordCipher,
+    principal: Principal,
+    request: WormAuditAppendRequest,
+) -> dict[str, Any]:
+    """Append one hash-chained encrypted WORM entry inside the caller's active transaction."""
+    request = WormAuditAppendRequest.model_validate(request)
+    canonical_bytes(request.metadata)
+    tenant_id = principal.tenant_id
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute("SELECT pg_advisory_xact_lock(%s)", (worm_lock_key(tenant_id),))
+        await cur.execute(
+            "SELECT sequence, entry_hash FROM pilot_worm_audit WHERE tenant_id = %s ORDER BY sequence DESC LIMIT 1",
+            (tenant_id,),
+        )
+        last = await cur.fetchone()
+        next_seq = 1 if last is None else int(last["sequence"]) + 1
+        prev_hash = GENESIS_HASH if last is None else str(last["entry_hash"])
+        entry_hash = compute_worm_entry_hash(
+            tenant_id=tenant_id,
+            sequence=next_seq,
+            prev_hash=prev_hash,
+            event_type=request.event_type,
+            actor_id=principal.actor_id,
+            transfer_ref=request.transfer_ref,
+            occurred_at=request.occurred_at,
+            metadata=request.metadata,
+        )
+        entry_id = record_digest(
+            "clearproof/worm-audit-id/v1",
+            {"tenant_id": tenant_id, "sequence": next_seq, "entry_hash": entry_hash},
+        )
+        record_body = {
+            "schema_version": "clearproof-worm-entry-v1",
+            "tenant_id": tenant_id,
+            "sequence": next_seq,
+            "entry_id": entry_id,
+            "prev_hash": prev_hash,
+            "entry_hash": entry_hash,
+            "event_type": request.event_type,
+            "actor_id": principal.actor_id,
+            "transfer_ref": request.transfer_ref,
+            "occurred_at": request.occurred_at,
+            "metadata": request.metadata,
+        }
+        sealed = cipher.seal(tenant_id, "worm-audit", entry_id, next_seq, record_body)
+        await cur.execute(
+            "INSERT INTO pilot_worm_audit "
+            "(tenant_id, sequence, entry_id, prev_hash, entry_hash, event_type, occurred_at, "
+            " key_id, content_tag, nonce, ciphertext) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                tenant_id,
+                next_seq,
+                entry_id,
+                prev_hash,
+                entry_hash,
+                request.event_type,
+                request.occurred_at,
+                sealed["key_id"],
+                sealed["content_tag"],
+                sealed["nonce"],
+                sealed["ciphertext"],
+            ),
+        )
+    return {
+        "schema_version": "clearproof-worm-receipt-v1",
+        "tenant_id": tenant_id,
+        "sequence": next_seq,
+        "entry_id": entry_id,
+        "prev_hash": prev_hash,
+        "entry_hash": entry_hash,
+        "event_type": request.event_type,
+        "occurred_at": request.occurred_at,
+    }
+
+
 class WormAuditLedger:
     """Append-only, AEAD-encrypted, SHA-256 hash-chained audit ledger per tenant."""
 
@@ -119,87 +205,12 @@ class WormAuditLedger:
     def tenant_id(self) -> str:
         return self._principal.tenant_id
 
-    def _lock_key(self) -> int:
-        return int.from_bytes(
-            hashlib.sha256(("clearproof/worm-audit/" + self.tenant_id).encode()).digest()[:8],
-            "big",
-            signed=True,
-        )
-
     async def append(self, request: WormAuditAppendRequest) -> dict[str, Any]:
         self._principal.require("events:ingest")
         self._principal.require("evidence:decrypt")
-        request = WormAuditAppendRequest.model_validate(request)
-        canonical_bytes(request.metadata)
-
         async with asyncio.timeout(30):
-            async with self._db.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-                await cur.execute("SELECT pg_advisory_xact_lock(%s)", (self._lock_key(),))
-                await cur.execute(
-                    "SELECT sequence, entry_hash FROM pilot_worm_audit "
-                    "WHERE tenant_id = %s ORDER BY sequence DESC LIMIT 1",
-                    (self.tenant_id,),
-                )
-                last = await cur.fetchone()
-                next_seq = 1 if last is None else int(last["sequence"]) + 1
-                prev_hash = GENESIS_HASH if last is None else str(last["entry_hash"])
-                entry_hash = compute_worm_entry_hash(
-                    tenant_id=self.tenant_id,
-                    sequence=next_seq,
-                    prev_hash=prev_hash,
-                    event_type=request.event_type,
-                    actor_id=self._principal.actor_id,
-                    transfer_ref=request.transfer_ref,
-                    occurred_at=request.occurred_at,
-                    metadata=request.metadata,
-                )
-                entry_id = record_digest(
-                    "clearproof/worm-audit-id/v1",
-                    {"tenant_id": self.tenant_id, "sequence": next_seq, "entry_hash": entry_hash},
-                )
-                record_body = {
-                    "schema_version": "clearproof-worm-entry-v1",
-                    "tenant_id": self.tenant_id,
-                    "sequence": next_seq,
-                    "entry_id": entry_id,
-                    "prev_hash": prev_hash,
-                    "entry_hash": entry_hash,
-                    "event_type": request.event_type,
-                    "actor_id": self._principal.actor_id,
-                    "transfer_ref": request.transfer_ref,
-                    "occurred_at": request.occurred_at,
-                    "metadata": request.metadata,
-                }
-                sealed = self._cipher.seal(self.tenant_id, "worm-audit", entry_id, next_seq, record_body)
-                await cur.execute(
-                    "INSERT INTO pilot_worm_audit "
-                    "(tenant_id, sequence, entry_id, prev_hash, entry_hash, event_type, occurred_at, "
-                    " key_id, content_tag, nonce, ciphertext) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                    (
-                        self.tenant_id,
-                        next_seq,
-                        entry_id,
-                        prev_hash,
-                        entry_hash,
-                        request.event_type,
-                        request.occurred_at,
-                        sealed["key_id"],
-                        sealed["content_tag"],
-                        sealed["nonce"],
-                        sealed["ciphertext"],
-                    ),
-                )
-        return {
-            "schema_version": "clearproof-worm-receipt-v1",
-            "tenant_id": self.tenant_id,
-            "sequence": next_seq,
-            "entry_id": entry_id,
-            "prev_hash": prev_hash,
-            "entry_hash": entry_hash,
-            "event_type": request.event_type,
-            "occurred_at": request.occurred_at,
-        }
+            async with self._db.connection() as conn, conn.transaction():
+                return await append_worm_entry_on_conn(conn, self._cipher, self._principal, request)
 
     async def list_entries(self, *, after_sequence: int = 0, limit: int = 1000) -> list[dict[str, Any]]:
         self._principal.require("evidence:read")

@@ -322,6 +322,12 @@ class WalletOwnershipService:
                     expires_at=final_now + ATTESTATION_TTL,
                 )
                 await tx.put("wallet-attestation", nonce, attestation.model_dump(mode="json"))
+                await tx.append_worm_audit(
+                    event_type="wallet_ownership_verified",
+                    transfer_ref=nonce,
+                    occurred_at=final_now,
+                    metadata={"method": "eoa", "credential_id": challenge.credential.credential_nonce},
+                )
                 return attestation
 
         # v2: run delegation probe and optional on-chain ERC-1271/ERC-6492
@@ -373,6 +379,12 @@ class WalletOwnershipService:
                 delegation=self._delegation_status(probe),
             )
             await tx.put("wallet-attestation", nonce, attestation.model_dump(mode="json"))
+            await tx.append_worm_audit(
+                event_type="wallet_ownership_verified",
+                transfer_ref=nonce,
+                occurred_at=final_now,
+                metadata={"method": method, "credential_id": challenge.credential.credential_nonce},
+            )
             return attestation
 
     async def _attestation(self, tx, attestation_id, *, revoke=False):
@@ -497,6 +509,12 @@ class WalletOwnershipService:
             if prior is None:
                 prior = {"attestation_id": attestation_id, "revoked_at": now, "revoked_by": self.principal.actor_id}
                 await tx.put("wallet-revocation", attestation_id, prior)
+                await tx.append_worm_audit(
+                    event_type="wallet_ownership_revoked",
+                    transfer_ref=attestation_id,
+                    occurred_at=now,
+                    metadata={"credential_id": attestation.challenge.credential.credential_nonce},
+                )
             return {"attestation_id": attestation_id, "revoked": True, "revoked_at": prior["revoked_at"]}
 
     async def issue_extension(self, attestation_id: str, *, now: int | None = None) -> WalletCredentialExtension:

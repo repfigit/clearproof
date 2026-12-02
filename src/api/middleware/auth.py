@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from src.api.config import AuthConfig, get_siwe_auth, resolve_auth_config
+from src.api.config import AuthConfig, _request_app_state, get_siwe_auth, resolve_auth_config
 
 logger = logging.getLogger(__name__)
 
@@ -59,10 +59,23 @@ def verify_jwt_token(token: str, *, config: Optional[AuthConfig] = None) -> dict
         ) from exc
 
     public_key = JWT_PUBLIC_KEY if config is None else config.jwt_public_key
+    public_keys = dict(config.jwt_public_keys) if config is not None and config.jwt_public_keys else {}
     issuer = JWT_ISSUER if config is None else config.jwt_issuer
     audience = JWT_AUDIENCE if config is None else config.jwt_audience
 
-    if not public_key:
+    selected_key = public_key
+    if public_keys:
+        try:
+            header = jwt.get_unverified_header(token)
+        except jwt.InvalidTokenError as exc:
+            raise HTTPException(status_code=401, detail=f"Invalid token: {exc}")
+        kid = header.get("kid")
+        if isinstance(kid, str) and kid in public_keys:
+            selected_key = public_keys[kid]
+        elif selected_key is None:
+            raise HTTPException(status_code=401, detail="Unknown JWT signing key ID")
+
+    if not selected_key:
         raise HTTPException(
             status_code=500,
             detail="JWT_PUBLIC_KEY environment variable not set",
@@ -71,7 +84,7 @@ def verify_jwt_token(token: str, *, config: Optional[AuthConfig] = None) -> dict
     try:
         claims = jwt.decode(
             token,
-            public_key,
+            selected_key,
             algorithms=["ES256"],
             issuer=issuer,
             audience=audience,
@@ -175,6 +188,24 @@ async def JWTAuthDependency(request: Request) -> dict:  # noqa: N802 — upperca
         api_key = request.headers.get("X-API-Key", "")
         if not api_key:
             raise HTTPException(status_code=401, detail="Missing X-API-Key header")
+        state = _request_app_state(request)
+        db = getattr(state, "db", None) if state is not None else None
+        if db is not None and getattr(db, "is_ready", False):
+            from src.storage.api_keys import TenantApiKeyStore
+
+            principal = await TenantApiKeyStore(db).authenticate(api_key, now=int(time.time()))
+            if principal is not None:
+                return {
+                    "sub": f"{principal.tenant_id}:{principal.actor_id}",
+                    "iat": int(time.time()),
+                    "auth_mode": "tenant-api-key",
+                    "tenant_id": principal.tenant_id,
+                    "actor_id": principal.actor_id,
+                    "roles": list(principal.roles),
+                    "issuer_dids": list(principal.issuer_dids),
+                }
+            if not config.api_key:
+                raise HTTPException(status_code=401, detail="Invalid API key")
         return _verify_api_key(api_key, config=config)
 
     # Unknown mode — fail closed.
