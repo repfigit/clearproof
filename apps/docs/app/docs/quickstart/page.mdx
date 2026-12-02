@@ -71,9 +71,9 @@ node packages/cli/dist/index.js --help
 (cd packages/contracts && npx hardhat test test/PilotCurrentRegistryLogic.test.ts test/PilotRootCheckpoint.test.ts)
 ```
 
-The build compiles the TypeScript workspaces and the docs site. The help output lists the pilot commands (`inspect-current`, `authorize-current`, `observation`, `policy`, `investigation`, `counterparty`, `doctor`, `verify-history`) and marks `prove`, `verify`, `demo` and `explain` as legacy. The two Hardhat suites exercise `PilotCurrentRegistry` (with a mock verifier) and `PilotRootCheckpoint` on a local in-process EVM: checkpoints, publisher epochs, pause, domain binding and receipt mirroring. No proof is generated or verified, and nothing is deployed to a network.
+The build compiles the TypeScript workspaces and the docs site. The help output lists the pilot commands (`sandbox`, `verify-pack`, `inspect-current`, `authorize-current`, `observation`, `policy`, `investigation`, `counterparty`, `doctor`, `verify-history`, `report`) and marks `prove`, `verify`, `demo` and `explain` as legacy. The Hardhat suites exercise `PilotCurrentRegistry`, `PilotRootCheckpoint`, `PilotVerifierRouter`, and `PilotQuorumCheckpoint` on a local in-process EVM: checkpoints, N-of-M quorum voting & disagreement halt, timelocked verifier routing, publisher epochs, pause, domain binding and receipt mirroring. No proof is generated or verified, and nothing is deployed to a network.
 
-The pilot CLI commands other than `doctor` and `verify-history` call an authenticated Clearproof API that you run; see [API exploration](#api-exploration).
+The pilot CLI commands other than `sandbox`, `verify-pack`, `doctor`, `verify-history`, and `report` call an authenticated Clearproof API that you run; see [API exploration](#api-exploration).
 
 ### Complete run
 

@@ -126,3 +126,68 @@ signals:
     source: circuits/compliance.circom
     onChainUsage: Must be >= block.timestamp
     isOutput: false
+
+pilot_signals:
+  - index: 0
+    name: projection_commitment
+    type: field
+    description: Poseidon(204, transfer_projection_commitment, credential_commitment, issuance_root) binding transfer, valuation, policy, and credential privately
+    source: circuits/pilot_compliance.circom
+    onChainUsage: Recomputed by PilotCurrentRegistry / verifier from independently authenticated records
+    isOutput: false
+
+  - index: 1
+    name: authorized_issuer_root
+    type: field
+    description: Depth-20 Poseidon Merkle root of authorized VASP credential issuers
+    source: circuits/pilot_compliance.circom
+    onChainUsage: Verified against current issuer-root checkpoint (PilotRootCheckpoint / PilotQuorumCheckpoint)
+    isOutput: false
+
+  - index: 2
+    name: sanctions_root
+    type: field
+    description: Depth-20 Poseidon sorted-gap Merkle root proving both originator and beneficiary wallets are unsanctioned
+    source: circuits/pilot_sanctions.circom
+    onChainUsage: Verified against current sanctions-root checkpoint (PilotRootCheckpoint / PilotQuorumCheckpoint)
+    isOutput: false
+
+  - index: 3
+    name: authorization_nullifier
+    type: field
+    description: Poseidon(203, holder_secret, authorization_scope) preventing cross-transfer or cross-deployment replay
+    source: circuits/pilot_compliance.circom
+    onChainUsage: Consumed atomically at the single-use authorization boundary (never exposed as raw identity)
+    isOutput: false
+
+  - index: 4
+    name: evaluated_at
+    type: uint53
+    description: Unix epoch seconds when transfer, valuation, credential, and roots were evaluated
+    source: circuits/pilot_compliance.circom
+    onChainUsage: Bounded within transfer validity window, quote interval, and proof lifetime
+    isOutput: false
+
+  - index: 5
+    name: proof_expires_at
+    type: uint53
+    description: Unix epoch seconds when the proof expires (at most evaluated_at + 300s)
+    source: circuits/pilot_compliance.circom
+    onChainUsage: Must be > evaluated_at, <= transfer/credential expiry, and unexpired at verification
+    isOutput: false
+
+  - index: 6
+    name: domain_chain_id
+    type: uint64
+    description: EVM chain ID matching transfer CAIP-19 asset chain and deployment target
+    source: circuits/pilot_compliance.circom
+    onChainUsage: Must equal block.chainid in PilotCurrentRegistry
+    isOutput: false
+
+  - index: 7
+    name: domain_registry
+    type: address
+    description: 160-bit deployment registry address binding the proof to one verifier contract
+    source: circuits/pilot_compliance.circom
+    onChainUsage: Must equal address(this) in PilotCurrentRegistry
+    isOutput: false

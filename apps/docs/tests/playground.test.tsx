@@ -37,8 +37,13 @@ vi.mock('next/link', () => ({
 }));
 
 import PlaygroundPage, { metadata } from '../app/playground/page';
+import { RegulatorWorkbench } from '../app/playground/regulator-workbench';
 import { PlaygroundVerifier } from '../app/playground/verifier-client';
-import { EXPECTED_LEGACY_VKEY_SHA256, loadLegacyPlaygroundFixture } from '../src/playground-fixture';
+import {
+  EXPECTED_LEGACY_VKEY_SHA256,
+  loadLegacyPlaygroundFixture,
+  loadSyntheticSupervisorPackFixture,
+} from '../src/playground-fixture';
 import {
   BN254_SCALAR_MODULUS,
   PLAYGROUND_PRESETS,
@@ -47,6 +52,14 @@ import {
   thresholdsMatchJurisdiction,
   verifyLegacyInBrowser,
 } from '../src/playground-verifier';
+import {
+  PILOT_V3_BASELINE_SIGNALS,
+  PILOT_V3_PRESETS,
+  canonicalJsonString,
+  containsForbiddenKeys,
+  inspectPilotV3SignalsInBrowser,
+  verifySupervisorPackInBrowser,
+} from '../src/regulator-verifier';
 
 describe('playground fixture and browser verification logic', () => {
   it('loads the SHA-256-pinned historical legacy fixture', () => {
@@ -226,6 +239,203 @@ describe('PlaygroundVerifier client component full branch coverage', () => {
       await flush();
       tree = renderTree();
       expect(JSON.stringify(tree)).toContain('In-browser pairing failed unexpectedly');
+    } finally {
+      hookControl.intercept = false;
+      hookControl.states = [];
+      hookControl.cursor = 0;
+    }
+  });
+});
+
+describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervisor pack verifier', () => {
+  it('inspects pilot-transfer-v3 8-signal statements and rejects invalid shapes/windows/domains', () => {
+    const ok = inspectPilotV3SignalsInBrowser(PILOT_V3_BASELINE_SIGNALS, 11155111);
+    expect(ok.valid).toBe(true);
+    expect(ok.decoded?.domain_chain_id).toBe(11155111);
+    expect(ok.decoded?.lifetime_seconds).toBe(300);
+
+    expect(inspectPilotV3SignalsInBrowser(['1']).rejection_reasons).toEqual(['invalid_signal_count']);
+    expect(inspectPilotV3SignalsInBrowser(Array(8).fill('bad')).rejection_reasons).toEqual(['malformed_public_signals']);
+    expect(inspectPilotV3SignalsInBrowser(PILOT_V3_BASELINE_SIGNALS, 1).rejection_reasons).toEqual(['chain_id_mismatch']);
+
+    for (const preset of PILOT_V3_PRESETS) {
+      const mutated = preset.mutate(PILOT_V3_BASELINE_SIGNALS);
+      expect(mutated).toHaveLength(8);
+      const res = inspectPilotV3SignalsInBrowser(mutated, 11155111);
+      expect(res.valid).toBe(preset.id === 'valid-sepolia');
+    }
+  });
+
+  it('verifies deterministic synthetic FATF supervisor pack via WebCrypto and detects every tamper mode', async () => {
+    const fixture = loadSyntheticSupervisorPackFixture();
+    // Second call exercises fixture cache.
+    expect(loadSyntheticSupervisorPackFixture()).toBe(fixture);
+
+    const valid = await verifySupervisorPackInBrowser(fixture.packJson, fixture.publicKeyHex);
+    expect(valid.valid).toBe(true);
+    expect(valid.entry_count).toBe(2);
+    expect(valid.reasons).toEqual([]);
+
+    // Canonical JSON & forbidden key edge cases
+    expect(canonicalJsonString([null, true, 'a', 42, { b: 1, a: 2 }])).toBe('[null,true,"a",42,{"a":2,"b":1}]');
+    expect(() => canonicalJsonString(1.5)).toThrow('Non-integer number');
+    expect(() => canonicalJsonString(undefined)).toThrow('Unsupported value');
+    expect(containsForbiddenKeys([{ nested: { sar_filed: true } }])).toBe(true);
+    expect(containsForbiddenKeys(['ok'])).toBe(false);
+
+    // Invalid JSON / schema / malformed pack
+    expect((await verifySupervisorPackInBrowser('{bad', fixture.publicKeyHex)).reasons).toEqual(['invalid_json']);
+    expect((await verifySupervisorPackInBrowser('{}', fixture.publicKeyHex)).reasons).toEqual(['invalid_schema']);
+    expect(
+      (await verifySupervisorPackInBrowser(
+        JSON.stringify({ schema_version: 'clearproof-supervisor-evidence-pack-v1', entries: [] }),
+        fixture.publicKeyHex,
+      )).reasons,
+    ).toEqual(['malformed_pack']);
+
+    // Bad pubkey, bad signature, tenant mismatch, csv/entries checksum mismatch, SAR flag, broken chain, entry hash, head hash, redacted entry
+    const base = JSON.parse(fixture.packJson) as Record<string, unknown>;
+    expect((await verifySupervisorPackInBrowser(fixture.packJson, 'badkey')).reasons).toContain('invalid_checkpoint_signature');
+
+    const badSig = structuredClone(base) as Record<string, unknown>;
+    (badSig.checkpoint as Record<string, unknown>).signature = '0'.repeat(128);
+    expect((await verifySupervisorPackInBrowser(JSON.stringify(badSig), fixture.publicKeyHex)).reasons).toContain(
+      'invalid_checkpoint_signature',
+    );
+    const badSigFormat = structuredClone(base) as Record<string, unknown>;
+    (badSigFormat.checkpoint as Record<string, unknown>).signature = 'short';
+    expect((await verifySupervisorPackInBrowser(JSON.stringify(badSigFormat), fixture.publicKeyHex)).reasons).toContain(
+      'invalid_checkpoint_signature',
+    );
+
+    const badTenant = structuredClone(base) as Record<string, unknown>;
+    badTenant.tenant_id = 'other-tenant';
+    expect((await verifySupervisorPackInBrowser(JSON.stringify(badTenant), fixture.publicKeyHex)).reasons).toContain(
+      'checkpoint_tenant_mismatch',
+    );
+
+    const badCsvAndSar = structuredClone(base) as Record<string, unknown>;
+    badCsvAndSar.csv = 'tampered';
+    ((badCsvAndSar.entries as Array<Record<string, unknown>>)[0].metadata as Record<string, unknown>).sar_review_flag = true;
+    const sarRes = await verifySupervisorPackInBrowser(JSON.stringify(badCsvAndSar), fixture.publicKeyHex);
+    expect(sarRes.reasons).toContain('entries_checksum_mismatch');
+    expect(sarRes.reasons).toContain('csv_checksum_mismatch');
+    expect(sarRes.reasons).toContain('forbidden_sar_or_pii_key_present');
+    expect(sarRes.reasons).toContain('entry_hash_mismatch');
+
+    const brokenChain = structuredClone(base) as Record<string, unknown>;
+    (brokenChain.entries as Array<Record<string, unknown>>)[1].sequence = 99;
+    const chainRes = await verifySupervisorPackInBrowser(JSON.stringify(brokenChain), fixture.publicKeyHex);
+    expect(chainRes.reasons).toContain('broken_hash_chain');
+    expect(chainRes.reasons).toContain('head_hash_mismatch');
+
+    const redacted = structuredClone(base) as Record<string, unknown>;
+    (redacted.entries as Array<Record<string, unknown>>)[0].metadata_redacted = true;
+    (redacted.checkpoint as Record<string, unknown>).key_id = 123;
+    const redRes = await verifySupervisorPackInBrowser(JSON.stringify(redacted), fixture.publicKeyHex);
+    expect(redRes.checkpoint_key_id).toBeNull();
+    expect(redRes.reasons).toContain('entries_checksum_mismatch');
+  });
+
+  it('exercises all three RegulatorWorkbench tabs and interactive handlers', async () => {
+    const legacy = loadLegacyPlaygroundFixture();
+    const pack = loadSyntheticSupervisorPackFixture();
+    hookControl.intercept = true;
+    hookControl.states = [];
+    hookControl.cursor = 0;
+
+    try {
+      const renderWorkbench = () => {
+        hookControl.cursor = 0;
+        return RegulatorWorkbench({
+          proof: legacy.proof,
+          baselineSignals: legacy.publicSignals,
+          vkey: legacy.vkey,
+          vkeySha256: legacy.vkeySha256,
+          samplePackJson: pack.packJson,
+          samplePackPublicKeyHex: pack.publicKeyHex,
+        });
+      };
+
+      const findAll = (node: unknown, predicate: (el: React.ReactElement) => boolean): React.ReactElement[] => {
+        const matches: React.ReactElement[] = [];
+        const visit = (current: unknown) => {
+          if (Array.isArray(current)) {
+            current.forEach(visit);
+            return;
+          }
+          if (current && typeof current === 'object' && 'type' in current && 'props' in current) {
+            const el = current as React.ReactElement<{ children?: unknown }>;
+            if (predicate(el)) matches.push(el);
+            visit(el.props.children);
+          }
+        };
+        visit(node);
+        return matches;
+      };
+
+      const flush = () => new Promise(resolve => setTimeout(resolve, 25));
+
+      // Tab 1 (legacy default)
+      let tree = renderWorkbench();
+      const tabButtons = findAll(tree, el => el.type === 'button' && (el.props as { role?: string }).role === 'tab');
+      expect(tabButtons).toHaveLength(3);
+
+      // Switch to Tab 2 (pilot-v3)
+      (tabButtons[1].props as { onClick: () => void }).onClick();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('pilot-transfer-v3 (8-signal) boundary inspector');
+      const pilotButtons = findAll(tree, el => el.type === 'button');
+      (pilotButtons[4].props as { onClick: () => void }).onClick(); // second preset (Lifetime > 300s)
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('invalid_proof_window');
+      const pilotInputs = findAll(tree, el => el.type === 'input');
+      (pilotInputs[3].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: '0' },
+      });
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('zero_nullifier');
+
+      // Switch to Tab 3 (FATF supervisor pack)
+      (tabButtons[2].props as { onClick: () => void }).onClick();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('FATF Supervisor Pack offline verifier');
+      const packButtons = findAll(tree, el => el.type === 'button');
+      // Verify button
+      (packButtons[3].props as { onClick: () => void }).onClick();
+      await flush();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Supervisor pack: VALID');
+
+      // Presets: valid, inject SAR flag, tamper signature
+      (findAll(tree, el => el.type === 'button')[4].props as { onClick: () => void }).onClick();
+      await flush();
+      (findAll(tree, el => el.type === 'button')[5].props as { onClick: () => void }).onClick();
+      await flush();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Supervisor pack: REJECTED');
+      (findAll(tree, el => el.type === 'button')[6].props as { onClick: () => void }).onClick();
+      await flush();
+
+      // Edit pubkey input & textarea + running state
+      const pubInput = findAll(tree, el => el.type === 'input')[0];
+      (pubInput.props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: pack.publicKeyHex },
+      });
+      const textArea = findAll(tree, el => el.type === 'textarea')[0];
+      (textArea.props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: pack.packJson },
+      });
+      hookControl.states[5] = true;
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Verifying WebCrypto');
+
+      // Switch back to Tab 1
+      (findAll(tree, el => el.type === 'button' && (el.props as { role?: string }).role === 'tab')[0].props as {
+        onClick: () => void;
+      }).onClick();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Legacy 16-signal pairing');
     } finally {
       hookControl.intercept = false;
       hookControl.states = [];

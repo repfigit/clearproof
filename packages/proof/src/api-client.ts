@@ -54,28 +54,58 @@ export const PILOT_AND_WALLET_ROUTES = [
 
 export type ReportPath = (typeof PILOT_AND_WALLET_ROUTES)[number];
 
-export function reportEndpoint(base: string, path: ReportPath): URL {
+/** Pilot and wallet-ownership routes that accept HTTP GET (some, such as `/pilot/admin/api-keys`, also accept POST). */
+export const GET_PILOT_AND_WALLET_ROUTES: ReadonlySet<ReportPath> = new Set([
+  '/pilot/proof/jobs/{job_id}',
+  '/pilot/usage',
+  '/pilot/readiness/{capability}/{target_id}',
+  '/pilot/admin/api-keys',
+  '/wallet/ownership/attestations/{attestation_id}',
+  '/wallet/ownership/evidence/{attestation_id}',
+]);
+
+const SAFE_PATH_PARAM_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
+
+export interface PilotApiRequestOptions {
+  base: string;
+  token: string;
+  path: ReportPath;
+  method?: 'GET' | 'POST';
+  params?: Record<string, string>;
+  query?: Record<string, string | number | boolean | undefined>;
+  body?: Record<string, unknown> | Buffer;
+  signal?: AbortSignal;
+}
+
+export function resolveReportPath(path: ReportPath, params?: Record<string, string>): string {
+  const resolved = path.replace(/\{([a-z_]+)\}/g, (_match, name: string) => {
+    const raw = params?.[name];
+    if (
+      typeof raw !== 'string' ||
+      !SAFE_PATH_PARAM_RE.test(raw) ||
+      raw === '.' ||
+      raw === '..' ||
+      raw.includes('..')
+    ) {
+      throw new Error(`Invalid path parameter: ${name}`);
+    }
+    return encodeURIComponent(raw);
+  });
+  return resolved;
+}
+
+export function reportEndpoint(base: string, path: ReportPath, params?: Record<string, string>): URL {
   const url = new URL(base);
   const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
       (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
     throw new Error('Invalid API origin');
   }
-  url.pathname = path;
+  url.pathname = params ? resolveReportPath(path, params) : path;
   return url;
 }
 
-export async function requestReport(base: string, token: string, path: ReportPath, input: Buffer, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  if (!token || /[\s\x00-\x1f\x7f]/.test(token) || input.length === 0 || input.length > INPUT_LIMIT) {
-    throw new Error('Invalid comparison configuration');
-  }
-  const response = await fetch(reportEndpoint(base, path), {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: new Uint8Array(input),
-    redirect: 'error',
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
-  });
+async function readJsonObjectResponse(response: Response): Promise<Record<string, unknown>> {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new Error('Comparison request rejected');
@@ -98,4 +128,43 @@ export async function requestReport(base: string, token: string, path: ReportPat
   const report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!report || typeof report !== 'object' || Array.isArray(report)) throw new Error('Invalid report');
   return report as Record<string, unknown>;
+}
+
+export async function requestPilotApi(options: PilotApiRequestOptions): Promise<Record<string, unknown>> {
+  const { base, token, path, params, query, body, signal } = options;
+  if (!token || /[\s\x00-\x1f\x7f]/.test(token)) {
+    throw new Error('Invalid comparison configuration');
+  }
+  const method = options.method ?? (GET_PILOT_AND_WALLET_ROUTES.has(path) && body === undefined ? 'GET' : 'POST');
+  const url = reportEndpoint(base, path, params);
+  if (query) {
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) url.searchParams.set(key, String(value));
+    }
+  }
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
+  let encodedBody: Uint8Array<ArrayBuffer> | undefined;
+  if (method === 'POST') {
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body ?? {}), 'utf8');
+    if (buf.length === 0 || buf.length > INPUT_LIMIT) {
+      throw new Error('Invalid comparison configuration');
+    }
+    headers['Content-Type'] = 'application/json';
+    encodedBody = new Uint8Array(buf);
+  }
+  const response = await fetch(url, {
+    method,
+    headers,
+    ...(encodedBody ? { body: encodedBody } : {}),
+    redirect: 'error',
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
+  });
+  return readJsonObjectResponse(response);
+}
+
+export async function requestReport(base: string, token: string, path: ReportPath, input: Buffer, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  if (!token || /[\s\x00-\x1f\x7f]/.test(token) || input.length === 0 || input.length > INPUT_LIMIT) {
+    throw new Error('Invalid comparison configuration');
+  }
+  return requestPilotApi({ base, token, path, method: 'POST', body: input, signal });
 }

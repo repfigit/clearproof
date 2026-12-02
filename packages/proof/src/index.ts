@@ -14,8 +14,39 @@ export type { Thresholds } from './thresholds.js';
 export type { ComplianceInput, ProofResult, VerifyResult } from './types.js';
 export type { ClearproofDiscoveryInfo, DiscoveryOptions } from './discovery.js';
 
-export { PILOT_AND_WALLET_ROUTES, reportEndpoint, requestReport } from './api-client.js';
-export type { ReportPath } from './api-client.js';
+export {
+  PILOT_AND_WALLET_ROUTES,
+  GET_PILOT_AND_WALLET_ROUTES,
+  resolveReportPath,
+  reportEndpoint,
+  requestPilotApi,
+  requestReport,
+} from './api-client.js';
+export type { ReportPath, PilotApiRequestOptions } from './api-client.js';
+export {
+  upsertTrustProfile,
+  readTrustProfile,
+  createTransferSession,
+  readTransferSession,
+  submitProofJob,
+  getProofJob,
+  cancelProofJob,
+  retryProofJob,
+  sendBilateralEvidence,
+  probeBilateralPeer,
+  appendAuditEntry,
+  verifyAuditChain,
+  exportSupervisorPack,
+  publishQuorumRoots,
+  rescreenSanctionsDelta,
+  createTenantApiKey,
+  listTenantApiKeys,
+  revokeTenantApiKey,
+  rotateTenantApiKey,
+  getPilotUsage,
+  getPilotReadiness,
+} from './pilot-clients.js';
+export type { PilotClientContext } from './pilot-clients.js';
 export { inspectCurrentProof } from './current-inspection.js';
 export type { CurrentInspectionRequest, CurrentInspectionReport } from './current-inspection.js';
 
@@ -52,12 +83,15 @@ export {
   verifyPilotProof,
   wormCheckpointKeyId,
   bilateralKeyId,
+  rootKeyId,
   computeWormEntryHash,
   containsForbiddenSupervisorKeys,
   verifyWormCheckpointOffline,
   verifySupervisorPackOffline,
   verifyBilateralRequestOffline,
   verifyBilateralResponseOffline,
+  verifyRootQuorumOffline,
+  reconcileRootQuorumOffline,
 } from './pilot-verifier.js';
 export type {
   PilotPublicSignals,
@@ -67,4 +101,6 @@ export type {
   OfflineVerificationResult,
   BilateralRequestVerifyOptions,
   BilateralResponseVerifyOptions,
+  OfflineRootQuorumResult,
+  OfflineRootQuorumReconcileResult,
 } from './pilot-verifier.js';
