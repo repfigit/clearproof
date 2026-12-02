@@ -100,7 +100,7 @@ make deploy-pilot NETWORK=sepolia           # pilot contracts; testnets/local on
 
 If you find a defect while using or working on clearproof and you are not fixing it in this change, report it:
 
-1. **Security vulnerabilities:** never in a public issue. Hand them to your human to report privately at https://github.com/repfigit/clearproof/security/advisories/new (or security@clearproof.dev). See `SECURITY.md`.
+1. **Security vulnerabilities:** never in a public issue. Hand them to your human to report privately at https://github.com/repfigit/clearproof/security/advisories/new (or security@clearproof.world). See `SECURITY.md`.
 2. **Everything else:** check for an existing issue first (`gh issue list --repo repfigit/clearproof --search "<keywords>"`).
 3. Get a pre-filled report: `clearproof report --json --title "<one line>"` (add `--doctor <file>` with a saved `clearproof doctor` result for artifact problems). It returns the issue URL with the CLI version, Node version and platform filled in, and nothing is sent.
 4. Or file directly: `gh issue create --repo repfigit/clearproof --template bug_report.yml --title "[Bug]: <one line>"` (or `feature_request.yml`).

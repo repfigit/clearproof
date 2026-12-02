@@ -192,4 +192,4 @@ This document should be reviewed and updated:
 - When clearproof's cryptographic dependencies change (e.g., new proof system, new envelope format)
 - Annually, as part of the security review process
 
-**Owner:** clearproof security team (security@clearproof.dev)
+**Owner:** clearproof security team (security@clearproof.world)
