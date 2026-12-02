@@ -25,6 +25,8 @@ from src.adapters.custody_webhook import (
 from src.api.routes.custody import CustodyIntegrationRuntime
 from src.protocol.bridges.trp_pilot import BilateralPeerAuthority, BilateralPeerTrustStore
 from src.protocol.decision_attestation import DecisionAuthority, DecisionSigner
+from src.protocol.root_quorum import RootQuorumPolicy
+from src.protocol.root_snapshot import RootKind
 from src.protocol.transfer import Hex32, OpaqueId, Record
 from src.prover.pilot_artifacts import inspect_artifacts, strict_json
 from src.prover.pilot_prover import PilotProver
@@ -63,9 +65,13 @@ class DeclarativeBilateralSenderSpec(Record):
     sender_did: str = Field(min_length=1, max_length=512)
     signing_key_hex: str = Field(pattern=r"^[0-9a-f]{64}$", min_length=64, max_length=64)
     source_id: OpaqueId
-    scope: TransferScope
+    scope: TransferScope | None = None
     peers: tuple[BilateralPeerAuthority, ...] = Field(min_length=1, max_length=256)
     timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+
+
+class RootQuorumPoliciesConfig(Record):
+    policies: tuple[RootQuorumPolicy, ...] = Field(min_length=1, max_length=256)
 
 
 class DeclarativeBilateralSendersConfig(Record):
@@ -144,7 +150,7 @@ def load_declarative_bilateral_senders(env: Mapping[str, str] | None = None) -> 
     parsed = DeclarativeBilateralSendersConfig.model_validate_json(raw_bytes)
     senders: dict[str, BilateralSenderConfig] = {}
     for item in parsed.senders:
-        if item.tenant_id in senders or item.scope.tenant_id != item.tenant_id:
+        if item.tenant_id in senders or (item.scope is not None and item.scope.tenant_id != item.tenant_id):
             raise ValueError("Duplicate or mismatched bilateral sender tenant scope")
         senders[item.tenant_id] = BilateralSenderConfig(
             sender_did=item.sender_did,
@@ -248,3 +254,21 @@ def load_declarative_runtimes(env: Mapping[str, str] | None = None) -> dict[str,
             decision_signer=decision_signer,
         )
     return runtimes
+
+
+def load_root_quorum_policies(env: Mapping[str, str] | None = None) -> dict[tuple[str, RootKind], RootQuorumPolicy]:
+    """Load per-(tenant, root_kind) N-of-M root quorum policies from ``PILOT_ROOT_QUORUM_POLICIES``."""
+    source = os.environ if env is None else env
+    raw = source.get("PILOT_ROOT_QUORUM_POLICIES", "")
+    if not raw:
+        return {}
+    raw_bytes = raw.encode("utf-8")
+    strict_json(raw_bytes, limit=65536)
+    parsed = RootQuorumPoliciesConfig.model_validate_json(raw_bytes)
+    policies: dict[tuple[str, RootKind], RootQuorumPolicy] = {}
+    for policy in parsed.policies:
+        key = (policy.tenant_id, policy.kind)
+        if key in policies:
+            raise ValueError("Duplicate root quorum policy for tenant and kind")
+        policies[key] = policy
+    return policies

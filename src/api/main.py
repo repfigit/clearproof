@@ -41,6 +41,8 @@ from src.api.routes.policy import router as policy_router
 from src.api.routes.proof import router as proof_router
 from src.api.routes.proof_jobs import router as proof_jobs_router
 from src.api.routes.readiness import router as readiness_router
+from src.api.routes.roots_quorum import router as roots_quorum_router
+from src.api.routes.sanctions_rescreen import router as sanctions_rescreen_router
 from src.api.routes.transfer_sessions import router as transfer_sessions_router
 from src.api.routes.trust_profiles import router as trust_profiles_router
 from src.api.routes.usage import router as usage_router
@@ -50,6 +52,7 @@ from src.api.runtime_bootstrap import (
     load_bilateral_endpoints,
     load_custody_integrations,
     load_declarative_runtimes,
+    load_root_quorum_policies,
 )
 from src.api.target_configuration import (
     load_authorization_targets,
@@ -139,6 +142,10 @@ async def lifespan(app: FastAPI):
     except (KeyError, ValueError, TypeError, RecursionError) as exc:
         raise RuntimeError("Invalid custody integration configuration") from exc
     try:
+        root_quorum_policies = load_root_quorum_policies()
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise RuntimeError("Invalid root quorum policy configuration") from exc
+    try:
         declarative_runtimes = load_declarative_runtimes()
     except (KeyError, ValueError, TypeError, RuntimeError, OSError, RecursionError) as exc:
         raise RuntimeError("Invalid declarative runtime configuration") from exc
@@ -162,6 +169,7 @@ async def lifespan(app: FastAPI):
     app.state.fireblocks_config = fireblocks_config
     app.state.audit_checkpoint_signers = audit_checkpoint_signers or None
     app.state.custody_integrations = custody_integrations or None
+    app.state.root_quorum_policies = root_quorum_policies or None
     app.state.bilateral_senders = None
     app.state.bilateral_receivers = None
     app.state.wallet_web3 = wallet_web3
@@ -217,6 +225,7 @@ async def lifespan(app: FastAPI):
         app.state.fireblocks_config = None
         app.state.audit_checkpoint_signers = None
         app.state.custody_integrations = None
+        app.state.root_quorum_policies = None
         app.state.bilateral_senders = None
         app.state.bilateral_receivers = None
         app.state.wallet_web3 = None
@@ -302,6 +311,8 @@ def create_app() -> FastAPI:
     app.include_router(audit_router)
     app.include_router(admin_api_keys_router)
     app.include_router(custody_router)
+    app.include_router(roots_quorum_router)
+    app.include_router(sanctions_rescreen_router)
     app.include_router(usage_router)
     app.include_router(events_router)
     app.include_router(fireblocks_router)

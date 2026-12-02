@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
-from typing import Callable
+from typing import Awaitable, Callable
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -52,40 +53,96 @@ class BilateralSenderConfig:
     signing_key: Ed25519PrivateKey
     peer_trust: BilateralPeerTrustStore
     source_id: str
-    scope: TransferScope
+    scope: TransferScope | None = None
     discovery_client: DiscoveryClient | None = None
     http_transport: httpx.AsyncBaseTransport | None = None
     timeout_seconds: float = 15.0
 
 
+TransferResolver = Callable[
+    [SignedBilateralRequest],
+    tuple[Transfer, VerificationContext] | Awaitable[tuple[Transfer, VerificationContext]],
+]
+
+
 @dataclass(frozen=True, repr=False)
 class BilateralReceiverConfig:
-    """Operator-configured inbound bilateral TRP-v3 receiver for one beneficiary VASP."""
+    """Operator-configured inbound bilateral TRP-v3 receiver for one beneficiary VASP.
+
+    Supports either a single static ``(transfer, context)`` or dynamic multi-transfer
+    routing via ``transfers_by_digest`` (keyed by ``transfer_digest``) or ``transfer_resolver``.
+    """
 
     recipient_did: str
     signing_key: Ed25519PrivateKey
     peer_trust: BilateralPeerTrustStore
-    transfer: Transfer
-    context: VerificationContext
     decision_trust: DecisionTrustStore
     information_trust: InformationTrustStore
     recipient_trust: RecipientTrustStore
     private_keys: dict[str, bytes]
     source_id: str
+    transfer: Transfer | None = None
+    context: VerificationContext | None = None
+    transfers_by_digest: dict[str, tuple[Transfer, VerificationContext]] | None = None
+    transfer_resolver: TransferResolver | None = None
     disposition_policy: Callable[[dict], tuple[BilateralOutcome, str]] | None = None
     events: EventIngestionService | None = None
+    seen_request_ids: set[str] | None = None
 
 
 class BilateralTransportService:
     """Delivers signed pilot-transfer-v3 TRP-v3 messages over HTTP and retains signed outcomes."""
 
     def __init__(self, events: EventIngestionService, config: BilateralSenderConfig):
-        if events.principal.tenant_id != config.scope.tenant_id:
+        if config.scope is not None and events.principal.tenant_id != config.scope.tenant_id:
             raise ValueError("Bilateral sender scope differs from authenticated tenant")
         if parse_target(config.sender_did).did != config.sender_did:
             raise ValueError("Bilateral sender DID must be canonical")
         self.events = events
         self.config = config
+
+    async def probe_peer(self, recipient_did: str, *, now: int) -> dict:
+        """Check counterparty peer trust authority and optional live .well-known HPKE continuity."""
+        self.events.principal.require("events:ingest")
+        if type(now) is not int or now < 0:
+            raise ValueError("Invalid bilateral probe clock")
+        peer = self.config.peer_trust.lookup_peer(recipient_did, now=now)
+        hpke_key_id: str | None = None
+        discovery_checked = False
+        if self.config.discovery_client is not None:
+            try:
+                discovered_key = await self.config.discovery_client.resolve_hpke_public_key(recipient_did)
+            except DiscoveryError as exc:
+                raise BilateralTransportError("Counterparty HPKE discovery failed") from exc
+            hpke_key_id = derive_key_id(discovered_key)
+            discovery_checked = True
+        return {
+            "schema_version": "clearproof-bilateral-probe-v1",
+            "reachable": True,
+            "recipient_did": peer.peer_did,
+            "endpoint": peer.endpoint,
+            "peer_key_id": peer.key_id,
+            "discovery_checked": discovery_checked,
+            "hpke_key_id": hpke_key_id,
+            "checked_at": now,
+        }
+
+    def _resolve_scope(self, record: dict) -> TransferScope:
+        if self.config.scope is not None:
+            return self.config.scope
+        transfer_data = record.get("transfer")
+        context_data = record.get("context")
+        if not isinstance(transfer_data, dict) or not isinstance(context_data, dict):
+            raise BilateralProtocolError("Retained proof record lacks transfer/context for dynamic scope resolution")
+        scope = TransferScope(
+            tenant_id=transfer_data["tenant_id"],
+            transfer_id=transfer_data["transfer_id"],
+            chain_id=str(context_data["deployment_chain_id"]),
+            registry_address=context_data["deployment_address"],
+        )
+        if scope.tenant_id != self.events.principal.tenant_id:
+            raise BilateralProtocolError("Dynamic bilateral scope tenant differs from authenticated principal")
+        return scope
 
     async def send(self, request: BilateralSendRequest, *, now: int) -> dict:
         self.events.principal.require("events:ingest")
@@ -166,8 +223,9 @@ class BilateralTransportService:
             "response": signed_resp.model_dump(mode="json"),
         }
         evidence_digest = record_digest("clearproof/provider-evidence/v1", evidence)
+        scope = self._resolve_scope(record)
         source_event = SourceEvent(
-            scope=self.config.scope,
+            scope=scope,
             source_id=self.config.source_id,
             source_event_id=key,
             source_sequence=request.source_sequence,
@@ -199,6 +257,25 @@ class BilateralReceiverService:
             raise ValueError("Bilateral receiver DID must be canonical")
         self.config = config
 
+    async def _resolve_transfer_and_context(
+        self, signed_request: SignedBilateralRequest
+    ) -> tuple[Transfer, VerificationContext]:
+        if self.config.transfer_resolver is not None:
+            resolved = self.config.transfer_resolver(signed_request)
+            if inspect.isawaitable(resolved):
+                resolved = await resolved
+            return resolved
+        if self.config.transfers_by_digest is not None:
+            receipt = signed_request.payload.get("receipt") if isinstance(signed_request.payload, dict) else None
+            transfer_digest = receipt.get("transfer_digest") if isinstance(receipt, dict) else None
+            pair = self.config.transfers_by_digest.get(transfer_digest) if isinstance(transfer_digest, str) else None
+            if pair is None:
+                raise BilateralProtocolError("No matching beneficiary transfer context for inbound bilateral request")
+            return pair
+        if self.config.transfer is not None and self.config.context is not None:
+            return self.config.transfer, self.config.context
+        raise BilateralProtocolError("Bilateral receiver lacks transfer/context resolver configuration")
+
     async def receive(
         self,
         signed_request: SignedBilateralRequest,
@@ -206,11 +283,14 @@ class BilateralReceiverService:
         now: int,
         source_sequence: int = 1,
     ) -> SignedBilateralResponse:
+        if self.config.seen_request_ids is not None and signed_request.request_id in self.config.seen_request_ids:
+            raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
+        transfer, context = await self._resolve_transfer_and_context(signed_request)
         verified = verify_and_open_bilateral_request(
             signed_request,
             peer_trust=self.config.peer_trust,
-            transfer=self.config.transfer,
-            context=self.config.context,
+            transfer=transfer,
+            context=context,
             decision_trust=self.config.decision_trust,
             information_trust=self.config.information_trust,
             recipient_trust=self.config.recipient_trust,
@@ -237,9 +317,9 @@ class BilateralReceiverService:
         if self.config.events is not None:
             scope = TransferScope(
                 tenant_id=self.config.events.principal.tenant_id,
-                transfer_id=self.config.transfer.transfer_id,
-                chain_id=self.config.context.deployment_chain_id,
-                registry_address=self.config.context.deployment_address,
+                transfer_id=transfer.transfer_id,
+                chain_id=context.deployment_chain_id,
+                registry_address=context.deployment_address,
             )
             evidence = {
                 "schema_version": "clearproof-bilateral-trp-inbound-v3",
@@ -257,5 +337,7 @@ class BilateralReceiverService:
                 evidence_digest=record_digest("clearproof/provider-evidence/v1", evidence),
             )
             await self.config.events._ingest_with_evidence(source_event, now=now, evidence=(evidence,))
+        if self.config.seen_request_ids is not None:
+            self.config.seen_request_ids.add(verified["request_id"])
 
         return response
