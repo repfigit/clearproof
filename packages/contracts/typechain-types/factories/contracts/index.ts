@@ -11,7 +11,9 @@ export { ISanctionsRootReceiver__factory } from "./ISanctionsRootReceiver__facto
 export { MockVerifier__factory } from "./MockVerifier__factory";
 export { PairingHarness__factory } from "./PairingHarness__factory";
 export { PilotCurrentRegistry__factory } from "./PilotCurrentRegistry__factory";
+export { PilotGovernedRegistry__factory } from "./PilotGovernedRegistry__factory";
 export { PilotGroth16Verifier__factory } from "./PilotGroth16Verifier__factory";
+export { PilotGroth16VerifierBLS__factory } from "./PilotGroth16VerifierBLS__factory";
 export { PilotQuorumCheckpoint__factory } from "./PilotQuorumCheckpoint__factory";
 export { PilotRootCheckpoint__factory } from "./PilotRootCheckpoint__factory";
 export { SanctionsOracle__factory } from "./SanctionsOracle__factory";

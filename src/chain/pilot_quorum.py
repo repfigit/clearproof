@@ -7,8 +7,64 @@ from dataclasses import dataclass
 from web3 import Web3
 
 from src.chain.pilot_checkpoint import tenant_checkpoint_hash
+from src.protocol.root_snapshot import RootSnapshot, root_scope_id
 
 PILOT_QUORUM_CHECKPOINT_ABI = [
+    {
+        "inputs": [
+            {
+                "components": [
+                    {"internalType": "bytes32", "name": "tenantHash", "type": "bytes32"},
+                    {"internalType": "bytes32", "name": "rootScope", "type": "bytes32"},
+                    {"internalType": "bytes32", "name": "snapshotDigest", "type": "bytes32"},
+                    {"internalType": "uint256", "name": "root", "type": "uint256"},
+                    {"internalType": "uint64", "name": "expectedRevision", "type": "uint64"},
+                    {"internalType": "uint64", "name": "approvalRevision", "type": "uint64"},
+                    {"internalType": "uint64", "name": "validFrom", "type": "uint64"},
+                    {"internalType": "uint64", "name": "validUntil", "type": "uint64"},
+                ],
+                "internalType": "struct PilotQuorumCheckpoint.AttestationInput",
+                "name": "input",
+                "type": "tuple",
+            }
+        ],
+        "name": "attest",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function",
+    },
+    {
+        "inputs": [{"internalType": "bytes32", "name": "tenantHash", "type": "bytes32"}],
+        "name": "configEpochs",
+        "outputs": [{"internalType": "uint64", "name": "", "type": "uint64"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+    {
+        "inputs": [{"internalType": "bytes32", "name": "tenantHash", "type": "bytes32"}],
+        "name": "thresholds",
+        "outputs": [{"internalType": "uint8", "name": "", "type": "uint8"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+    {
+        "inputs": [
+            {"internalType": "bytes32", "name": "tenantHash", "type": "bytes32"},
+            {"internalType": "uint64", "name": "epoch", "type": "uint64"},
+            {"internalType": "address", "name": "operator", "type": "address"},
+        ],
+        "name": "isOperator",
+        "outputs": [{"internalType": "bool", "name": "", "type": "bool"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+    {
+        "inputs": [],
+        "name": "paused",
+        "outputs": [{"internalType": "bool", "name": "", "type": "bool"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
     {
         "inputs": [
             {"internalType": "bytes32", "name": "tenantHash", "type": "bytes32"},
@@ -97,4 +153,46 @@ def read_quorum_checkpoint(
         attestation_count=int(raw[7]),
         is_current=current,
         halted=is_halted,
+    )
+
+
+def quorum_attestation_input(snapshot: RootSnapshot, *, expected_revision: int) -> tuple:
+    """Build the 8-field `PilotQuorumCheckpoint.AttestationInput` tuple for an operator `attest()` call."""
+    snapshot = RootSnapshot.model_validate(snapshot)
+    if type(expected_revision) is not int or not 0 <= expected_revision < 2**53:
+        raise ValueError("Invalid expected_revision")
+    return (
+        tenant_checkpoint_hash(snapshot.tenant_id),
+        bytes.fromhex(root_scope_id(snapshot)),
+        bytes.fromhex(snapshot.digest),
+        int(snapshot.root),
+        expected_revision,
+        snapshot.revision,
+        snapshot.issued_at,
+        snapshot.expires_at,
+    )
+
+
+def build_quorum_attestation_tx(
+    w3: Web3,
+    contract_address: str,
+    snapshot: RootSnapshot,
+    *,
+    expected_revision: int,
+    sender_address: str,
+    chain_id: int | None = None,
+) -> dict:
+    """Build an unsigned EVM transaction calling `PilotQuorumCheckpoint.attest(AttestationInput)`."""
+    checksum_contract = Web3.to_checksum_address(contract_address)
+    checksum_sender = Web3.to_checksum_address(sender_address)
+    if int(checksum_contract, 16) == 0 or int(checksum_sender, 16) == 0:
+        raise ValueError("Contract and sender addresses must be nonzero")
+    contract = w3.eth.contract(address=checksum_contract, abi=PILOT_QUORUM_CHECKPOINT_ABI)
+    attest_input = quorum_attestation_input(snapshot, expected_revision=expected_revision)
+    return contract.functions.attest(attest_input).build_transaction(
+        {
+            "from": checksum_sender,
+            "nonce": w3.eth.get_transaction_count(checksum_sender),
+            "chainId": int(w3.eth.chain_id if chain_id is None else chain_id),
+        }
     )

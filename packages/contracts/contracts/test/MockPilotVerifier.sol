@@ -24,4 +24,8 @@ contract MockPilotVerifier {
     ) external view returns (bool) {
         return result;
     }
+
+    function verifyProofBytes(bytes calldata, uint256[8] calldata) external view returns (bool) {
+        return result;
+    }
 }

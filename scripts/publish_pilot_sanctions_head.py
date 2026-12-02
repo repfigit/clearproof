@@ -43,6 +43,7 @@ from eth_account import Account  # noqa: E402
 from web3 import HTTPProvider, Web3  # noqa: E402
 
 from src.chain.pilot_checkpoint import tenant_checkpoint_hash  # noqa: E402
+from src.chain.pilot_quorum import PILOT_QUORUM_CHECKPOINT_ABI, quorum_attestation_input  # noqa: E402
 from src.chain.pilot_sanctions_head import (  # noqa: E402
     CHECKPOINT_ABI,
     REGISTRY_ABI,
@@ -69,7 +70,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--artifact", default=DEFAULT_ARTIFACT, help="pilot_sanctions_tree.json to rebuild")
     parser.add_argument("--approval", required=True, help="Registrar-signed sanctions-root approval JSON")
     parser.add_argument("--trust", required=True, help="JSON list of pinned root authorities")
-    parser.add_argument("--target", choices=("registry", "checkpoint"), default="registry")
+    parser.add_argument("--target", choices=("registry", "checkpoint", "quorum"), default="registry")
     parser.add_argument("--rpc-url", default=os.environ.get("PILOT_RPC_URL"))
     parser.add_argument("--contract", required=True, help="Canonical lowercase contract address")
     parser.add_argument("--chain-id", required=True, type=int)
@@ -113,7 +114,7 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
         done = bytes(digest).hex() == snapshot.digest and value == int(snapshot.root) and enabled
         build = registry_head_arguments
         function_name = "publishHead"
-    else:
+    elif args.target == "checkpoint":
         contract = web3.eth.contract(address=address, abi=CHECKPOINT_ABI)
         tenant = tenant_checkpoint_hash(snapshot.tenant_id)
         current = contract.functions.head(tenant, scope).call(block_identifier=number)
@@ -121,11 +122,27 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
         done = bytes(digest).hex() == snapshot.digest and revision == snapshot.revision
         build = checkpoint_arguments
         function_name = "publish"
+    else:
+        contract = web3.eth.contract(address=address, abi=PILOT_QUORUM_CHECKPOINT_ABI)
+        tenant = tenant_checkpoint_hash(snapshot.tenant_id)
+        if contract.functions.halted(tenant).call(block_identifier=number):
+            raise PublishError("Tenant quorum checkpoint is halted due to operator disagreement")
+        if contract.functions.thresholds(tenant).call(block_identifier=number) == 0:
+            raise PublishError("Tenant quorum is not configured on this contract")
+        current = contract.functions.head(tenant, scope).call(block_identifier=number)
+        digest, _, revision, _, _, _, head_epoch, _ = current
+        done = bytes(digest).hex() == snapshot.digest and revision == snapshot.revision
+        build = None
+        function_name = "attest"
     functions = contract.functions
-    publisher = functions.publishers(tenant).call(block_identifier=number)
-    epoch = functions.publisherEpochs(tenant).call(block_identifier=number)
-    if int(publisher, 16) == 0:
-        raise PublishError("Tenant publisher is disabled on this contract")
+    if args.target == "quorum":
+        publisher = "quorum-operator"
+        epoch = functions.configEpochs(tenant).call(block_identifier=number)
+    else:
+        publisher = functions.publishers(tenant).call(block_identifier=number)
+        epoch = functions.publisherEpochs(tenant).call(block_identifier=number)
+        if int(publisher, 16) == 0:
+            raise PublishError("Tenant publisher is disabled on this contract")
     if functions.paused().call(block_identifier=number):
         raise PublishError("Contract is paused; publication would revert")
     plan = {
@@ -147,7 +164,10 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
     }
     call = None
     if not plan["already_current"]:
-        call = getattr(functions, function_name)(*build(signed, trust, tree, now=now, expected_revision=revision))
+        if args.target == "quorum":
+            call = functions.attest(quorum_attestation_input(snapshot, expected_revision=revision))
+        else:
+            call = getattr(functions, function_name)(*build(signed, trust, tree, now=now, expected_revision=revision))
     return {"plan": plan, "call": call, "verify": (contract, tenant, scope)}
 
 
@@ -158,6 +178,10 @@ def _verify_published(target, contract, tenant, scope, snapshot, receipt) -> Non
             block_identifier=number
         )
         matches = value == int(snapshot.root) and enabled
+    elif target == "quorum":
+        if contract.functions.halted(tenant).call(block_identifier=number):
+            raise PublishError("Quorum checkpoint entered disagreement halt during attestation")
+        return
     else:
         digest, root, revision, *_ = contract.functions.head(tenant, scope).call(block_identifier=number)
         matches = root == int(snapshot.root) and revision == snapshot.revision
@@ -194,7 +218,12 @@ def main(
         if not key:
             raise PublishError("PILOT_PUBLISHER_PRIVATE_KEY is required to broadcast")
         account = Account.from_key(key)
-        if account.address.lower() != plan["publisher"]:
+        if args.target == "quorum":
+            contract, tenant, _scope = prepared["verify"]
+            epoch = contract.functions.configEpochs(tenant).call(block_identifier=plan["block"])
+            if not contract.functions.isOperator(tenant, epoch, account.address).call(block_identifier=plan["block"]):
+                raise PublishError("Signing key is not an active quorum operator for this tenant")
+        elif account.address.lower() != plan["publisher"]:
             raise PublishError("Signing key is not the configured tenant publisher")
         if environ.get("SKIP_CONFIRM") != "1" and prompt("Type 'publish' to broadcast: ").strip() != "publish":
             print("Aborted: nothing sent.")

@@ -87,11 +87,13 @@ describe("PilotVerifierRouter (8-signal pilot-transfer-v3)", () => {
       router.registerVerifier(SELECTOR_BN254, await verifierB.getAddress(), "dup-active")
     ).to.be.revertedWithCustomError(router, "SelectorReserved");
 
-    // Verify proof delegates to underlying verifier
+    // Verify proof delegates to underlying verifier (both BN254 and curve-agnostic bytes paths)
     const now = await time.latest();
     expect(await router.verifyProof(SELECTOR_BN254, PROOF_A, PROOF_B, PROOF_C, signalsWithEvaluatedAt(now))).to.equal(true);
+    expect(await router.verifyProofBytes(SELECTOR_BN254, "0x1234", signalsWithEvaluatedAt(now))).to.equal(true);
     await verifierA.setResult(false);
     expect(await router.verifyProof(SELECTOR_BN254, PROOF_A, PROOF_B, PROOF_C, signalsWithEvaluatedAt(now))).to.equal(false);
+    expect(await router.verifyProofBytes(SELECTOR_BN254, "0x1234", signalsWithEvaluatedAt(now))).to.equal(false);
 
     // Codehash tamper detection during activation and verification
     await router.registerVerifier(SELECTOR_BLS, await verifierB.getAddress(), "bls-v3");
@@ -173,6 +175,9 @@ describe("PilotVerifierRouter (8-signal pilot-transfer-v3)", () => {
     await expect(router.connect(pauser).unpause()).to.be.revertedWithCustomError(router, "AccessControlUnauthorizedAccount");
     await expect(
       router.verifyProof(SELECTOR_BN254, PROOF_A, PROOF_B, PROOF_C, signalsWithEvaluatedAt(retiredAt))
+    ).to.be.revertedWithCustomError(router, "EnforcedPause");
+    await expect(
+      router.verifyProofBytes(SELECTOR_BN254, "0x1234", signalsWithEvaluatedAt(retiredAt))
     ).to.be.revertedWithCustomError(router, "EnforcedPause");
     await router.unpause();
 

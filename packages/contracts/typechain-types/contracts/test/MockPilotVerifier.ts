@@ -27,6 +27,7 @@ export interface MockPilotVerifierInterface extends Interface {
       | "result"
       | "setResult"
       | "verifyProof"
+      | "verifyProofBytes"
   ): FunctionFragment;
 
   encodeFunctionData(
@@ -44,6 +45,10 @@ export interface MockPilotVerifierInterface extends Interface {
       BigNumberish[]
     ]
   ): string;
+  encodeFunctionData(
+    functionFragment: "verifyProofBytes",
+    values: [BytesLike, BigNumberish[]]
+  ): string;
 
   decodeFunctionResult(
     functionFragment: "artifactManifestDigest",
@@ -53,6 +58,10 @@ export interface MockPilotVerifierInterface extends Interface {
   decodeFunctionResult(functionFragment: "setResult", data: BytesLike): Result;
   decodeFunctionResult(
     functionFragment: "verifyProof",
+    data: BytesLike
+  ): Result;
+  decodeFunctionResult(
+    functionFragment: "verifyProofBytes",
     data: BytesLike
   ): Result;
 }
@@ -117,6 +126,12 @@ export interface MockPilotVerifier extends BaseContract {
     "view"
   >;
 
+  verifyProofBytes: TypedContractMethod<
+    [arg0: BytesLike, arg1: BigNumberish[]],
+    [boolean],
+    "view"
+  >;
+
   getFunction<T extends ContractMethod = ContractMethod>(
     key: string | FunctionFragment
   ): T;
@@ -139,6 +154,13 @@ export interface MockPilotVerifier extends BaseContract {
       arg2: [BigNumberish, BigNumberish],
       arg3: BigNumberish[]
     ],
+    [boolean],
+    "view"
+  >;
+  getFunction(
+    nameOrSignature: "verifyProofBytes"
+  ): TypedContractMethod<
+    [arg0: BytesLike, arg1: BigNumberish[]],
     [boolean],
     "view"
   >;

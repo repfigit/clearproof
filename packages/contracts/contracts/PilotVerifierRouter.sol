@@ -18,6 +18,15 @@ interface IPilotVerifier {
     function artifactManifestDigest() external view returns (bytes32);
 }
 
+interface IPilotBytesVerifier {
+    function verifyProofBytes(bytes calldata proof, uint256[PILOT_SIGNAL_COUNT] calldata signals)
+        external
+        view
+        returns (bool);
+
+    function artifactManifestDigest() external view returns (bytes32);
+}
+
 /// @notice Timelocked, codehash-pinned 8-signal verifier router for pilot-transfer-v3.
 /// @dev Allows migrating proof systems or curves (BN254 -> BLS12-381 / fflonk) under
 /// explicit selectors without redeploying registries bound to `domain_registry`.
@@ -175,6 +184,17 @@ contract PilotVerifierRouter is AccessControlDefaultAdminRules, Pausable {
         return verifiers[selector].verifier;
     }
 
+    function _resolveVerifier(bytes32 selector, uint256 evaluatedAt) internal view returns (address) {
+        VerifierInfo storage info = verifiers[selector];
+        if (info.verifier == address(0)) revert VerifierNotFound();
+        if (!isVerifierResolvable(selector)) revert VerifierDisabledError();
+        if (info.verifier.codehash != info.codeHash) revert VerifierCodeChanged();
+        // Signal[4] is evaluated_at in pilot-transfer-v3: during retirement grace,
+        // reject newly evaluated proofs while still verifying in-flight proofs.
+        if (!info.active && evaluatedAt > info.retiredAt) revert VerifierDisabledError();
+        return info.verifier;
+    }
+
     function verifyProof(
         bytes32 selector,
         uint256[2] calldata a,
@@ -182,13 +202,17 @@ contract PilotVerifierRouter is AccessControlDefaultAdminRules, Pausable {
         uint256[2] calldata c,
         uint256[PILOT_SIGNAL_COUNT] calldata signals
     ) external view whenNotPaused returns (bool) {
-        VerifierInfo storage info = verifiers[selector];
-        if (info.verifier == address(0)) revert VerifierNotFound();
-        if (!isVerifierResolvable(selector)) revert VerifierDisabledError();
-        if (info.verifier.codehash != info.codeHash) revert VerifierCodeChanged();
-        // Signal[4] is evaluated_at in pilot-transfer-v3: during retirement grace,
-        // reject newly evaluated proofs while still verifying in-flight proofs.
-        if (!info.active && signals[4] > info.retiredAt) revert VerifierDisabledError();
-        return IPilotVerifier(info.verifier).verifyProof(a, b, c, signals);
+        address target = _resolveVerifier(selector, signals[4]);
+        return IPilotVerifier(target).verifyProof(a, b, c, signals);
+    }
+
+    /// @notice Curve- and proof-system-agnostic verification entrypoint (e.g., EIP-2537 BLS12-381, FFLONK).
+    function verifyProofBytes(
+        bytes32 selector,
+        bytes calldata proof,
+        uint256[PILOT_SIGNAL_COUNT] calldata signals
+    ) external view whenNotPaused returns (bool) {
+        address target = _resolveVerifier(selector, signals[4]);
+        return IPilotBytesVerifier(target).verifyProofBytes(proof, signals);
     }
 }

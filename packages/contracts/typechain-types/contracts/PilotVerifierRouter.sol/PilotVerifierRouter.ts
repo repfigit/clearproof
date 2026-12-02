@@ -63,6 +63,7 @@ export interface PilotVerifierRouterInterface extends Interface {
       | "unpause"
       | "verifiers"
       | "verifyProof"
+      | "verifyProofBytes"
   ): FunctionFragment;
 
   getEvent(
@@ -225,6 +226,10 @@ export interface PilotVerifierRouterInterface extends Interface {
       BigNumberish[]
     ]
   ): string;
+  encodeFunctionData(
+    functionFragment: "verifyProofBytes",
+    values: [BytesLike, BytesLike, BigNumberish[]]
+  ): string;
 
   decodeFunctionResult(
     functionFragment: "DEFAULT_ADMIN_ROLE",
@@ -348,6 +353,10 @@ export interface PilotVerifierRouterInterface extends Interface {
   decodeFunctionResult(functionFragment: "verifiers", data: BytesLike): Result;
   decodeFunctionResult(
     functionFragment: "verifyProof",
+    data: BytesLike
+  ): Result;
+  decodeFunctionResult(
+    functionFragment: "verifyProofBytes",
     data: BytesLike
   ): Result;
 }
@@ -800,6 +809,12 @@ export interface PilotVerifierRouter extends BaseContract {
     "view"
   >;
 
+  verifyProofBytes: TypedContractMethod<
+    [selector: BytesLike, proof: BytesLike, signals: BigNumberish[]],
+    [boolean],
+    "view"
+  >;
+
   getFunction<T extends ContractMethod = ContractMethod>(
     key: string | FunctionFragment
   ): T;
@@ -988,6 +1003,13 @@ export interface PilotVerifierRouter extends BaseContract {
       c: [BigNumberish, BigNumberish],
       signals: BigNumberish[]
     ],
+    [boolean],
+    "view"
+  >;
+  getFunction(
+    nameOrSignature: "verifyProofBytes"
+  ): TypedContractMethod<
+    [selector: BytesLike, proof: BytesLike, signals: BigNumberish[]],
     [boolean],
     "view"
   >;

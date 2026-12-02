@@ -11,6 +11,10 @@ or is recorded; `scripts/deploy-pilot.ts` is the testnet-only deploy path (below
 | Contract | Role |
 |----------|------|
 | `PilotGroth16Verifier.sol` | Eight-signal Groth16/BN254 pairing check. Key and artifact-manifest digest are fixed at construction; reports `proofProfile = pilot-transfer-v3`, `assurance = development-unapproved`. Does not reconstruct statements or consume nullifiers. |
+| `PilotGroth16VerifierBLS.sol` | Apache-2.0 eight-signal Groth16/BLS12-381 verifier over EIP-2537 precompiles (`0x0c` G1MSM, `0x0f` PAIRING); implements `IPilotBytesVerifier` for curve-agnostic routing through `PilotVerifierRouter`. |
+| `PilotVerifierRouter.sol` | Timelocked, codehash-pinned 8-signal verifier router supporting BN254 (`verifyProof`) and curve-agnostic bytes verifiers (`verifyProofBytes`), retirement grace, and emergency disable. |
+| `PilotQuorumCheckpoint.sol` | On-chain N-of-M multi-operator root checkpoint with automatic disagreement halt on conflicting roots. Read/written by `src/chain/pilot_quorum.py` and `scripts/publish_pilot_sanctions_head.py --target quorum`. |
+| `PilotGovernedRegistry.sol` | Crypto-agile, quorum-backed `pilot-transfer-v3` registry delegating verification to `PilotVerifierRouter` (BN254 & BLS12-381 bytes) and reading current root heads from `PilotQuorumCheckpoint`. Deployed via `scripts/deploy-pilot-governed.ts`. |
 | `PilotCurrentRegistry.sol` | Tenant checkpoints (eight `Kind` heads: Issuance, Issuers, Sanctions, Credential, Policy, Valuation, Participants, Authorization), publisher-attested statements, read-only `inspect` and receipt `mirror`. PostgreSQL owns authorization; the registry only mirrors consumed receipts. See `docs/internal/PILOT_CURRENT_REGISTRY.md`. |
 | `PilotRootCheckpoint.sol` | Independent current root-approval checkpoints (signed snapshot digest, root, approval revision, validity). Read by `src/chain/pilot_checkpoint.py`. See `docs/operations/pilot-root-checkpoint.md`. |
 | `Pairing.sol` | MIT-licensed alt_bn128 pairing library shared by both verifiers (REUSE override in `REUSE.toml`). |
