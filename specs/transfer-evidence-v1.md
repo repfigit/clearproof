@@ -14,7 +14,7 @@ Generated schema exports and synthetic vectors live in `specs/fixtures/*-v1.sche
 
 ## Assets, quantities and valuation
 
-The initial profile accepts canonical lowercase ERC-20 asset types: `eip155:<chain-id>/erc20:<contract-address>`. Chain IDs are positive unsigned 64-bit values; zero contract addresses are rejected. This is a constrained [CAIP-19 asset-type profile](https://standards.chainagnostic.org/CAIPs/caip-19), not a symbol resolver. Native assets and other namespaces are currently unsupported.
+The profile accepts canonical lowercase EVM ERC-20 asset types (`eip155:<chain-id>/erc20:<contract-address>`) and native EVM gas assets (`eip155:<chain-id>/slip44:60`). Chain IDs are positive unsigned 64-bit values; zero contract addresses are rejected. In the 48-field circuit projection, native `slip44:60` assets project their 160-bit `asset_contract` field to the EIP-7528 sentinel `0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee`, while the full `asset_id` string remains bound inside `transfer_digest`. This is a constrained [CAIP-19 asset-type profile](https://standards.chainagnostic.org/CAIPs/caip-19), not a symbol resolver. Other namespaces remain unsupported.
 
 `AssetRegistry` is an immutable operator-supplied catalog of 1–256 unique asset identities with decimals from 0 to 18. Catalog commitments sort entries by asset identity. Identical symbols on different chains or contracts remain different assets. `parse_transfer(data, registry)` is the application entry point: it validates both the record and membership in the expected catalog. Constructing `Transfer` alone validates shape and internal consistency, not catalog authority.
 
