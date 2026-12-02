@@ -51,6 +51,8 @@ const navbar = (
 const footer = (
   <Footer>
     Apache-2.0 {new Date().getFullYear()} © clearproof contributors ·{' '}
+    <a href="/docs/privacy">Privacy</a> ·{' '}
+    <a href="/docs/terms">Terms</a> ·{' '}
     <a href="/docs/report-issues">Report an issue</a>
   </Footer>
 );

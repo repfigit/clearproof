@@ -15,6 +15,8 @@ export const DOCUMENTATION_PAGES = [
   { path: '/docs/sanctions', title: 'Sanctions roots', description: 'Pilot sanctions tree construction, publisher trust, source freshness and legacy oracle operations.' },
   { path: '/docs/deployment', title: 'Development deployment', description: 'Configure and validate a source-based development deployment and sanctions publication workflow.' },
   { path: '/docs/gdpr', title: 'Privacy and data minimization', description: 'What proofs and encryption protect, what remains visible and questions for deployment review.' },
+  { path: '/docs/privacy', title: 'Privacy Policy', description: 'How docs.clearproof.world and clearproof.world handle visitor data, cookieless analytics, GDPR/CCPA rights and self-hosted software boundaries.' },
+  { path: '/docs/terms', title: 'Terms of Use', description: 'Terms governing docs.clearproof.world, Apache-2.0 source licensing, pre-audit pilot disclaimers, synthetic-data rules and AI-assisted content disclosure.' },
   { path: '/docs/security', title: 'Security and assurance', description: 'Current security boundaries, deployment controls, development key limitations and private vulnerability reporting.' },
   { path: '/docs/contributing', title: 'Contributing', description: 'Set up the locked monorepo, run appropriate checks and contribute reproducible changes.' },
   { path: '/docs/report-issues', title: 'Report an issue', description: 'Report reproducible defects safely, use the CLI report helper and handle security vulnerabilities privately.' },

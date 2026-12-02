@@ -1,0 +1,42 @@
+export const metadata = {
+  "title": "Privacy Policy",
+  "description": "How docs.clearproof.world and clearproof.world handle visitor data, cookieless analytics, GDPR/CCPA rights and self-hosted software boundaries.",
+  "alternates": {
+    "canonical": "/docs/privacy"
+  }
+};
+
+# Privacy Policy
+
+*Effective 2026-12-02*
+
+This Privacy Policy explains what information is processed when you visit **docs.clearproof.world** and **clearproof.world**, operated by **clearproof contributors**. Clearproof is currently an open-source, pre-audit development pilot; no commercial entity operates a hosted Clearproof transfer service at this time.
+
+## 1. Data minimization and what we collect
+
+We collect only minimal operational telemetry and never sell personal data:
+
+- **Hosting and network logs:** The documentation site is hosted on Vercel. Standard transient request metadata (IP address, request path, user-agent, timestamp) is processed to deliver pages and protect against abuse.
+- **Cookieless web analytics:** `docs.clearproof.world` runs Vercel Web Analytics (`@vercel/analytics/next`) on Vercel deployments to measure aggregate page views and referrers **without cookies**, without cross-site tracking identifiers, and without user profiles. Self-hosted documentation builds do not load analytics.
+- **In-browser proof playground:** The verifier at [/playground](/playground) runs BN254 Groth16 pairing locally in your browser against synthetic fixtures. It does not transmit inputs to a server. Never paste real customer PII, private keys, or live secrets into it.
+- **Voluntary correspondence:** If you open a GitHub issue, pull request, private security advisory, or email **privacy@clearproof.dev** or **security@clearproof.dev**, we process only what you choose to send in order to respond.
+
+## 2. Cookies and tracking
+
+`docs.clearproof.world` does not set advertising, behavioral-tracking, or non-essential cookies, and `clearproof.world` sets zero cookies and runs no analytics scripts. Because no non-essential cookies are used today, no cookie consent banner is shown. If non-essential cookies or third-party tracking scripts are ever added, an opt-in consent banner will be deployed before they activate.
+
+## 3. Self-hosted Clearproof operators
+
+Clearproof's API, SDK, CLI, and smart contracts are designed to be self-hosted. Operators who deploy Clearproof are independent data controllers responsible for obtaining holder consent (`EnrollmentConsent` and SIWE signatures), encrypting stored records (AES-256-GCM, RFC 9180 HPKE v2, KMS/HSM envelope encryption), handling session deletion (`POST /auth/logout`) and credential revocation, and complying with local data-protection and Travel Rule retention laws. See [Privacy and data minimization](/docs/gdpr).
+
+## 4. European (GDPR / UK GDPR) rights
+
+For visitors in the EEA, UK, or Switzerland, transient infrastructure logging relies on legitimate interest (Article 6(1)(f) GDPR) to operate and secure the site, and voluntary correspondence relies on your consent or request (Article 6(1)(a)/(b)). You have the right to request access, rectification, erasure, restriction, portability, or to object to processing, and to lodge a complaint with your local supervisory authority.
+
+## 5. California (CCPA / CPRA) disclosures
+
+We do **not** sell personal information and do **not** share personal information for cross-context behavioral advertising. Categories of information that may transiently pass through infrastructure providers are limited to internet/network request metadata and voluntary correspondence you send us. California residents have the right to know, delete, correct, and exercise these rights without discrimination.
+
+## 6. Contact
+
+For privacy or GDPR/CCPA requests, email **privacy@clearproof.dev**. For security vulnerabilities, use [GitHub Security Advisories](https://github.com/repfigit/clearproof/security/advisories/new) or **security@clearproof.dev**. See [Terms of Use](/docs/terms).

@@ -394,6 +394,13 @@ class PostgresSIWESessionStore:
             "expires_at": _format_utc(expires_at),
         }
 
+    async def delete(self, token: str) -> bool:
+        """Delete the persisted session for ``token`` (returns True if a row was removed)."""
+        token_hash = hash_session_token(token)
+        async with self._db.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            await cur.execute("DELETE FROM siwe_sessions WHERE token_hash = %(token_hash)s", {"token_hash": token_hash})
+            return cur.rowcount > 0
+
     async def sweep_expired(self, *, batch_size: int | None = None) -> int:
         """Delete a bounded batch of expired sessions using the PostgreSQL clock."""
         limit = self._cleanup_batch_size if batch_size is None else batch_size

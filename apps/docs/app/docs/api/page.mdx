@@ -69,7 +69,7 @@ The extension circuit is staged; no deployed verifier accepts it. See the [walle
 | `GET /health` | Process liveness, not pilot readiness |
 | `GET /metrics` | Operational counters |
 | `GET /.well-known/clearproof.json` | Discovery metadata: exact `did:web` identity and HPKE key |
-| `GET /auth/nonce`, `POST /auth/verify` | SIWE challenge and verification |
+| `GET /auth/nonce`, `POST /auth/verify`, `POST /auth/logout` | SIWE challenge, verification and session revocation |
 | `POST /credential/issue`, `POST /credential/revoke` | Legacy development credentials |
 | `POST /proof/generate`, `POST /proof/verify` | Legacy 16-signal demo proof generation and verification |
 

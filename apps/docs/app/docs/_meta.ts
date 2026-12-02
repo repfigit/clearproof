@@ -29,6 +29,8 @@ export default {
     title: 'Compliance',
   },
   gdpr: 'GDPR Data-Minimization',
+  privacy: 'Privacy Policy',
+  terms: 'Terms of Use',
   '---community': {
     type: 'separator',
     title: 'Community',

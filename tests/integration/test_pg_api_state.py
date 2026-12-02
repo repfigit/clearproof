@@ -744,6 +744,12 @@ async def test_cross_worker_siwe_nonce_success_expiry_and_single_use_race(monkey
         session = await auth_b.verify(msg, sig)
         assert session["address"] == addr
 
+        # Deleting the session via revoke_session immediately invalidates it on both workers.
+        assert await auth_b.validate_session(session["session_token"]) is not None
+        assert await auth_b.revoke_session(session["session_token"]) is True
+        assert await auth_a.validate_session(session["session_token"]) is None
+        assert await auth_a.revoke_session(session["session_token"]) is False
+
         # 2. Single-use: replaying the same nonce on either worker fails.
         with pytest.raises(ValueError, match="Invalid or expired nonce"):
             await auth_a.verify(msg, sig)
