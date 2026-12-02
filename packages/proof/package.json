@@ -1,6 +1,6 @@
 {
   "name": "@clearproof/proof",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "TypeScript SDK for Clearproof: API clients for the current pilot-transfer-v3 profile, local Groth16 proving and verification for the legacy 16-signal demo profile, and counterparty discovery",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

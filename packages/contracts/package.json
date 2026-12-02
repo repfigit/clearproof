@@ -1,6 +1,6 @@
 {
   "name": "@clearproof/contracts",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Solidity sources and ABIs for the Clearproof pilot-transfer-v3 contracts and the legacy 16-signal demo contracts. Unaudited; not a deployment",
   "license": "Apache-2.0",
   "files": [

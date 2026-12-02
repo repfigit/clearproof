@@ -37,7 +37,7 @@ See the [statement specification](https://github.com/repfigit/clearproof/blob/ma
 
 ### Historical Sepolia deployment (July 20, 2026)
 
-These addresses are the legacy 16-signal deployment in `deployments/sepolia.json`. They are not the 0.8.0 contracts, and the pilot contracts have no committed deployment. This registry was constructed without a `VerifierRouter`, so `scripts/redeploy-verifier.ts` does not apply. See the [verifier decommissioning guide](https://github.com/repfigit/clearproof/blob/main/docs/VERIFIER_DECOMMISSIONING.md).
+These addresses are the legacy 16-signal deployment in `deployments/sepolia.json`. They are not the 0.9.0 contracts, and the pilot contracts have no committed deployment. This registry was constructed without a `VerifierRouter`, so `scripts/redeploy-verifier.ts` does not apply. See the [verifier decommissioning guide](https://github.com/repfigit/clearproof/blob/main/docs/VERIFIER_DECOMMISSIONING.md).
 
 | Contract | Address |
 |----------|---------|
