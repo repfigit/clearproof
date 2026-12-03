@@ -11,6 +11,22 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-03
+
+Pre-production release across all five `@clearproof/*` npm packages and the Python project. Circuits and contracts remain unaudited with development-only proving keys.
+
+### Added
+
+- **Declarative zero-glue runtime, KMS & durable API keys:** Migration 31 durable multi-tenant RBAC API keys (`tenant_api_keys`, `/pilot/admin/api-keys` create/list/revoke/rotate) and multi-key `JWT_PUBLIC_KEYS` (`kid`) rotation; `VaultTransitKeyProvider` + `KeyProvider`/`EnvelopeCipher` (`CPK1` per-record DEKs with legacy `KeyRing` read compatibility and `rewrap()`); declarative startup bootstrap (`src/api/runtime_bootstrap.py` for audit signers, custody webhooks, bilateral senders/receivers, evidence recipients, root quorum policies, and operator runtimes); automatic transactional WORM audit entries across state-mutating pilot flows; live 2-VASP + HashiCorp Vault Transit `compose.demo.yaml` and `docker/api/Dockerfile`.
+- **Multi-worker replay hardening & operator control plane:** Migration 32 durable PostgreSQL bilateral replay guard (`pilot_bilateral_replay` / `BilateralReplayStore`) across worker restarts; KMS + declarative runtime support and `select_pilot_backend` native `rapidsnark` auto-selection in `ProofJobWorker`; mounted `POST /pilot/policy/activate`, `POST /pilot/evidence/export`, `GET /pilot/proof/jobs`, `GET /pilot/roots/quorum-status`, `POST /pilot/bilateral/probe`, `POST /pilot/custody/{integration_id}`, `POST /pilot/roots/quorum-publish`, `POST /pilot/sanctions/rescreen`, and expanded `GET /pilot/readiness/{capability}/{target_id}` (`runtime`, `kms`, `bilateral`, `custody`, `quorum`); `UnifiedBilateralAdapter` bridging `pilot-transfer-v3` evidence across TRP-v3 HTTP, TRISA gRPC, and TAIP-10 Ed25519 VPs.
+- **Crypto-agile contracts, 8-signal BLS12-381 verifier & on-chain root quorum (`@clearproof/contracts`):** `PilotVerifierRouter` (timelocked, codehash-pinned 8-signal router supporting both BN254 `IPilotGroth16Verifier` and curve-agnostic `IPilotBytesVerifier`), Apache-2.0 8-signal EIP-2537 `PilotGroth16VerifierBLS`, `PilotQuorumCheckpoint` (on-chain N-of-M root checkpointing with automatic disagreement halt), `PilotGovernedRegistry` (wired to `PilotVerifierRouter` + `PilotQuorumCheckpoint`, leaving `PilotCurrentRegistry` untouched), `packages/contracts/scripts/deploy-pilot-governed.ts`, and `src/chain/pilot_quorum.py` + `scripts/publish_pilot_sanctions_head.py --target quorum`.
+- **Native EVM CAIP-19 assets, full typed SDK & pure-Node operator CLI (`@clearproof/proof`, `@clearproof/cli`):** Native EVM gas asset support (`eip155:<chain-id>/slip44:60`, EIP-7528 sentinel `0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee`) in Python and TypeScript (`parseCaip19Asset`, `isNativeEvmAsset`, `assetChainId`, `assetContractBigInt`, `NATIVE_EVM_ASSET_SENTINEL`); `requestPilotApi` + 25 typed control-plane clients covering all 50 `/pilot/*` and `/wallet/ownership/*` routes; pure-TS offline N-of-M root quorum verification (`verifyRootQuorumOffline`, `reconcileRootQuorumOffline`, `rootKeyId`); 6 pure-Node operator CLI command groups (`api-keys`, `quorum`, `bilateral`, `rescreen`, `custody-sign`, `audit`).
+- **Docs, OpenAPI & Regulator Workbench (`@clearproof/content`, `apps/docs`):** Deterministic OpenAPI 3.1 exporter (`scripts/export_openapi.py --check`, `specs/openapi-pilot-v1.json`); `pilot-transfer-v3` 8-signal metadata (`listPilotSignals`, `getPilotSignal`); 4-tab browser WebCrypto Regulator Workbench (`/playground`: legacy 16-signal pairing, `pilot-transfer-v3` 8-signal inspector, FATF supervisor pack verifier, and N-of-M root quorum verifier with disagreement halt demo); `docs/audit/AUDIT_READINESS_DOSSIER.md`; explainers `UP-EX-016` (#169) and `UP-EX-017` (#173).
+
+### Fixed
+
+- `AUTH_MODE=api-key` accepts `Authorization: Bearer <api-key>` fallback alongside `X-API-Key` for seamless `@clearproof/proof` SDK and `@clearproof/cli` parity.
+
 ## [0.9.0] - 2026-12-01
 
 Pre-production release across all five `@clearproof/*` npm packages and the Python project. Circuits and contracts remain unaudited with development-only proving keys.

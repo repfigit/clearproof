@@ -22,17 +22,17 @@ The profiles have different circuits, keys and verifiers. Do not pick one by cou
 
 ## Packages and source versions
 
-The [main source repository](https://github.com/repfigit/clearproof) is public. The npm packages were last published as version 0.9.0 on December 1, 2026:
+The [main source repository](https://github.com/repfigit/clearproof) is public. The npm packages were last published as version 0.10.0 on December 3, 2026:
 
 ```bash
-npm install @clearproof/proof@0.9.0
+npm install @clearproof/proof@0.10.0
 ```
 
-A source checkout of `main` can contain changes made after that release, even while its `package.json` files still say 0.9.0. `CHANGELOG.md` lists them under `[Unreleased]`. Compare the two before relying on either:
+A source checkout of `main` can contain changes made after that release, even while its `package.json` files still say 0.10.0. `CHANGELOG.md` lists them under `[Unreleased]`. Compare the two before relying on either:
 
 ```bash
 npm view @clearproof/proof version
-git log --oneline v0.9.0..HEAD
+git log --oneline v0.10.0..HEAD
 ```
 
 The published SDK and CLI include the pilot commands and API clients for `pilot-transfer-v3`. They do not include circuit artifacts: `@clearproof/circuits` publishes circuit sources only, with no compiled WASM and no keys. Installing a package does not create a proving environment.

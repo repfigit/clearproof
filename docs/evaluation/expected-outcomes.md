@@ -65,7 +65,7 @@ Notes:
 
 ## Track B — encrypted history review
 
-Use `clearproof verify-history` (CLI 0.9.0) with `--python`, `--bundle`,
+Use `clearproof verify-history` (CLI 0.10.0) with `--python`, `--bundle`,
 `--trust`, `--artifacts`, `--runtime`, `--node` and the 64-hex reviewer key on
 stdin. The optional `--verified-at` pins the reviewer clock. Exit codes:
 `0` supported, `1` contradicted, `2` indeterminate. Output schema is

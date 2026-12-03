@@ -10,7 +10,7 @@ describe('public project status', () => {
     expect(PROJECT_STATUS.capacity).toContain('native C Poseidon');
     expect(PROJECT_STATUS.capacity).toContain('PAIRING_PROCESS_LIMIT');
     expect(PROJECT_STATUS.capacity).toContain('Production throughput has not been demonstrated');
-    expect(PROJECT_STATUS.checkedAt).toBe('2026-12-01');
+    expect(PROJECT_STATUS.checkedAt).toBe('2026-12-03');
     expect(PROJECT_STATUS.proofProfile).toBe('pilot-transfer-v3');
     expect(PROJECT_STATUS.schemaVersion).toBe(1);
     expect(Number.isFinite(Date.parse(PROJECT_STATUS.checkedAt))).toBe(true);
