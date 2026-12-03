@@ -10,7 +10,7 @@ claimRefs:
   - circuits/lib/poseidon_bls12381.circom
   - scripts/generate_poseidon_constants.py
   - tests/unit/test_preaudit_profile.py
-status: draft
+status: approved
 summary: A zero-knowledge compliance system's assurance is only as trustworthy as the linkage between the code that was reviewed and the artifacts that actually run. Clearproof's frozen pre-audit circuit profile pins every circuit source file, curve parameter and compiled R1CS digest in one manifest, and a fail-closed validator rejects any drift — while explicitly printing production_eligible: false, because freezing is not an audit and no ceremony has run.
 canonical: /explainers/frozen-preaudit-circuit-profile
 templateVersion: explainer-v1
