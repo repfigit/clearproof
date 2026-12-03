@@ -4,7 +4,14 @@ from dataclasses import dataclass, field
 
 from src.protocol.canonical import record_digest
 from src.protocol.credential import digest_limbs, scalar
-from src.protocol.transfer import AssetRegistry, Transfer, VerificationContext, asset_chain, uint128
+from src.protocol.transfer import (
+    AssetRegistry,
+    Transfer,
+    VerificationContext,
+    asset_chain,
+    asset_contract_int,
+    uint128,
+)
 from src.prover.generated_signals import (
     AUTHORIZATION_NULLIFIER_DOMAIN_TAG,
     AUTHORIZATION_SCOPE_DOMAIN_TAG,
@@ -90,7 +97,7 @@ def project_transfer(
         int(originator.wallet, 16),
         int(beneficiary.wallet, 16),
         asset_chain(transfer.asset_id),
-        int(transfer.asset_id.rsplit(":", 1)[1], 16),
+        asset_contract_int(transfer.asset_id),
         asset.decimals,
         int(transfer.amount_base_units),
         int(quote.numerator),

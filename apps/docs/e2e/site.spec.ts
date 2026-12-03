@@ -87,6 +87,39 @@ test('unknown pages render a real 404', async ({ page }) => {
   await expect(page.getByText('404', { exact: true })).toBeVisible();
 });
 
+test('OpenGraph and Twitter social cards render PNG images', async ({ request }) => {
+  for (const path of ['/opengraph-image', '/twitter-image']) {
+    const response = await request.get(path);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('image/png');
+    expect((await response.body()).byteLength).toBeGreaterThan(1000);
+  }
+});
+
+test('in-browser playground runs real BN254 Groth16 pairing and rejects tampered statements', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  const response = await page.goto('/playground');
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('In-browser proof verifier');
+
+  await page.getByRole('button', { name: 'Original fixture' }).click();
+  await expect(page.getByTestId('crypto-badge')).toHaveText('Groth16 pairing: VALID', { timeout: 15000 });
+  await expect(page.getByTestId('policy-badge')).toHaveText('Policy: REJECTED');
+  await expect(page.getByTestId('verification-json')).toContainText('"threshold_mismatch"');
+
+  await page.getByRole('button', { name: 'Tamper registry domain (+1)' }).click();
+  await expect(page.getByTestId('crypto-badge')).toHaveText('Groth16 pairing: REJECTED', { timeout: 15000 });
+  await expect(page.getByTestId('verification-json')).toContainText('"groth16_invalid"');
+
+  await page.getByRole('button', { name: 'Overflow scalar (>= r)' }).click();
+  await expect(page.getByTestId('verification-json')).toContainText('"malformed_public_signals"');
+  expect(errors).toEqual([]);
+});
+
 test('built server resolves every content asset and bounded missing-entry errors', async ({ request }) => {
   const response = await request.get('/api/content/manifest');
   expect(response.status()).toBe(200);

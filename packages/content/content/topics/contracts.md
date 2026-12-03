@@ -25,7 +25,7 @@ The admin of each contract must be given explicitly; the deployer account is not
 
 ## Legacy contracts: historical Sepolia deployment (July 20, 2026)
 
-The July 20, 2026 manifest in `packages/contracts/deployments/sepolia.json` is a historical record of the legacy 16-signal demo. It is not a 0.8.0 deployment. The deployed registry has no `VerifierRouter`, and the current contract source is not applied to these addresses. Bytecode was present at all five on September 5, 2026.
+The July 20, 2026 manifest in `packages/contracts/deployments/sepolia.json` is a historical record of the legacy 16-signal demo. It is not a 0.9.0 deployment. The deployed registry has no `VerifierRouter`, and the current contract source is not applied to these addresses. Bytecode was present at all five on September 5, 2026.
 
 | Contract | Sepolia address |
 | --- | --- |

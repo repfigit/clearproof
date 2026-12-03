@@ -6,8 +6,8 @@ retained evidence for controlled evaluation by stablecoin processors and custodi
 A valid proof establishes its encoded statement; it does not establish legal
 compliance, source truth, counterparty acceptance or settlement by itself.
 
-**Status checked November 30, 2026:** the main GitHub repository is **public**.
-npm packages and this source checkout are at **0.8.0** and include the local pilot and the current `pilot-transfer-v3` profile. Current circuits and
+**Status checked December 1, 2026:** the main GitHub repository is **public**.
+npm packages and this source checkout are at **0.9.0** and include the local pilot and the current `pilot-transfer-v3` profile. Current circuits and
 contracts have not completed independent audits, and generated proving keys are
 explicitly unapproved development artifacts.
 
@@ -111,11 +111,11 @@ production configuration rejects unapproved keys.
 
 | Public npm package | Checked version | Availability |
 | --- | --- | --- |
-| [@clearproof/proof](https://www.npmjs.com/package/@clearproof/proof) | 0.8.0 | Pilot and legacy SDK functions; signed provenance. Proving still requires matching artifacts |
-| [@clearproof/cli](https://www.npmjs.com/package/@clearproof/cli) | 0.8.0 | `npm install @clearproof/cli`; includes `clearproof report`; signed provenance |
-| [@clearproof/content](https://www.npmjs.com/package/@clearproof/content) | 0.8.0 | Documentation used by the CLI |
-| [@clearproof/contracts](https://www.npmjs.com/package/@clearproof/contracts) | 0.8.0 | Solidity sources and ABIs, including the pilot contracts; signed provenance. Not a deployment |
-| [@clearproof/circuits](https://www.npmjs.com/package/@clearproof/circuits) | 0.8.0 | Circom sources for `pilot-transfer-v3` and the legacy circuit; source only, no artifacts or keys; signed provenance |
+| [@clearproof/proof](https://www.npmjs.com/package/@clearproof/proof) | 0.9.0 | Pure-TS `pilot-transfer-v3` & offline evidence verifiers, pilot API clients and legacy SDK; signed provenance. Proving still requires matching artifacts |
+| [@clearproof/cli](https://www.npmjs.com/package/@clearproof/cli) | 0.9.0 | `npm install @clearproof/cli`; includes `sandbox`, `verify-pack` and `report`; signed provenance |
+| [@clearproof/content](https://www.npmjs.com/package/@clearproof/content) | 0.9.0 | Documentation used by the CLI |
+| [@clearproof/contracts](https://www.npmjs.com/package/@clearproof/contracts) | 0.9.0 | Solidity sources and ABIs, including the pilot contracts; signed provenance. Not a deployment |
+| [@clearproof/circuits](https://www.npmjs.com/package/@clearproof/circuits) | 0.9.0 | Circom sources for `pilot-transfer-v3` and the legacy circuit; source only, no artifacts or keys; signed provenance |
 
 Recorded Sepolia addresses are in the [deployment manifest](packages/contracts/deployments/sepolia.json)
 and [public contract documentation](apps/docs/app/docs/contracts/page.mdx).
@@ -147,7 +147,7 @@ follow-on gates. See [SECURITY.md](SECURITY.md) for reporting.
 ## Reporting issues
 
 - **Bugs and feature requests:** [open an issue](https://github.com/repfigit/clearproof/issues/new/choose). `clearproof report` prints a link with your CLI version, Node version and platform already filled in; `clearproof report --json` gives the same for scripts and AI agents. Nothing is sent until you submit.
-- **Security vulnerabilities:** [report privately](https://github.com/repfigit/clearproof/security/advisories/new) or email security@clearproof.dev; never in a public issue. See [SECURITY.md](SECURITY.md).
+- **Security vulnerabilities:** [report privately](https://github.com/repfigit/clearproof/security/advisories/new) or email security@clearproof.world; never in a public issue. See [SECURITY.md](SECURITY.md).
 - **Questions and design discussion:** [GitHub Discussions](https://github.com/repfigit/clearproof/discussions).
 
 AI agents are welcome to file reports; [AGENTS.md](AGENTS.md#reporting-issues-for-agents-and-people) describes what to include and what never to include.

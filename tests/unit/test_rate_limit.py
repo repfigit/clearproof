@@ -412,7 +412,9 @@ def test_every_pilot_wallet_and_auth_route_has_rate_limit_dependency():
         dependant = getattr(route, "dependant", None)
         assert dependant is not None
         dep_calls = [dep.call for dep in dependant.dependencies]
-        if path.startswith("/auth/"):
+        if path.startswith("/auth/") or path == "/pilot/bilateral/receive":
+            # /auth/* is unauthenticated SIWE; /pilot/bilateral/receive is peer-signed
+            # with Ed25519 (BilateralPeerTrustStore) rather than an operator JWT.
             assert any(isinstance(call, RateLimiter) for call in dep_calls), f"Missing RateLimiter on {path}"
         else:
             assert any(isinstance(call, PrincipalRateLimiter) for call in dep_calls), (

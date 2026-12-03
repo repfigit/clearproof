@@ -35,6 +35,20 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
+def _parse_jwt_public_keys(raw: Optional[str]) -> tuple[tuple[str, str], ...]:
+    if not raw:
+        return ()
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict) or not parsed or len(parsed) > 64:
+        raise ValueError("JWT_PUBLIC_KEYS must be a non-empty JSON object mapping kid to PEM")
+    entries: list[tuple[str, str]] = []
+    for kid, pem in sorted(parsed.items()):
+        if not isinstance(kid, str) or not kid or not isinstance(pem, str) or not pem:
+            raise ValueError("JWT_PUBLIC_KEYS entries must map non-empty kid to PEM string")
+        entries.append((kid, pem))
+    return tuple(entries)
+
+
 @dataclass(frozen=True, repr=False)
 class AuthConfig:
     """Authentication and static API-key / SIWE principal scope loaded at startup."""
@@ -42,6 +56,7 @@ class AuthConfig:
     auth_mode: str = "api-key"
     api_key: str = ""
     jwt_public_key: Optional[str] = None
+    jwt_public_keys: tuple[tuple[str, str], ...] = ()
     jwt_issuer: str = "zk-travel-rule"
     jwt_audience: str = "zk-travel-rule-api"
     siwe_domain: str = "localhost"
@@ -61,6 +76,7 @@ class AuthConfig:
             auth_mode=source.get("AUTH_MODE", "api-key"),
             api_key=source.get("API_KEY", ""),
             jwt_public_key=source.get("JWT_PUBLIC_KEY"),
+            jwt_public_keys=_parse_jwt_public_keys(source.get("JWT_PUBLIC_KEYS")),
             jwt_issuer=source.get("JWT_ISSUER", "zk-travel-rule"),
             jwt_audience=source.get("JWT_AUDIENCE", "zk-travel-rule-api"),
             siwe_domain=source.get("SIWE_DOMAIN", "localhost"),
@@ -333,6 +349,25 @@ class WalletOwnershipConfig:
             delegation_recheck_seconds=delegation_recheck_seconds,
             siwe_domain=siwe_domain,
         )
+
+    @classmethod
+    def optional_from_env(cls, env: Optional[Mapping[str, str]] = None) -> Optional[WalletOwnershipConfig]:
+        """Parse wallet/enrollment chain config if any setting is present, else None.
+
+        Allows the API to boot cleanly for routes that do not require wallet
+        ownership or enrollment configuration, while failing closed at startup
+        on any partial or malformed configuration.
+        """
+        source = os.environ if env is None else env
+        keys = (
+            "PILOT_CHAIN_ID",
+            "PILOT_REGISTRY_ADDRESS",
+            "WALLET_OWNERSHIP_DELEGATION_RECHECK_SECONDS",
+            "PILOT_SIWE_DOMAIN",
+        )
+        if not any((source.get(key) or "").strip() for key in keys):
+            return None
+        return cls.from_env(source)
 
 
 def get_wallet_ownership_config(request: Optional[Request] = None) -> WalletOwnershipConfig:

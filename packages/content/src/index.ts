@@ -7,7 +7,7 @@ export type { TopicMeta, Topic } from './topics.js';
 export { listRecipes, getRecipe, getRecipeSteps } from './recipes.js';
 export type { RecipeMeta, Recipe, RecipeStep } from './recipes.js';
 
-export { listSignals, getSignal } from './signals.js';
+export { listSignals, getSignal, listPilotSignals, getPilotSignal } from './signals.js';
 export type { Signal } from './signals.js';
 
 export { listUpdates, getUpdate } from './updates.js';

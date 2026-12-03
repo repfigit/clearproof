@@ -24,6 +24,14 @@ A current `pilot-transfer-v3` proof publishes eight values: a commitment to the 
 
 Commitments, nullifiers and timestamps are still not automatically anonymous. Linking them to other records, on-chain transactions or retained evidence can identify or correlate people. The legacy 16-signal demo circuit publishes more, including an amount tier, jurisdiction and a tier-derived review flag; do not use it where that metadata matters.
 
+## Data-subject rights, deletion, and statutory retention
+
+Operators who self-host Clearproof remain the data controllers responsible for fulfilling GDPR (Articles 15–22) and CCPA/CPRA requests:
+
+- **Consent before enrollment:** Pilot credential enrollment (`POST /pilot/credential/enroll`) requires an explicit wallet-signed `EnrollmentConsent` record, and SIWE authentication (`POST /auth/verify`) requires an EIP-4361 wallet signature over a single-use nonce.
+- **Session deletion and credential revocation:** Authenticated SIWE users can immediately terminate and delete their active session via `POST /auth/logout` (removing the hashed session token from PostgreSQL, Redis, or in-memory storage). Authorized issuers can revoke credentials via `POST /pilot/credential/revoke`.
+- **Erasure vs. Travel Rule statutory retention:** Regulated VASPs are commonly subject to mandatory 5-year recordkeeping obligations under FinCEN rules and EU Regulation 2023/1113. Under GDPR Article 17(3)(b) and CCPA § 1798.105(d), statutory recordkeeping obligations can lawfully override immediate erasure of required transfer and WORM audit records (`pilot_worm_audit` enforces database-level immutability). Once statutory retention windows expire, operators using per-tenant KMS/HSM keys (`KeyProvider` / `EnvelopeCipher`) can perform cryptographic erasure by retiring and destroying the tenant wrapping key so retained ciphertexts are permanently unrecoverable.
+
 ## Deployment questions
 
 - Which facts actually need a private predicate proof?
@@ -34,4 +42,4 @@ Commitments, nullifiers and timestamps are still not automatically anonymous. Li
 
 Measure disclosure and operational data copying in the intended deployment. Neither encryption, ZK, nor explorer verification independently establishes compliance.
 
-Read [current assurance limits](/docs/security).
+Read [current assurance limits](/docs/security) and the [Privacy Policy](/docs/privacy).

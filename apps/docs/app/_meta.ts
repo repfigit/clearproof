@@ -7,4 +7,8 @@ export default {
     title: 'Documentation',
     type: 'page',
   },
+  playground: {
+    title: 'Playground',
+    type: 'page',
+  },
 };

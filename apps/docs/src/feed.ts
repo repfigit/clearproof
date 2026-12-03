@@ -105,6 +105,7 @@ export function buildSitemapXml(updates: Update[], generatedAt: Date = new Date(
     .filter((explainer): explainer is Explainer => explainer !== null);
   const entries = [
     ...DOCUMENTATION_PAGES.map(page => ({ loc: `${SITE_URL}${page.path}`, lastmod: undefined as string | undefined })),
+    { loc: `${SITE_URL}/playground`, lastmod: undefined as string | undefined },
     { loc: `${SITE_URL}/explainers`, lastmod: gatedVisible(visibleExplainers(explainers, generatedAt))[0]?.date },
     ...gatedVisible(visibleExplainers(explainers, generatedAt)).map(explainer => ({
       loc: `${SITE_URL}${explainer.canonical}`,

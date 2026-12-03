@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { CONTENT_DIR, parseFrontmatter, readContentFile, listContentSlugs } from '../src/parser.js';
 import { getTopic, listTopics } from '../src/topics.js';
 import { getRecipe, getRecipeSteps, listRecipes } from '../src/recipes.js';
-import { getSignal, listSignals } from '../src/signals.js';
+import { getPilotSignal, getSignal, listPilotSignals, listSignals } from '../src/signals.js';
 
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -100,12 +100,19 @@ describe('recipe metadata and executable steps', () => {
 });
 
 describe('signal catalogue', () => {
-  it('reads YAML signals, looks up names and handles absent lists', () => {
-    file('signals:\n - index: 0\n   name: is_compliant\n   isOutput: true\n');
+  it('reads YAML legacy and pilot-transfer-v3 signals, looks up names and handles absent lists', () => {
+    file(
+      'signals:\n - index: 0\n   name: is_compliant\n   isOutput: true\n' +
+      'pilot_signals:\n - index: 0\n   name: projection_commitment\n   isOutput: false\n',
+    );
     expect(listSignals()).toEqual([{ index: 0, name: 'is_compliant', isOutput: true }]);
     expect(getSignal('is_compliant')?.index).toBe(0);
     expect(getSignal('unknown')).toBeNull();
+    expect(listPilotSignals()).toEqual([{ index: 0, name: 'projection_commitment', isOutput: false }]);
+    expect(getPilotSignal('projection_commitment')?.index).toBe(0);
+    expect(getPilotSignal('unknown')).toBeNull();
     file('metadata: empty');
     expect(listSignals()).toEqual([]);
+    expect(listPilotSignals()).toEqual([]);
   });
 });

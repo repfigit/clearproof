@@ -37,11 +37,35 @@ class Record(BaseModel):
         return canonical_bytes(self.model_dump(mode="json"))
 
 
+_ERC20_ASSET_RE = re.compile(r"eip155:([1-9][0-9]{0,19})/erc20:(0x[0-9a-f]{40})")
+_NATIVE_ASSET_RE = re.compile(r"eip155:([1-9][0-9]{0,19})/slip44:60")
+NATIVE_EVM_ASSET_SENTINEL = 0xEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE
+
+
+def is_native_asset(asset_id: str) -> bool:
+    """Return True iff ``asset_id`` is a canonical EVM CAIP-19 native gas asset (slip44:60)."""
+    match = _NATIVE_ASSET_RE.fullmatch(asset_id) if type(asset_id) is str else None
+    return match is not None and int(match[1]) <= 2**64 - 1
+
+
 def asset_chain(asset_id: str) -> int:
-    match = re.fullmatch(r"eip155:([1-9][0-9]{0,19})/erc20:(0x[0-9a-f]{40})", asset_id)
-    if not match or int(match[1]) > 2**64 - 1 or match[2] == "0x" + "0" * 40:
-        raise ValueError("Expected a canonical EVM ERC-20 asset type")
-    return int(match[1])
+    """Extract the EVM chain ID from a canonical CAIP-19 ERC-20 or native (slip44:60) asset ID."""
+    if type(asset_id) is str:
+        erc20 = _ERC20_ASSET_RE.fullmatch(asset_id)
+        if erc20 and int(erc20[1]) <= 2**64 - 1 and erc20[2] != "0x" + "0" * 40:
+            return int(erc20[1])
+        native = _NATIVE_ASSET_RE.fullmatch(asset_id)
+        if native and int(native[1]) <= 2**64 - 1:
+            return int(native[1])
+    raise ValueError("Expected a canonical EVM ERC-20 or native (slip44:60) asset type")
+
+
+def asset_contract_int(asset_id: str) -> int:
+    """Return the 160-bit contract address integer for ERC-20 or EIP-7528 sentinel for slip44:60."""
+    asset_chain(asset_id)
+    if is_native_asset(asset_id):
+        return NATIVE_EVM_ASSET_SENTINEL
+    return int(asset_id.rsplit(":", 1)[1], 16)
 
 
 def uint128(value: str) -> str:

@@ -85,6 +85,9 @@ async def TenantPrincipalDependency(request: Request, claims: dict = Depends(JWT
     config = resolve_auth_config(request)
     mode = config.auth_mode.lower()
 
+    if claims.get("auth_mode") == "tenant-api-key":
+        return principal_from_claims(claims)
+
     if mode == "api-key":
         # A static development key maps to exactly one operator-selected tenant.
         # Header/body/query parameters cannot supply these scopes.

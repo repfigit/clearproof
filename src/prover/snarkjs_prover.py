@@ -46,7 +46,12 @@ class SnarkJSProver:
         prove_timeout: int = 60,
         witness_timeout: int = 30,
     ) -> None:
-        base = Path(artifacts_dir or os.environ.get("ZK_ARTIFACTS_DIR", "./artifacts"))
+        base = Path(
+            artifacts_dir
+            or os.environ.get("CIRCUIT_ARTIFACTS_DIR")
+            or os.environ.get("ZK_ARTIFACTS_DIR")
+            or "./artifacts"
+        )
         self.wasm_path = Path(
             wasm_path or os.environ.get("ZK_WASM_PATH", str(base / "compliance_js" / "compliance.wasm"))
         )

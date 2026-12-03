@@ -1,9 +1,9 @@
 /** Public release facts. Both fields are this package's version; the release-version test rejects any other value. */
 export const PROJECT_STATUS = Object.freeze({
   schemaVersion: 1,
-  checkedAt: '2026-11-30',
-  npmVersion: '0.8.0',
-  sourceVersion: '0.8.0',
+  checkedAt: '2026-12-01',
+  npmVersion: '0.9.0',
+  sourceVersion: '0.9.0',
   proofProfile: 'pilot-transfer-v3',
   stage: 'Development pilot. The workflow runs locally with synthetic data, real proofs, a disposable database and a test chain. No customer deployment is established.',
   assurance: 'Circuits and contracts have not been independently audited. Proving keys are development-only.',

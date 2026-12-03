@@ -14,7 +14,7 @@ Sources are under `contracts/` and Hardhat artifacts (ABI and bytecode) under `a
 
 ## Pilot contracts (`pilot-transfer-v3`, current profile)
 
-Not deployed anywhere. There is no committed deployment record and no deployment script for them in this package. The repository's tests and local acceptance run deploy them to a local development EVM only.
+Not deployed on any public network; there is no committed deployment record for them. In a source checkout, `scripts/deploy-pilot.ts` (`make deploy-pilot NETWORK=<testnet>`) deploys `PilotGroth16Verifier`, `PilotCurrentRegistry` and `PilotRootCheckpoint` strictly to local Hardhat or `testnet: true` networks with no mainnet override, and the repository's tests and local acceptance run exercise them on a local development EVM.
 
 | Contract | Role |
 |----------|------|
@@ -37,7 +37,7 @@ See the [statement specification](https://github.com/repfigit/clearproof/blob/ma
 
 ### Historical Sepolia deployment (July 20, 2026)
 
-These addresses are the legacy 16-signal deployment in `deployments/sepolia.json`. They are not the 0.8.0 contracts, and the pilot contracts have no committed deployment. This registry was constructed without a `VerifierRouter`, so `scripts/redeploy-verifier.ts` does not apply. See the [verifier decommissioning guide](https://github.com/repfigit/clearproof/blob/main/docs/VERIFIER_DECOMMISSIONING.md).
+These addresses are the legacy 16-signal deployment in `deployments/sepolia.json`. They are not the 0.9.0 contracts, and the pilot contracts have no committed deployment. This registry was constructed without a `VerifierRouter`, so `scripts/redeploy-verifier.ts` does not apply. See the [verifier decommissioning guide](https://github.com/repfigit/clearproof/blob/main/docs/VERIFIER_DECOMMISSIONING.md).
 
 | Contract | Address |
 |----------|---------|

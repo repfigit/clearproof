@@ -23,9 +23,13 @@ from src.api.config import (
     close_wallet_web3,
     legacy_api_enabled,
 )
+from src.api.routes.admin_api_keys import router as admin_api_keys_router
+from src.api.routes.audit import router as audit_router
 from src.api.routes.auth import router as auth_router
 from src.api.routes.authorization import router as authorization_router
+from src.api.routes.bilateral import router as bilateral_router
 from src.api.routes.credential import router as credential_router
+from src.api.routes.custody import router as custody_router
 from src.api.routes.discovery import HpkePublicKeyCache
 from src.api.routes.discovery import router as discovery_router
 from src.api.routes.enrollment import router as enrollment_router
@@ -37,14 +41,30 @@ from src.api.routes.policy import router as policy_router
 from src.api.routes.proof import router as proof_router
 from src.api.routes.proof_jobs import router as proof_jobs_router
 from src.api.routes.readiness import router as readiness_router
+from src.api.routes.roots_quorum import router as roots_quorum_router
+from src.api.routes.sanctions_rescreen import router as sanctions_rescreen_router
+from src.api.routes.transfer_sessions import router as transfer_sessions_router
+from src.api.routes.trust_profiles import router as trust_profiles_router
 from src.api.routes.usage import router as usage_router
 from src.api.routes.wallet_ownership import router as wallet_ownership_router
-from src.api.target_configuration import load_authorization_targets, load_inspection_targets
+from src.api.runtime_bootstrap import (
+    load_audit_checkpoint_signers,
+    load_bilateral_endpoints,
+    load_custody_integrations,
+    load_declarative_runtimes,
+    load_root_quorum_policies,
+)
+from src.api.target_configuration import (
+    load_authorization_targets,
+    load_inspection_targets,
+    load_operator_runtimes,
+)
 from src.auth.siwe_auth import SIWEAuth
 from src.sar.encryption import hkdf_salt
 from src.services.proving_configuration import load_proving_targets
 from src.storage.api_state import PostgresRateLimitStore
 from src.storage.database import Database
+from src.storage.key_provider import KeyProviderError, load_key_provider_from_env
 from src.storage.keyring import load_keyring
 from src.storage.pilot_cipher import RecordCipher
 from src.version import VERSION
@@ -91,8 +111,16 @@ async def lifespan(app: FastAPI):
 
     # Construct shared cipher and runtime configs once during startup so route
     # handlers read app.state instead of re-parsing environment variables per request.
-    record_cipher = RecordCipher(load_keyring())
-    auth_config = AuthConfig.from_env()
+    keyring = load_keyring()
+    try:
+        key_provider = load_key_provider_from_env(keyring)
+    except KeyProviderError as exc:
+        raise RuntimeError("Invalid KMS key provider configuration") from exc
+    record_cipher = RecordCipher(keyring, key_provider=key_provider)
+    try:
+        auth_config = AuthConfig.from_env()
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError("Invalid authentication configuration") from exc
     try:
         siwe_auth = SIWEAuth(domain=auth_config.siwe_domain)
     except ValueError as exc:
@@ -106,11 +134,27 @@ async def lifespan(app: FastAPI):
     except (KeyError, ValueError, TypeError, RuntimeError, RecursionError, jwt.PyJWTError) as exc:
         raise RuntimeError("Invalid Fireblocks relay configuration") from exc
     try:
+        audit_checkpoint_signers = load_audit_checkpoint_signers()
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise RuntimeError("Invalid audit checkpoint signer configuration") from exc
+    try:
+        custody_integrations = load_custody_integrations()
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise RuntimeError("Invalid custody integration configuration") from exc
+    try:
+        root_quorum_policies = load_root_quorum_policies()
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise RuntimeError("Invalid root quorum policy configuration") from exc
+    try:
+        declarative_runtimes = load_declarative_runtimes()
+    except (KeyError, ValueError, TypeError, RuntimeError, OSError, RecursionError) as exc:
+        raise RuntimeError("Invalid declarative runtime configuration") from exc
+    try:
         wallet_web3 = build_wallet_web3()
     except (ValueError, TypeError, RuntimeError) as exc:
         raise RuntimeError("Invalid wallet ownership RPC configuration") from exc
     try:
-        wallet_ownership_config = WalletOwnershipConfig.from_env()
+        wallet_ownership_config = WalletOwnershipConfig.optional_from_env()
     except (KeyError, ValueError, TypeError) as exc:
         raise RuntimeError("Invalid wallet ownership configuration") from exc
 
@@ -118,13 +162,20 @@ async def lifespan(app: FastAPI):
     app.state.db = None
     app.state.rate_limit_store = None
     app.state.record_cipher = record_cipher
+    app.state.key_provider = key_provider
     app.state.auth_config = auth_config
     app.state.siwe_auth = siwe_auth
     app.state.event_config = event_config
     app.state.fireblocks_config = fireblocks_config
+    app.state.audit_checkpoint_signers = audit_checkpoint_signers or None
+    app.state.custody_integrations = custody_integrations or None
+    app.state.root_quorum_policies = root_quorum_policies or None
+    app.state.bilateral_senders = None
+    app.state.bilateral_receivers = None
     app.state.wallet_web3 = wallet_web3
     app.state.wallet_ownership_config = wallet_ownership_config
     app.state.hpke_public_key = hpke_public_key
+    app.state.pilot_runtimes = declarative_runtimes or None
     try:
         db_url = os.getenv("DATABASE_URL")
         if db_url:
@@ -148,18 +199,39 @@ async def lifespan(app: FastAPI):
             app.state.pilot_inspection_targets = await load_inspection_targets(db, record_cipher)
         if os.getenv("PILOT_AUTHORIZATION_FACTORY"):
             app.state.pilot_authorization_targets = await load_authorization_targets(db, record_cipher)
+        if os.getenv("PILOT_RUNTIME_FACTORY"):
+            factory_runtimes = await load_operator_runtimes(db, record_cipher)
+            merged_runtimes = dict(declarative_runtimes)
+            for tenant_id, runtime in factory_runtimes.items():
+                if tenant_id in merged_runtimes:
+                    raise RuntimeError("Duplicate runtime configured in both PILOT_RUNTIME_CONFIG and factory")
+                merged_runtimes[tenant_id] = runtime
+            app.state.pilot_runtimes = merged_runtimes
+        try:
+            bilateral_senders, bilateral_receivers = await load_bilateral_endpoints(db, record_cipher)
+        except (KeyError, ValueError, TypeError, RuntimeError, RecursionError) as exc:
+            raise RuntimeError("Invalid bilateral endpoint configuration") from exc
+        app.state.bilateral_senders = bilateral_senders or None
+        app.state.bilateral_receivers = bilateral_receivers or None
         yield
     finally:
         app.state.db = None
         app.state.rate_limit_store = None
         app.state.record_cipher = None
+        app.state.key_provider = None
         app.state.auth_config = None
         app.state.siwe_auth = None
         app.state.event_config = None
         app.state.fireblocks_config = None
+        app.state.audit_checkpoint_signers = None
+        app.state.custody_integrations = None
+        app.state.root_quorum_policies = None
+        app.state.bilateral_senders = None
+        app.state.bilateral_receivers = None
         app.state.wallet_web3 = None
         app.state.wallet_ownership_config = None
         app.state.hpke_public_key = None
+        app.state.pilot_runtimes = None
         await close_wallet_web3(wallet_web3)
         if db is not None:
             await db.close()
@@ -233,6 +305,14 @@ def create_app() -> FastAPI:
     app.include_router(pilot_proof_router)
     app.include_router(proof_jobs_router)
     app.include_router(authorization_router)
+    app.include_router(trust_profiles_router)
+    app.include_router(transfer_sessions_router)
+    app.include_router(bilateral_router)
+    app.include_router(audit_router)
+    app.include_router(admin_api_keys_router)
+    app.include_router(custody_router)
+    app.include_router(roots_quorum_router)
+    app.include_router(sanctions_rescreen_router)
     app.include_router(usage_router)
     app.include_router(events_router)
     app.include_router(fireblocks_router)

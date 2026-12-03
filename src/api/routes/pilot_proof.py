@@ -23,6 +23,8 @@ from src.services.observation_report import (
 )
 from src.services.proof_inspection import CurrentStatementConfiguration, ProofInspectionService
 from src.services.proof_observation import ProofObservationService, read_observation
+from src.services.transfer_session import TransferSessionNotFound, TransferSessionService
+from src.services.trust_profile import OperatorRuntime
 from src.storage.pilot import RecordConflict
 from src.storage.pilot_cipher import RecordIntegrityError
 
@@ -84,14 +86,32 @@ async def prepare_inspection(
     except (ValueError, TypeError, RecursionError):
         raise HTTPException(status_code=422, detail="Invalid pilot proof input") from None
     targets = getattr(request.app.state, target_attribute, None)
-    if not isinstance(targets, dict):
-        raise HTTPException(status_code=503, detail="Pilot inspection configuration is unavailable")
-    target = targets.get((principal.tenant_id, body.target_id))
+    runtimes = getattr(request.app.state, "pilot_runtimes", None)
+    target = targets.get((principal.tenant_id, body.target_id)) if isinstance(targets, dict) else None
+    db = getattr(request.app.state, "db", None)
     if target is None:
-        raise HTTPException(status_code=404, detail="Pilot inspection target is unavailable")
+        if isinstance(runtimes, dict) and principal.tenant_id in runtimes:
+            runtime = runtimes[principal.tenant_id]
+            if not isinstance(runtime, OperatorRuntime):
+                raise HTTPException(status_code=503, detail="Pilot inspection configuration is unavailable")
+            if db is None or not db.is_ready:
+                raise HTTPException(status_code=503, detail="Pilot database is unavailable")
+            try:
+                resolver = TransferSessionService(db, require_record_cipher(request), principal)
+                if target_type is InspectionTarget:
+                    target = await resolver.resolve_inspection_target(body.target_id, runtime)
+                else:
+                    target = await resolver.resolve_authorization_target(body.target_id, runtime)
+            except TransferSessionNotFound:
+                raise HTTPException(status_code=404, detail="Pilot inspection target is unavailable") from None
+            except (ValueError, TypeError, KeyError, RuntimeError, RecordIntegrityError):
+                raise HTTPException(status_code=503, detail="Pilot inspection configuration is unavailable") from None
+        else:
+            if not isinstance(targets, dict):
+                raise HTTPException(status_code=503, detail="Pilot inspection configuration is unavailable")
+            raise HTTPException(status_code=404, detail="Pilot inspection target is unavailable")
     if not isinstance(target, target_type):
         raise HTTPException(status_code=503, detail="Pilot inspection configuration is unavailable")
-    db = getattr(request.app.state, "db", None)
     if db is None or not db.is_ready:
         raise HTTPException(status_code=503, detail="Pilot database is unavailable")
     try:

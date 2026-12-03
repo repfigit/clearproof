@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from src.api.config import get_wallet_ownership_config, require_record_cipher
 from src.api.dependencies import get_credential_registry
 from src.api.middleware.auth import JWTAuthDependency
+from src.api.routes.health import metrics
 from src.api.routes.wallet_ownership import account_probe
 from src.auth.principal import Principal, TenantPrincipalDependency
 from src.registry.credential_registry import CredentialRegistry, zkKYCCredential
@@ -199,6 +200,7 @@ async def issue_credential(
     )
 
     commitment = await _registry.issue(credential, tenant_id=principal.tenant_id)
+    metrics.credential_issued_count += 1
 
     logger.info(
         "Credential issued: id=%s wallet_ownership_verified=%s",
@@ -241,6 +243,7 @@ async def revoke_credential(
         raise HTTPException(status_code=400, detail="Credential already revoked")
 
     _registry.revoke(request.credential_id)
+    metrics.credential_revoked_count += 1
 
     logger.info("Credential revoked: id=%s", request.credential_id)
 

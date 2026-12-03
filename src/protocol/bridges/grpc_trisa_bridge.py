@@ -25,14 +25,16 @@ its absence is read as legacy v1. No protobuf change is needed.
 
 from __future__ import annotations
 
+import hashlib
 import hmac as hmac_module
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 import grpc
+from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -57,6 +59,7 @@ _ZK_ENVELOPE_TYPE = "ZK_TRAVEL_RULE_V1"
 _DEFAULT_TRISA_PORT = 18000
 
 TransferHandler = Callable[[dict[str, Any], "pb2.SecureEnvelope"], Awaitable["pb2.SecureEnvelope"]]
+AddressConfirmationHandler = Callable[["pb2.Address"], Awaitable["pb2.AddressConfirmation"]]
 
 
 class TRISAError(Exception):
@@ -99,6 +102,8 @@ class SecureEnvelopeBuilder:
         self,
         beneficiary_public_key: bytes,
         originator_signing_key: bytes,
+        *,
+        public_key_signature: str | None = None,
     ):
         """
         Initialize the envelope builder.
@@ -106,9 +111,16 @@ class SecureEnvelopeBuilder:
         Args:
             beneficiary_public_key: DER-encoded RSA public key of beneficiary VASP
             originator_signing_key: DER-encoded RSA signing key of originator
+            public_key_signature: Optional key signature / fingerprint override
+                (defaults to SHA-256 hex digest of ``beneficiary_public_key``).
         """
         self.beneficiary_public_key = beneficiary_public_key
         self.originator_signing_key = originator_signing_key
+        self.public_key_signature = (
+            public_key_signature
+            if public_key_signature is not None
+            else hashlib.sha256(beneficiary_public_key).hexdigest()
+        )
 
     def build_payload(
         self,
@@ -151,28 +163,22 @@ class SecureEnvelopeBuilder:
         h.update(encrypted_payload)
         return h.finalize()
 
-    def build_envelope(
+    def build_pilot_payload(self, bilateral_payload: dict[str, Any]) -> bytes:
+        """Build an inner TRISA payload carrying pilot-transfer-v3 evidence and HPKE v2 PII."""
+        payload = {
+            "proof_profile": "pilot-transfer-v3",
+            "payload_version": "3.0",
+            "ivms101_profile": "clearproof-transfer-information-v1",
+            "pilot_bilateral": bilateral_payload,
+        }
+        return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+    def _seal_inner_payload(
         self,
         transfer_id: str,
-        compliance_proof: ComplianceProof,
-        hybrid_payload: HybridPayload,
+        inner_payload: bytes,
         transfer_state: int = pb2.STARTED,
     ) -> pb2.SecureEnvelope:
-        """
-        Build a complete wire-format TRISA SecureEnvelope.
-
-        Args:
-            transfer_id: Unique transaction identifier
-            compliance_proof: The ZK compliance attestation
-            hybrid_payload: Hybrid payload with encrypted PII
-            transfer_state: TRISA TransferState enum value
-
-        Returns:
-            A protobuf SecureEnvelope ready for gRPC transmission
-        """
-        # Build inner payload
-        inner_payload = self.build_payload(compliance_proof, hybrid_payload)
-
         # Generate ephemeral AES-256-GCM key
         aes_key = os.urandom(32)
         nonce = os.urandom(12)
@@ -216,8 +222,29 @@ class SecureEnvelopeBuilder:
             sealed=True,
             timestamp=datetime.now(timezone.utc).isoformat(),
             transfer_state=transfer_state,
-            public_key_signature="",  # Would be set with real certificates
+            public_key_signature=self.public_key_signature,
         )
+
+    def build_envelope(
+        self,
+        transfer_id: str,
+        compliance_proof: ComplianceProof,
+        hybrid_payload: HybridPayload,
+        transfer_state: int = pb2.STARTED,
+    ) -> pb2.SecureEnvelope:
+        """Build a wire-format TRISA SecureEnvelope for a legacy 16-signal ComplianceProof."""
+        inner_payload = self.build_payload(compliance_proof, hybrid_payload)
+        return self._seal_inner_payload(transfer_id, inner_payload, transfer_state=transfer_state)
+
+    def build_pilot_envelope(
+        self,
+        transfer_id: str,
+        bilateral_payload: dict[str, Any],
+        transfer_state: int = pb2.STARTED,
+    ) -> pb2.SecureEnvelope:
+        """Build a wire-format TRISA SecureEnvelope carrying pilot-transfer-v3 evidence."""
+        inner_payload = self.build_pilot_payload(bilateral_payload)
+        return self._seal_inner_payload(transfer_id, inner_payload, transfer_state=transfer_state)
 
     def parse_envelope(
         self,
@@ -305,6 +332,27 @@ class SecureEnvelopeBuilder:
         payload = self.parse_envelope(envelope, beneficiary_private_key, allow_unsealed=allow_unsealed)
         proof = ComplianceProof.model_validate(payload["zk_compliance_proof"])
         return HybridPayload.from_pii_wire_fields(proof, payload)
+
+    def parse_pilot_payload(
+        self,
+        envelope: pb2.SecureEnvelope,
+        beneficiary_private_key: rsa.RSAPrivateKey,
+        *,
+        allow_unsealed: bool = False,
+    ) -> dict[str, Any]:
+        """Decrypt and validate a pilot-transfer-v3 TRISA SecureEnvelope."""
+        payload = self.parse_envelope(envelope, beneficiary_private_key, allow_unsealed=allow_unsealed)
+        if (
+            payload.get("payload_version") != "3.0"
+            or payload.get("proof_profile") != "pilot-transfer-v3"
+            or not isinstance(payload.get("pilot_bilateral"), dict)
+        ):
+            raise TRISAError(
+                errors_pb2.Error.UNHANDLED_ALGORITHM,
+                "Expected pilot-transfer-v3 TRISA payload",
+                retry=False,
+            )
+        return payload["pilot_bilateral"]
 
 
 class TRISAClient:
@@ -453,6 +501,8 @@ class TRISAServer(pb2_grpc.TRISANetworkServicer):
         signing_key_data: bytes,
         *,
         transfer_handler: TransferHandler | None = None,
+        address_confirmation_handler: AddressConfirmationHandler | None = None,
+        certificate_not_after: str | None = None,
         allow_unsealed: bool = False,
     ):
         """
@@ -461,9 +511,14 @@ class TRISAServer(pb2_grpc.TRISANetworkServicer):
         Args:
             private_key: RSA private key for decryption
             public_key: DER-encoded public key for encryption
-            signing_key_data: PEM-encoded signing key data
+            signing_key_data: PEM-encoded signing key or certificate data
             transfer_handler: Async callable ``(payload, request) -> response``
                 invoked for each decrypted transfer.
+            address_confirmation_handler: Optional async callable handling
+                ``ConfirmAddress`` RPCs.
+            certificate_not_after: Optional RFC-3339 expiry string for
+                ``KeyExchange`` responses (auto-extracted from X.509 PEM when
+                available, otherwise defaults to +365 days).
             allow_unsealed: Accept ``sealed=False`` envelopes. Off by default;
                 enable only for local testing.
         """
@@ -471,6 +526,8 @@ class TRISAServer(pb2_grpc.TRISANetworkServicer):
         self.public_key = public_key
         self.signing_key_data = signing_key_data
         self.transfer_handler = transfer_handler
+        self.address_confirmation_handler = address_confirmation_handler
+        self.certificate_not_after = certificate_not_after or _extract_cert_not_after(signing_key_data)
         self.allow_unsealed = allow_unsealed
         self.envelope_builder = SecureEnvelopeBuilder(
             beneficiary_public_key=public_key,
@@ -538,8 +595,9 @@ class TRISAServer(pb2_grpc.TRISANetworkServicer):
         context: grpc.aio.ServicerContext,
     ) -> pb2.AddressConfirmation:
         """Handle an incoming ConfirmAddress RPC."""
-        # Implement wallet control verification
-        await context.abort(grpc.StatusCode.UNIMPLEMENTED, "Address confirmation is not implemented")
+        if self.address_confirmation_handler is None:
+            await context.abort(grpc.StatusCode.UNIMPLEMENTED, "Address confirmation is not implemented")
+        return await self.address_confirmation_handler(request)
 
     async def KeyExchange(
         self,
@@ -547,14 +605,15 @@ class TRISAServer(pb2_grpc.TRISANetworkServicer):
         context: grpc.aio.ServicerContext,
     ) -> pb2.SigningKey:
         """Handle an incoming KeyExchange RPC."""
-        # Return our signing key
+        now = datetime.now(timezone.utc)
+        not_after = self.certificate_not_after or (now + timedelta(days=365)).isoformat()
         return pb2.SigningKey(
             version=1,
             signature_algorithm="RSA-SHA256",
             public_key_algorithm="RSA",
             data=self.public_key,
-            not_before=datetime.now(timezone.utc).isoformat(),
-            not_after="",  # Set based on certificate expiry
+            not_before=now.isoformat(),
+            not_after=not_after,
         )
 
     async def handle_transfer(
@@ -587,6 +646,15 @@ class TRISAServer(pb2_grpc.TRISANetworkServicer):
         return await self.transfer_handler(payload, request)
 
 
+def _extract_cert_not_after(cert_bytes: bytes) -> str:
+    """Return RFC-3339 not_valid_after from a PEM X.509 certificate, or '' if not a cert."""
+    try:
+        cert = x509.load_pem_x509_certificate(cert_bytes)
+        return cert.not_valid_after_utc.isoformat()
+    except (ValueError, TypeError):
+        return ""
+
+
 async def create_trisa_server(
     private_key_path: str,
     certificate_path: str,
@@ -594,6 +662,7 @@ async def create_trisa_server(
     trusted_ca_path: str | None = None,
     require_mtls: bool = True,
     transfer_handler: TransferHandler | None = None,
+    address_confirmation_handler: AddressConfirmationHandler | None = None,
 ) -> grpc.aio.server:
     """
     Create a gRPC server with TRISA service handler.
@@ -633,6 +702,7 @@ async def create_trisa_server(
         public_key=public_key,
         signing_key_data=cert_data,
         transfer_handler=transfer_handler,
+        address_confirmation_handler=address_confirmation_handler,
     )
 
     # Build TLS/mTLS server credentials

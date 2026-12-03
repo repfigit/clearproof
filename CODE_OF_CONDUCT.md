@@ -18,4 +18,4 @@ We write code to protect privacy. We expect the same respect for people as we de
 
 ## Enforcement
 
-Report issues to **conduct@clearproof.dev**. Reports are handled discreetly and taken seriously.
+Report issues to **conduct@clearproof.world**. Reports are handled discreetly and taken seriously.

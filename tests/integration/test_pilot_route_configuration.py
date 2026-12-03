@@ -59,10 +59,7 @@ def test_route_dependencies_minimize_configuration_errors(principal, monkeypatch
     event_config = EventConfig()
     wallet_config = WalletOwnershipConfig(chain_id=31337, registry_address="0x" + "12" * 20)
     if failure == "invalid-chain":
-        if module == "wallet_ownership":
-            wallet_config = WalletOwnershipConfig(chain_id="synthetic-invalid-chain", registry_address="0x" + "12" * 20)
-        else:
-            monkeypatch.setenv("PILOT_CHAIN_ID", "synthetic-invalid-chain")
+        wallet_config = WalletOwnershipConfig(chain_id="synthetic-invalid-chain", registry_address="0x" + "12" * 20)
     elif failure == "missing-key":
         record_cipher = None
     elif failure == "missing-event-config":

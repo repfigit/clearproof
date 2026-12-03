@@ -32,10 +32,21 @@ describe('package entry point', () => {
     const functions = [
       'generateProof', 'verifyProof',
       'authorizeCurrentProof', 'inspectCurrentProof', 'createObservation', 'readObservation',
-      'listObservations', 'reportObservationCohort', 'requestReport', 'reportEndpoint',
+      'listObservations', 'reportObservationCohort', 'requestReport', 'requestPilotApi',
+      'resolveReportPath', 'reportEndpoint',
+      'upsertTrustProfile', 'readTrustProfile', 'createTransferSession', 'readTransferSession',
+      'submitProofJob', 'getProofJob', 'cancelProofJob', 'retryProofJob',
+      'sendBilateralEvidence', 'probeBilateralPeer', 'appendAuditEntry', 'verifyAuditChain',
+      'exportSupervisorPack', 'publishQuorumRoots', 'rescreenSanctionsDelta',
+      'createTenantApiKey', 'listTenantApiKeys', 'revokeTenantApiKey', 'rotateTenantApiKey',
+      'getPilotUsage', 'getPilotReadiness',
       'canonicalBytes', 'recordDigest', 'walletOwnershipSigningMessage', 'siweWalletOwnershipMessage',
       'discoverVASP', 'supportsChain', 'clearDiscoveryCache', 'isFieldElementString', 'isFieldElementArray',
       'getThresholds', 'decodeJurisdiction', 'thresholdsMatchJurisdiction',
+      'parsePilotPublicSignals', 'verifyPilotProof', 'wormCheckpointKeyId', 'bilateralKeyId', 'rootKeyId',
+      'computeWormEntryHash', 'containsForbiddenSupervisorKeys', 'verifyWormCheckpointOffline',
+      'verifySupervisorPackOffline', 'verifyBilateralRequestOffline', 'verifyBilateralResponseOffline',
+      'verifyRootQuorumOffline', 'reconcileRootQuorumOffline',
     ] as const;
     for (const name of functions) expect(typeof sdk[name], name).toBe('function');
     expect(sdk.LEGACY_PUBLIC_SIGNAL_COUNT).toBe(16);

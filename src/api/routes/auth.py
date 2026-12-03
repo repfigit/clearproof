@@ -8,7 +8,7 @@ POST /auth/verify — Verify a signed SIWE message and return a session token.
 import logging
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from src.api.config import get_siwe_auth
@@ -47,6 +47,10 @@ class VerifyResponse(BaseModel):
     address: str = Field(..., description="Verified Ethereum address")
     chain_id: int = Field(..., description="Chain ID from the SIWE message")
     expires_at: str = Field(..., description="ISO-8601 session expiry timestamp")
+
+
+class LogoutResponse(BaseModel):
+    revoked: bool = Field(..., description="True when an active session token was found and deleted")
 
 
 # ---------------------------------------------------------------------------
@@ -89,3 +93,17 @@ async def verify_signature(body: VerifyRequest, request: Request, _rl: None = De
         chain_id=session["chain_id"],
         expires_at=session["expires_at"],
     )
+
+
+@router.post("/logout", response_model=LogoutResponse, summary="Revoke active SIWE session")
+async def logout(request: Request, response: Response, _rl: None = Depends(_verify_limiter)):
+    """Delete the caller's active SIWE Bearer session token immediately."""
+    response.headers["Cache-Control"] = "no-store"
+    auth_header = request.headers.get("authorization", "")
+    scheme, _, token = auth_header.partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="Bearer session token required")
+    siwe = _get_siwe(request)
+    revoked = await siwe.revoke_session(token)
+    return LogoutResponse(revoked=revoked)

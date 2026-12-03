@@ -1,0 +1,235 @@
+"""FATF Supervision Best Practices evidence pack exporter with SAR anti-tipping-off redaction."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+from typing import Any
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from pydantic import Field
+
+from src.auth.principal import Principal
+from src.protocol.canonical import canonical_bytes
+from src.protocol.transfer import Record
+from src.storage.database import Database
+from src.storage.pilot_cipher import RecordCipher
+from src.storage.worm_audit import (
+    GENESIS_HASH,
+    WormAuditCheckpoint,
+    WormAuditLedger,
+    compute_worm_entry_hash,
+    verify_worm_checkpoint,
+)
+
+# BSA § 5318(g)(2) anti-tipping-off & raw-PII keys strictly stripped from external supervisor packs.
+FORBIDDEN_EXPORT_KEYS = frozenset(
+    {
+        "sar_review_flag",
+        "sar_risk_score",
+        "sar_reasons",
+        "sar_filed",
+        "sar_advisory",
+        "raw_pii",
+        "originator_name",
+        "beneficiary_name",
+        "originator_address",
+        "beneficiary_address",
+    }
+)
+
+
+def redact_sar_metadata(value: Any) -> tuple[Any, int]:
+    """Recursively remove forbidden SAR/raw-PII keys from metadata, returning (cleaned, redacted_count)."""
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        removed = 0
+        for key, item in value.items():
+            if key in FORBIDDEN_EXPORT_KEYS:
+                removed += 1
+                continue
+            sub_clean, sub_removed = redact_sar_metadata(item)
+            cleaned[key] = sub_clean
+            removed += sub_removed
+        return cleaned, removed
+    if isinstance(value, list):
+        items = []
+        removed = 0
+        for item in value:
+            sub_clean, sub_removed = redact_sar_metadata(item)
+            items.append(sub_clean)
+            removed += sub_removed
+        return items, removed
+    return value, 0
+
+
+def _contains_forbidden_keys(value: Any) -> bool:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in FORBIDDEN_EXPORT_KEYS or _contains_forbidden_keys(item):
+                return True
+        return False
+    if isinstance(value, list):
+        return any(_contains_forbidden_keys(item) for item in value)
+    return False
+
+
+def _render_csv(entries: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["sequence", "entry_id", "event_type", "actor_id", "transfer_ref", "occurred_at", "entry_hash"])
+    for entry in entries:
+        writer.writerow(
+            [
+                entry["sequence"],
+                entry["entry_id"],
+                entry["event_type"],
+                entry["actor_id"],
+                entry["transfer_ref"],
+                entry["occurred_at"],
+                entry["entry_hash"],
+            ]
+        )
+    return buf.getvalue()
+
+
+class SupervisorExportRequest(Record):
+    max_entries: int = Field(default=1000, strict=True, ge=1, le=5000)
+
+
+class SupervisorExportService:
+    """Builds verifiable FATF supervision evidence packs from the tenant's WORM audit ledger."""
+
+    def __init__(self, db: Database, cipher: RecordCipher, principal: Principal):
+        self._principal = Principal.model_validate(principal)
+        self._ledger = WormAuditLedger(db, cipher, self._principal)
+
+    async def export_pack(
+        self,
+        signing_key: Ed25519PrivateKey,
+        *,
+        exported_at: int,
+        max_entries: int = 1000,
+    ) -> dict[str, Any]:
+        for role in ("evidence:export", "evidence:read", "evidence:decrypt"):
+            self._principal.require(role)
+        if type(exported_at) is not int or exported_at < 0:
+            raise ValueError("Invalid export timestamp")
+        verification = await self._ledger.verify_chain()
+        if not verification["valid"] or verification["entry_count"] == 0:
+            raise ValueError("WORM audit chain is empty or failed integrity verification")
+        raw_entries = await self._ledger.list_entries(after_sequence=0, limit=max_entries)
+        checkpoint = await self._ledger.sign_checkpoint(signing_key, signed_at=exported_at)
+
+        exported_entries: list[dict[str, Any]] = []
+        redacted_fields = 0
+        for entry in raw_entries:
+            clean_meta, removed = redact_sar_metadata(entry["metadata"])
+            redacted_fields += removed
+            exported_entries.append(
+                {
+                    "sequence": entry["sequence"],
+                    "entry_id": entry["entry_id"],
+                    "prev_hash": entry["prev_hash"],
+                    "entry_hash": entry["entry_hash"],
+                    "event_type": entry["event_type"],
+                    "actor_id": entry["actor_id"],
+                    "transfer_ref": entry["transfer_ref"],
+                    "occurred_at": entry["occurred_at"],
+                    "metadata": clean_meta,
+                    "metadata_redacted": removed > 0,
+                }
+            )
+
+        csv_text = _render_csv(exported_entries)
+        entries_sha256 = hashlib.sha256(canonical_bytes(exported_entries)).hexdigest()
+        csv_sha256 = hashlib.sha256(csv_text.encode("utf-8")).hexdigest()
+
+        return {
+            "schema_version": "clearproof-supervisor-evidence-pack-v1",
+            "tenant_id": self._principal.tenant_id,
+            "exported_at": exported_at,
+            "checkpoint": checkpoint.model_dump(mode="json"),
+            "entries": exported_entries,
+            "csv": csv_text,
+            "checksums": {
+                "entries_sha256": entries_sha256,
+                "csv_sha256": csv_sha256,
+            },
+            "supervision_summary": {
+                "framework": "FATF-R15-R16-Supervision-2025",
+                "chain_verified": True,
+                "entry_count": len(exported_entries),
+                "total_ledger_entries": verification["entry_count"],
+                "sar_anti_tipping_off_enforced": True,
+                "redacted_field_count": redacted_fields,
+                "first_occurred_at": exported_entries[0]["occurred_at"],
+                "last_occurred_at": exported_entries[-1]["occurred_at"],
+            },
+        }
+
+
+def verify_supervisor_pack(pack: dict[str, Any], public_key: Ed25519PublicKey) -> dict[str, Any]:
+    """Offline verification of a supervisor evidence pack (checksums, chain, SAR redaction, signature)."""
+    reasons: list[str] = []
+    if not isinstance(pack, dict) or pack.get("schema_version") != "clearproof-supervisor-evidence-pack-v1":
+        return {"valid": False, "reasons": ["invalid_schema"]}
+
+    entries = pack.get("entries")
+    csv_text = pack.get("csv")
+    checksums = pack.get("checksums")
+    checkpoint_data = pack.get("checkpoint")
+    if (
+        not isinstance(entries, list)
+        or not entries
+        or not isinstance(csv_text, str)
+        or not isinstance(checksums, dict)
+        or not isinstance(checkpoint_data, dict)
+    ):
+        return {"valid": False, "reasons": ["malformed_pack"]}
+
+    if hashlib.sha256(canonical_bytes(entries)).hexdigest() != checksums.get("entries_sha256"):
+        reasons.append("entries_checksum_mismatch")
+    if hashlib.sha256(csv_text.encode("utf-8")).hexdigest() != checksums.get("csv_sha256"):
+        reasons.append("csv_checksum_mismatch")
+    if _contains_forbidden_keys(entries):
+        reasons.append("forbidden_sar_or_pii_key_present")
+
+    try:
+        checkpoint = WormAuditCheckpoint.model_validate(checkpoint_data)
+    except (ValueError, TypeError):
+        return {"valid": False, "reasons": [*reasons, "invalid_checkpoint"]}
+
+    if not verify_worm_checkpoint(checkpoint, public_key):
+        reasons.append("invalid_checkpoint_signature")
+    if checkpoint.tenant_id != pack.get("tenant_id"):
+        reasons.append("checkpoint_tenant_mismatch")
+
+    expected_prev = GENESIS_HASH
+    expected_seq = 1
+    for entry in entries:
+        if entry.get("sequence") != expected_seq or entry.get("prev_hash") != expected_prev:
+            reasons.append("broken_hash_chain")
+            break
+        if not entry.get("metadata_redacted"):
+            recomputed = compute_worm_entry_hash(
+                tenant_id=pack["tenant_id"],
+                sequence=entry["sequence"],
+                prev_hash=entry["prev_hash"],
+                event_type=entry["event_type"],
+                actor_id=entry["actor_id"],
+                transfer_ref=entry["transfer_ref"],
+                occurred_at=entry["occurred_at"],
+                metadata=entry["metadata"],
+            )
+            if recomputed != entry.get("entry_hash"):
+                reasons.append("entry_hash_mismatch")
+                break
+        expected_prev = entry["entry_hash"]
+        expected_seq += 1
+
+    if len(entries) == checkpoint.entry_count and expected_prev != checkpoint.head_hash:
+        reasons.append("head_hash_mismatch")
+
+    return {"valid": len(reasons) == 0, "reasons": reasons}

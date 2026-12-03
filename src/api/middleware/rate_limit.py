@@ -427,6 +427,27 @@ pilot_readiness_limiter = PrincipalRateLimiter(
     max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_READINESS"
 )
 pilot_usage_limiter = PrincipalRateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_USAGE")
+pilot_profiles_limiter = PrincipalRateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_PROFILES"
+)
+pilot_sessions_limiter = PrincipalRateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_SESSIONS"
+)
+pilot_bilateral_limiter = PrincipalRateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_BILATERAL"
+)
+pilot_bilateral_receive_limiter = RateLimiter(
+    max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_BILATERAL_RECEIVE"
+)
+pilot_audit_limiter = PrincipalRateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_AUDIT")
+pilot_custody_limiter = PrincipalRateLimiter(max_requests=120, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_CUSTODY")
+pilot_admin_keys_limiter = PrincipalRateLimiter(
+    max_requests=60, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_ADMIN_KEYS"
+)
+pilot_quorum_limiter = PrincipalRateLimiter(max_requests=60, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_QUORUM")
+pilot_rescreen_limiter = PrincipalRateLimiter(
+    max_requests=30, window_seconds=60, env_prefix="RATE_LIMIT_PILOT_RESCREEN"
+)
 
 # Wallet ownership routes (challenge/verify/recheck invoke crypto + optional RPC)
 wallet_ownership_limiter = PrincipalRateLimiter(
@@ -445,6 +466,15 @@ ALL_LIMITERS: tuple[RateLimiter, ...] = (
     pilot_fireblocks_limiter,
     pilot_readiness_limiter,
     pilot_usage_limiter,
+    pilot_profiles_limiter,
+    pilot_sessions_limiter,
+    pilot_bilateral_limiter,
+    pilot_bilateral_receive_limiter,
+    pilot_audit_limiter,
+    pilot_custody_limiter,
+    pilot_admin_keys_limiter,
+    pilot_quorum_limiter,
+    pilot_rescreen_limiter,
     wallet_ownership_limiter,
 )
 

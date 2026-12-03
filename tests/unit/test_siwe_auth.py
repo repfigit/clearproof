@@ -283,3 +283,66 @@ async def test_in_memory_nonce_fallback_is_bounded_with_lru_eviction(monkeypatch
     assert await auth._consume_nonce(n3) is True
     assert await auth._consume_nonce(n4) is True
     assert len(module._nonce_store) == 0
+
+
+async def test_revoke_session_across_in_memory_redis_and_pg_stores():
+    # In-memory store
+    auth = module.SIWEAuth("wallet.example")
+    msg, sig, _ = signed(await auth.generate_nonce())
+    session = await auth.verify(msg, sig)
+    token = session["session_token"]
+    assert await auth.validate_session(token) is not None
+    assert await auth.revoke_session(token) is True
+    assert await auth.validate_session(token) is None
+    assert await auth.revoke_session(token) is False
+
+    # Redis store
+    redis = AsyncMock()
+    redis.delete.side_effect = [1, 0]
+    redis_auth = module.SIWEAuth("wallet.example", redis_client=redis)
+    assert await redis_auth.revoke_session("tok-r") is True
+    assert await redis_auth.revoke_session("tok-r") is False
+    redis.delete.assert_any_await("siwe:session:tok-r")
+
+    # Explicit PostgreSQL session store
+    pg_store = AsyncMock()
+    pg_store.delete.side_effect = [True, False]
+    pg_auth = module.SIWEAuth("wallet.example", session_store=pg_store)
+    assert await pg_auth.revoke_session("tok-pg") is True
+    assert await pg_auth.revoke_session("tok-pg") is False
+
+
+def test_auth_logout_route_revokes_bearer_session_and_rejects_missing_header():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from src.api.routes import auth as auth_route
+
+    app = FastAPI()
+    siwe = module.SIWEAuth("wallet.example")
+    app.state.siwe_auth = siwe
+    app.dependency_overrides[auth_route._nonce_limiter] = lambda: None
+    app.dependency_overrides[auth_route._verify_limiter] = lambda: None
+    app.include_router(auth_route.router)
+
+    client = TestClient(app)
+
+    # Missing or non-Bearer Authorization header -> 401
+    assert client.post("/auth/logout").status_code == 401
+    assert client.post("/auth/logout", headers={"Authorization": "Basic abc"}).status_code == 401
+    assert client.post("/auth/logout", headers={"Authorization": "Bearer   "}).status_code == 401
+
+    # Issue a real SIWE session, revoke it via POST /auth/logout, verify idempotency
+    nonce = client.get("/auth/nonce").json()["nonce"]
+    msg, sig, _ = signed(nonce)
+    token = client.post("/auth/verify", json={"message": msg, "signature": sig}).json()["session_token"]
+
+    res1 = client.post("/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    assert res1.status_code == 200
+    assert res1.headers["cache-control"] == "no-store"
+    assert res1.json() == {"revoked": True}
+
+    # Re-revoking the same token is idempotent and returns revoked=False
+    res2 = client.post("/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    assert res2.status_code == 200
+    assert res2.json() == {"revoked": False}

@@ -8,7 +8,7 @@ export const metadata = {
 
 # System diagram
 
-This is the transfer-evidence workflow. The pilot implements the originating side, a simulated counterparty and receipt mirroring, tested locally. Remote delivery to a live counterparty is not yet implemented.
+This is the transfer-evidence workflow. The pilot implements the originating side, live HTTP TRP-v3 bilateral exchange (`/pilot/bilateral/send`, `/pilot/bilateral/probe`, `/pilot/bilateral/receive`) with a unified TRP-v3 / TRISA / TAIP-10 adapter, automatic transactional WORM audit logging, and receipt mirroring, tested locally. Production deployment still requires an external security audit and multi-party trusted setup ceremony.
 
 ```mermaid
 sequenceDiagram
@@ -27,7 +27,7 @@ sequenceDiagram
     end
 ```
 
-The counterparty step runs against a local simulator; TRP and TRISA bridges remain prototypes. A mirrored receipt does not establish settlement or regulatory compliance.
+Counterparty exchange runs live over Ed25519-signed HTTP TRP-v3 (with `UnifiedBilateralAdapter` normalizing TRISA gRPC `SecureEnvelope` and TAIP-10 Ed25519 Verifiable Presentations) or against the local simulator for offline evaluation. A mirrored receipt does not establish settlement or regulatory compliance.
 
 ## Separate state tracks
 
