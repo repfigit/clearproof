@@ -29,6 +29,7 @@ export {
   createTransferSession,
   readTransferSession,
   submitProofJob,
+  listProofJobs,
   getProofJob,
   cancelProofJob,
   retryProofJob,
@@ -37,7 +38,10 @@ export {
   appendAuditEntry,
   verifyAuditChain,
   exportSupervisorPack,
+  exportEvidenceBundle,
+  activatePolicy,
   publishQuorumRoots,
+  getQuorumRootStatus,
   rescreenSanctionsDelta,
   createTenantApiKey,
   listTenantApiKeys,
@@ -47,6 +51,15 @@ export {
   getPilotReadiness,
 } from './pilot-clients.js';
 export type { PilotClientContext } from './pilot-clients.js';
+export {
+  NATIVE_EVM_ASSET_SENTINEL,
+  NATIVE_EVM_ASSET_SENTINEL_BIGINT,
+  isNativeEvmAsset,
+  parseCaip19Asset,
+  assetChainId,
+  assetContractBigInt,
+} from './caip19.js';
+export type { ParsedCaip19Asset } from './caip19.js';
 export { inspectCurrentProof } from './current-inspection.js';
 export type { CurrentInspectionRequest, CurrentInspectionReport } from './current-inspection.js';
 

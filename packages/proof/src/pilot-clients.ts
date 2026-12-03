@@ -27,6 +27,10 @@ export function submitProofJob(ctx: PilotClientContext, payload: Record<string, 
   return requestPilotApi({ ...ctx, path: '/pilot/proof/jobs', method: 'POST', body: payload });
 }
 
+export function listProofJobs(ctx: PilotClientContext): Promise<Record<string, unknown>> {
+  return requestPilotApi({ ...ctx, path: '/pilot/proof/jobs', method: 'GET' });
+}
+
 export function getProofJob(ctx: PilotClientContext, jobId: string): Promise<Record<string, unknown>> {
   return requestPilotApi({ ...ctx, path: '/pilot/proof/jobs/{job_id}', method: 'GET', params: { job_id: jobId } });
 }
@@ -59,8 +63,20 @@ export function exportSupervisorPack(ctx: PilotClientContext, payload: Record<st
   return requestPilotApi({ ...ctx, path: '/pilot/audit/export', method: 'POST', body: payload });
 }
 
+export function exportEvidenceBundle(ctx: PilotClientContext, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return requestPilotApi({ ...ctx, path: '/pilot/evidence/export', method: 'POST', body: payload });
+}
+
+export function activatePolicy(ctx: PilotClientContext, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return requestPilotApi({ ...ctx, path: '/pilot/policy/activate', method: 'POST', body: payload });
+}
+
 export function publishQuorumRoots(ctx: PilotClientContext, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
   return requestPilotApi({ ...ctx, path: '/pilot/roots/quorum-publish', method: 'POST', body: payload });
+}
+
+export function getQuorumRootStatus(ctx: PilotClientContext): Promise<Record<string, unknown>> {
+  return requestPilotApi({ ...ctx, path: '/pilot/roots/quorum-status', method: 'GET' });
 }
 
 export function rescreenSanctionsDelta(ctx: PilotClientContext, payload: Record<string, unknown>): Promise<Record<string, unknown>> {

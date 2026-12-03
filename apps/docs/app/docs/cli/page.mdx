@@ -27,6 +27,12 @@ These commands are in 0.9.0 and the source checkout (`report` from 0.6.0; `sandb
 | --- | --- |
 | `sandbox` | Run a zero-setup local synthetic pilot simulation (policy, transfer, WORM audit, and signed FATF supervisor pack) completely offline |
 | `verify-pack` | Verify an exported `clearproof-supervisor-evidence-pack-v1` (SHA-256 checksums, BSA § 5318(g)(2) redaction, hash chain, and Ed25519 checkpoint signature) completely offline |
+| `api-keys` | Create, list, atomically rotate, or revoke durable multi-tenant RBAC API keys via the pilot API |
+| `quorum` | Verify N-of-M root quorum bundles offline (with disagreement detection) or publish/inspect quorum roots via the pilot API |
+| `bilateral` | Probe counterparty peers, send HTTP TRP-v3 evidence, or verify signed TRP-v3 requests/responses completely offline |
+| `rescreen` | Run continuous sanctions delta re-screening across active tenant enrollments and transfer sessions |
+| `custody-sign` | Sign or verify Clearproof custody webhook headers (`HMAC-SHA256` or `Ed25519`) completely offline |
+| `audit` | Verify the tenant WORM audit hash chain or export a signed FATF supervisor evidence pack |
 | `doctor` | Inspect pinned local pilot artifacts without downloading, proving or authorizing. Needs a source checkout: `--python` is required and must be that checkout's Python environment |
 | `inspect-current` | Inspect a pilot proof against current state; never consumes |
 | `authorize-current` | Consume one local pilot authorization, or recover its receipt; no fund execution |

@@ -17,9 +17,10 @@ it('registers the supported command set and dispatches real documentation help',
   await parse.mock.results[0].value;
   const program = parse.mock.contexts[0];
   expect(program.commands.map(command => command.name()).sort()).toEqual([
-    'authorize-current', 'counterparty', 'demo', 'doctor', 'explain', 'help',
-    'inspect-current', 'investigation', 'observation', 'policy', 'prove', 'recipes', 'report',
-    'sandbox', 'verify', 'verify-history', 'verify-pack',
+    'api-keys', 'audit', 'authorize-current', 'bilateral', 'counterparty', 'custody-sign',
+    'demo', 'doctor', 'explain', 'help', 'inspect-current', 'investigation', 'observation',
+    'policy', 'prove', 'quorum', 'recipes', 'report', 'rescreen', 'sandbox',
+    'verify', 'verify-history', 'verify-pack',
   ]);
   expect(output.mock.calls.flat().join('\n')).toContain('/wallet/ownership/verify');
 });

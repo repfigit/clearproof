@@ -2,17 +2,27 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { createServer, Server } from 'node:http';
 import {
+  activatePolicy,
   appendAuditEntry,
+  assetChainId,
+  assetContractBigInt,
   cancelProofJob,
   canonicalBytes,
   createTenantApiKey,
   createTransferSession,
+  exportEvidenceBundle,
   exportSupervisorPack,
   GET_PILOT_AND_WALLET_ROUTES,
   getPilotReadiness,
   getPilotUsage,
   getProofJob,
+  getQuorumRootStatus,
+  isNativeEvmAsset,
+  listProofJobs,
   listTenantApiKeys,
+  NATIVE_EVM_ASSET_SENTINEL,
+  NATIVE_EVM_ASSET_SENTINEL_BIGINT,
+  parseCaip19Asset,
   probeBilateralPeer,
   publishQuorumRoots,
   readTransferSession,
@@ -142,6 +152,7 @@ describe('requestPilotApi, GET routes, and typed pilot clients', () => {
     await createTransferSession(ctx, { transfer_id: 'tx1' });
     await readTransferSession(ctx, { session_id: 's1' });
     await submitProofJob(ctx, { transfer_id: 'tx1' });
+    await listProofJobs(ctx);
     await getProofJob(ctx, 'job-1');
     await cancelProofJob(ctx, 'job-1');
     await retryProofJob(ctx, 'job-1');
@@ -150,7 +161,10 @@ describe('requestPilotApi, GET routes, and typed pilot clients', () => {
     await appendAuditEntry(ctx, { event_type: 'policy_approved' });
     await verifyAuditChain(ctx);
     await exportSupervisorPack(ctx);
+    await exportEvidenceBundle(ctx, { receipt_id: 'a'.repeat(64), reviewer_id: 'rev-1' });
+    await activatePolicy(ctx, { activation: { policy_digest: 'a'.repeat(64) }, idempotency_key: 'act-1' });
     await publishQuorumRoots(ctx, { bundles: [] });
+    await getQuorumRootStatus(ctx);
     await rescreenSanctionsDelta(ctx, { newly_sanctioned_wallets: [] });
     await createTenantApiKey(ctx, { label: 'ops' });
     await listTenantApiKeys(ctx);
@@ -165,6 +179,7 @@ describe('requestPilotApi, GET routes, and typed pilot clients', () => {
       ['POST', '/pilot/sessions'],
       ['POST', '/pilot/sessions/read'],
       ['POST', '/pilot/proof/jobs'],
+      ['GET', '/pilot/proof/jobs'],
       ['GET', '/pilot/proof/jobs/job-1'],
       ['POST', '/pilot/proof/jobs/job-1/cancel'],
       ['POST', '/pilot/proof/jobs/job-1/retry'],
@@ -173,7 +188,10 @@ describe('requestPilotApi, GET routes, and typed pilot clients', () => {
       ['POST', '/pilot/audit/append'],
       ['POST', '/pilot/audit/verify'],
       ['POST', '/pilot/audit/export'],
+      ['POST', '/pilot/evidence/export'],
+      ['POST', '/pilot/policy/activate'],
       ['POST', '/pilot/roots/quorum-publish'],
+      ['GET', '/pilot/roots/quorum-status'],
       ['POST', '/pilot/sanctions/rescreen'],
       ['POST', '/pilot/admin/api-keys'],
       ['GET', '/pilot/admin/api-keys'],
@@ -182,6 +200,50 @@ describe('requestPilotApi, GET routes, and typed pilot clients', () => {
       ['GET', '/pilot/usage'],
       ['GET', '/pilot/readiness/authorize/target-1'],
     ]);
+  });
+
+  it('validates canonical CAIP-19 ERC-20 and native EVM (slip44:60) assets with EIP-7528 projection', () => {
+    const nativeEth = 'eip155:11155111/slip44:60';
+    const usdc = `eip155:1/erc20:0x${'a'.repeat(40)}`;
+
+    expect(isNativeEvmAsset(nativeEth)).toBe(true);
+    expect(isNativeEvmAsset(usdc)).toBe(false);
+    expect(isNativeEvmAsset(null)).toBe(false);
+    expect(isNativeEvmAsset('eip155:18446744073709551616/slip44:60')).toBe(false);
+
+    expect(parseCaip19Asset(nativeEth)).toEqual({
+      assetId: nativeEth,
+      chainId: 11155111n,
+      kind: 'native',
+      contractAddress: NATIVE_EVM_ASSET_SENTINEL,
+      contractBigInt: NATIVE_EVM_ASSET_SENTINEL_BIGINT,
+    });
+    expect(assetChainId(nativeEth)).toBe(11155111n);
+    expect(assetContractBigInt(nativeEth)).toBe(NATIVE_EVM_ASSET_SENTINEL_BIGINT);
+
+    expect(parseCaip19Asset(usdc)).toEqual({
+      assetId: usdc,
+      chainId: 1n,
+      kind: 'erc20',
+      contractAddress: `0x${'a'.repeat(40)}`,
+      contractBigInt: BigInt(`0x${'a'.repeat(40)}`),
+    });
+    expect(assetChainId(usdc)).toBe(1n);
+    expect(assetContractBigInt(usdc)).toBe(BigInt(`0x${'a'.repeat(40)}`));
+
+    for (const bad of [
+      null,
+      '',
+      'eip155:0/slip44:60',
+      'eip155:1/slip44:0',
+      `eip155:1/erc20:0x${'0'.repeat(40)}`,
+      `eip155:1/erc20:0x${'A'.repeat(40)}`,
+      'eip155:18446744073709551616/slip44:60',
+      `eip155:18446744073709551616/erc20:0x${'a'.repeat(40)}`,
+      'solana:mainnet/slip44:501',
+    ]) {
+      expect(() => parseCaip19Asset(bad)).toThrow('Expected a canonical EVM ERC-20 or native (slip44:60) asset type');
+    }
   });
 });
 
