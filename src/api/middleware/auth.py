@@ -165,7 +165,8 @@ async def JWTAuthDependency(request: Request) -> dict:  # noqa: N802 — upperca
     running lifespan).
 
     In **jwt** mode the caller must supply a ``Bearer <token>`` header.
-    In **api-key** mode the caller must supply an ``X-API-Key`` header.
+    In **api-key** mode the caller may supply either ``X-API-Key`` or
+    ``Authorization: Bearer <api-key>`` (used by the TypeScript SDK and CLI).
 
     Returns the decoded claims dict on success; raises 401 otherwise.
     """
@@ -186,6 +187,10 @@ async def JWTAuthDependency(request: Request) -> dict:  # noqa: N802 — upperca
 
     if mode == "api-key":
         api_key = request.headers.get("X-API-Key", "")
+        if not api_key:
+            credentials = await _bearer_scheme(request)
+            if credentials is not None and credentials.scheme.lower() == "bearer":
+                api_key = credentials.credentials
         if not api_key:
             raise HTTPException(status_code=401, detail="Missing X-API-Key header")
         state = _request_app_state(request)

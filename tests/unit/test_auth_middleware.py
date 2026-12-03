@@ -67,6 +67,14 @@ async def test_api_key_success_returns_minimal_claims(auth, monkeypatch):
         "sub": "api-key-user",
         "iat": 1000,
     }
+    assert await auth.JWTAuthDependency(request(((b"authorization", b"Bearer synthetic-key"),))) == {
+        "sub": "api-key-user",
+        "iat": 1000,
+    }
+    with pytest.raises(HTTPException) as error:
+        await auth.JWTAuthDependency(request(((b"authorization", b"Basic dXNlcjpwYXNz"),)))
+    assert error.value.status_code == 401
+    assert error.value.detail == "Missing X-API-Key header"
 
 
 def test_missing_jwt_dependency_reports_server_configuration_failure(auth, monkeypatch):
