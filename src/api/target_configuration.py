@@ -17,6 +17,8 @@ unconfigured (routes answer 503); a set variable that fails to load stops
 startup, so a misconfigured deployment never serves with partial trust.
 """
 
+import importlib
+import inspect
 import os
 
 from src.api.routes.authorization import AuthorizationTarget
@@ -24,11 +26,16 @@ from src.api.routes.pilot_proof import InspectionTarget
 from src.policy.fact_approval import FactTrustStore
 from src.protocol.decision_attestation import DecisionSigner
 from src.protocol.information_approval import InformationTrustStore
+from src.prover.pilot_native_prover import PilotNativeProver
+from src.prover.pilot_prover import PilotProver
 from src.prover.pilot_verifier import PilotPairingVerifier
+from src.registry.pilot_sanctions import PilotSanctionsTree
 from src.sar.pilot_envelope import RecipientTrustStore
 from src.services.authorization_input import SealedAuthorizationInformation
 from src.services.proof_inspection import CurrentStatementConfiguration
 from src.services.proving_configuration import FACTORY_REFERENCE, call_operator_factory
+from src.services.trust_profile import OperatorRuntime
+from src.storage.pilot import _identifier
 
 
 def _check_inspection_target(tenant_id: str, target: InspectionTarget) -> None:
@@ -87,3 +94,43 @@ async def load_authorization_targets(db, cipher) -> dict:
     return await _load(
         "PILOT_AUTHORIZATION_FACTORY", "authorization", AuthorizationTarget, _check_authorization_target, db, cipher
     )
+
+
+def _check_operator_runtime(runtime: OperatorRuntime) -> None:
+    if not isinstance(runtime.verifier, PilotPairingVerifier):
+        raise ValueError("verifier")
+    if runtime.prover is not None and not isinstance(runtime.prover, (PilotProver, PilotNativeProver)):
+        raise ValueError("prover")
+    if runtime.sanctions is not None and not isinstance(runtime.sanctions, PilotSanctionsTree):
+        raise ValueError("sanctions")
+    if runtime.decision_signer is not None and not isinstance(runtime.decision_signer, DecisionSigner):
+        raise ValueError("decision signer")
+
+
+async def load_operator_runtimes(db, cipher) -> dict[str, OperatorRuntime]:
+    """Load operator-pinned per-tenant runtimes for dynamic transfer sessions.
+
+    Configured via ``PILOT_RUNTIME_FACTORY=module:callable``, returning
+    ``dict[tenant_id, OperatorRuntime]`` (1–256 tenants). Fails closed on
+    invalid configuration so dynamic sessions never run with untrusted artifacts.
+    """
+    factory = os.getenv("PILOT_RUNTIME_FACTORY", "")
+    if not factory:
+        return {}
+    if db is None or not FACTORY_REFERENCE.fullmatch(factory):
+        raise RuntimeError("Invalid operator runtime factory configuration")
+    try:
+        module, name = factory.split(":")
+        runtimes = getattr(importlib.import_module(module), name)(db, cipher)
+        if inspect.isawaitable(runtimes):
+            runtimes = await runtimes
+        if type(runtimes) is not dict or not 1 <= len(runtimes) <= 256:
+            raise ValueError("mapping")
+        for tenant_id, runtime in runtimes.items():
+            _identifier(tenant_id)
+            if type(runtime) is not OperatorRuntime:
+                raise ValueError("runtime")
+            _check_operator_runtime(runtime)
+        return runtimes
+    except Exception:
+        raise RuntimeError("Operator runtime configuration could not be loaded") from None

@@ -9,6 +9,7 @@ from typing import AsyncIterator
 import psycopg
 from psycopg_pool import AsyncConnectionPool
 
+from src.storage.api_keys_schema import TENANT_API_KEYS_MIGRATION
 from src.storage.api_state_schema import (
     RATE_LIMIT_BUCKET_NAMESPACE_MIGRATION,
     RATE_LIMIT_BUCKETS_MIGRATION,
@@ -19,6 +20,7 @@ from src.storage.enrollment_inventory_schema import ENROLLMENT_INVENTORY_MIGRATI
 from src.storage.merkle_schema import ISSUANCE_MERKLE_MIGRATION
 from src.storage.pilot_schema import (
     AUTHORIZATION_EVIDENCE_MIGRATION,
+    DYNAMIC_RUNTIME_MIGRATION,
     EVENT_INDEX_MIGRATION,
     FACT_EVIDENCE_MIGRATION,
     OBSERVATION_MIGRATION,
@@ -34,6 +36,7 @@ from src.storage.pilot_schema import (
 )
 from src.storage.proof_job_schema import PROOF_JOBS_MIGRATION
 from src.storage.signals import PUBLIC_SIGNALS_CONSTRAINT, migrate_public_signals
+from src.storage.worm_audit_schema import WORM_AUDIT_MIGRATION
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +158,9 @@ _SCHEMA_MIGRATIONS = [
     SIWE_SESSIONS_MIGRATION,
     SIWE_NONCES_MIGRATION,
     RATE_LIMIT_BUCKET_NAMESPACE_MIGRATION,
+    DYNAMIC_RUNTIME_MIGRATION,
+    WORM_AUDIT_MIGRATION,
+    TENANT_API_KEYS_MIGRATION,
 ]
 
 SCHEMA_VERSION = len(_SCHEMA_MIGRATIONS)

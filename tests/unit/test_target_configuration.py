@@ -146,7 +146,10 @@ async def test_scope_type_artifact_and_inventory_checks(factory, attack):
     elif attack == "verifier-type":
         use(factory, replace(target, verifier=SimpleNamespace(artifacts=target.verifier.artifacts)))
     elif attack == "artifact-context":
-        artifacts = SimpleNamespace(check_artifact_context=fail)
+        artifacts = SimpleNamespace(
+            check_artifact_context=fail,
+            verification_key_bytes=target.verifier.artifacts.verification_key_bytes,
+        )
         use(factory, replace(target, verifier=replace(target.verifier, artifacts=artifacts)))
     elif attack == "fact-trust-type":
         use(factory, replace(target, fact_trust=SimpleNamespace()))

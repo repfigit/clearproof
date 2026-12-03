@@ -164,6 +164,16 @@ class ProofAuthorizationService(ProofInspectionService):
             )
             await tx.put("receipt", receipt_id, receipt)
             await tx.consume(nullifier, proof_id)
+            await tx.append_worm_audit(
+                event_type="authorization_consumed",
+                transfer_ref=receipt_id,
+                occurred_at=now,
+                metadata={
+                    "policy_digest": decision.policy_digest,
+                    "outcome": "ALLOW",
+                    "recipient_key_id": recipient_key_id,
+                },
+            )
             return {"receipt_id": receipt_id, **receipt}
 
         # Payload fingerprints stay inside the encrypted idempotency request digest;

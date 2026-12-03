@@ -85,6 +85,17 @@ class _FakeTx:
     def __init__(self, storage=None):
         self.storage = storage if storage is not None else {}
         self.revisions: dict[tuple[str, str], int] = {}
+        self.worm_entries: list[dict] = []
+
+    async def append_worm_audit(self, *, event_type: str, transfer_ref: str, occurred_at: int, metadata=None):
+        entry = {
+            "event_type": event_type,
+            "transfer_ref": transfer_ref,
+            "occurred_at": occurred_at,
+            "metadata": metadata or {},
+        }
+        self.worm_entries.append(entry)
+        return entry
 
     async def get(self, kind, key):
         return self.storage.get((kind, key))

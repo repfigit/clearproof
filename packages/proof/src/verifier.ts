@@ -26,7 +26,8 @@ export const LEGACY_PUBLIC_SIGNAL_COUNT = 16;
  * the verifier controls, a prover can submit an arbitrarily high
  * tier2_threshold and land any amount in tier 1, defeating both the tier
  * attestation and the SAR review flag. `valid` therefore reflects the pairing
- * check AND threshold binding, mirroring ComplianceRegistry.verifyAndRecord.
+ * check, threshold binding, and (when `expectedJurisdiction` is provided)
+ * jurisdiction verification, mirroring ComplianceRegistry.verifyAndRecord.
  *
  * @param proof         - The Groth16 proof object
  * @param publicSignals - Array of public signal strings from the prover
@@ -69,8 +70,9 @@ export async function verifyProof(
   const rejectionReasons: string[] = [];
   if (!proofValid) rejectionReasons.push('groth16_invalid');
   if (!thresholdsBound) rejectionReasons.push('threshold_mismatch');
+  if (jurisdictionMatchesVASP === false) rejectionReasons.push('jurisdiction_mismatch');
 
-  const valid = proofValid && thresholdsBound;
+  const valid = proofValid && thresholdsBound && jurisdictionMatchesVASP !== false;
   return {
     valid,
     proofValid,

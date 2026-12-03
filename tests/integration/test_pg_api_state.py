@@ -30,6 +30,7 @@ from src.storage.api_state import (
     hash_nonce,
     hash_session_token,
 )
+from src.storage.api_state_schema import RATE_LIMIT_BUCKETS_MIGRATION, SIWE_NONCES_MIGRATION
 from src.storage.database import _SCHEMA_MIGRATIONS, SCHEMA_VERSION, Database
 from tests.integration.test_pilot_storage import db as db  # noqa: F401
 from tests.unit.test_siwe_auth import signed
@@ -119,7 +120,7 @@ async def test_upgrade_from_pre_api_state_schema_preserves_existing_records(monk
     target_url = make_conninfo(admin, options=f"-c search_path={schema}")
     monkeypatch.setenv("DATABASE_URL", target_url)
 
-    pre_count = len(_SCHEMA_MIGRATIONS) - 2
+    pre_count = _SCHEMA_MIGRATIONS.index(RATE_LIMIT_BUCKETS_MIGRATION)
     async with await psycopg.AsyncConnection.connect(target_url) as conn:
         await conn.execute(
             """
@@ -629,7 +630,7 @@ async def test_upgrade_backfills_rate_limit_bucket_namespace_and_creates_siwe_no
     target_url = make_conninfo(admin, options=f"-c search_path={schema}")
     monkeypatch.setenv("DATABASE_URL", target_url)
 
-    pre_count = len(_SCHEMA_MIGRATIONS) - 2
+    pre_count = _SCHEMA_MIGRATIONS.index(SIWE_NONCES_MIGRATION)
     async with await psycopg.AsyncConnection.connect(target_url) as conn:
         await conn.execute(
             """
@@ -742,6 +743,12 @@ async def test_cross_worker_siwe_nonce_success_expiry_and_single_use_race(monkey
         msg, sig, addr = signed(nonce)
         session = await auth_b.verify(msg, sig)
         assert session["address"] == addr
+
+        # Deleting the session via revoke_session immediately invalidates it on both workers.
+        assert await auth_b.validate_session(session["session_token"]) is not None
+        assert await auth_b.revoke_session(session["session_token"]) is True
+        assert await auth_a.validate_session(session["session_token"]) is None
+        assert await auth_a.revoke_session(session["session_token"]) is False
 
         # 2. Single-use: replaying the same nonce on either worker fails.
         with pytest.raises(ValueError, match="Invalid or expired nonce"):

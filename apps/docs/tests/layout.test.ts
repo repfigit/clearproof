@@ -43,8 +43,13 @@ it('composes the docs shell around page content and the loaded page map', async 
     src: '/logo.png', alt: '', width: 28, height: 28,
   });
   const footerChildren = layout.props.footer.props.children;
-  expect(footerChildren.filter((child: unknown) => typeof child !== 'object').join('')).toBe(`Apache-2.0 ${new Date().getFullYear()} © clearproof contributors · `);
-  expect(footerChildren.at(-1).props).toMatchObject({ href: '/docs/report-issues', children: 'Report an issue' });
+  expect(footerChildren.filter((child: unknown) => typeof child !== 'object').join('')).toBe(`Apache-2.0 ${new Date().getFullYear()} © clearproof contributors ·  ·  · `);
+  const footerLinks = footerChildren.filter((child: unknown) => typeof child === 'object' && child !== null);
+  expect(footerLinks.map((link: any) => link.props)).toEqual([
+    { href: '/docs/privacy', children: 'Privacy' },
+    { href: '/docs/terms', children: 'Terms' },
+    { href: '/docs/report-issues', children: 'Report an issue' },
+  ]);
   expect(metadata.title).toEqual({ template: '%s | clearproof docs', default: 'clearproof docs' });
   expect(metadata.description).toContain('pilot-stage');
   expect(dependencies.pageMap).toHaveBeenCalledExactlyOnceWith();

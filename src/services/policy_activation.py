@@ -77,6 +77,12 @@ class PolicyActivationService:
                 "actor_id": self.principal.actor_id,
             }
             await tx.put("policy-activation", scope, value, expected_revision=request.expected_revision)
+            await tx.append_worm_audit(
+                event_type="policy_activated",
+                transfer_ref=scope,
+                occurred_at=now,
+                metadata={"policy_digest": policy.digest, "revision": revision},
+            )
             return {"scope_digest": scope, "policy_digest": policy.digest, "revision": revision, "activated_at": now}
 
         return await self.store.run_idempotent(

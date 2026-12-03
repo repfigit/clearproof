@@ -19,7 +19,7 @@ it('registers the supported command set and dispatches real documentation help',
   expect(program.commands.map(command => command.name()).sort()).toEqual([
     'authorize-current', 'counterparty', 'demo', 'doctor', 'explain', 'help',
     'inspect-current', 'investigation', 'observation', 'policy', 'prove', 'recipes', 'report',
-    'verify', 'verify-history',
+    'sandbox', 'verify', 'verify-history', 'verify-pack',
   ]);
   expect(output.mock.calls.flat().join('\n')).toContain('/wallet/ownership/verify');
 });

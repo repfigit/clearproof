@@ -18,6 +18,8 @@ from src.prover.pilot_verifier import PilotProof, public_signals
 from src.registry.pilot_sanctions import PilotSanctionsTree
 from src.services.proof_inspection import CurrentStatementConfiguration
 from src.services.proof_preparation import ProofPreparationService
+from src.services.transfer_session import TransferSessionNotFound, TransferSessionService
+from src.services.trust_profile import OperatorRuntime
 from src.storage.database import Database
 from src.storage.pilot_cipher import RecordCipher
 from src.storage.proof_jobs import JobClaim, ProofJobError, ProofJobQueue, authorize
@@ -93,10 +95,12 @@ class ProvingTarget:
 
 
 class ProofJobService:
-    def __init__(self, db: Database, cipher: RecordCipher, targets: dict):
-        if type(targets) is not dict:
+    def __init__(self, db: Database, cipher: RecordCipher, targets: dict | None, *, runtimes: dict | None = None):
+        if type(targets) is not dict and type(runtimes) is not dict:
             raise ProofJobError("proving_configuration_unavailable")
-        self.db, self.cipher, self.targets = db, cipher, targets
+        self.db, self.cipher = db, cipher
+        self.targets = targets if type(targets) is dict else {}
+        self.runtimes = runtimes if type(runtimes) is dict else {}
         self.queue = ProofJobQueue(db, cipher)
 
     def target(self, principal: Principal, target_id: str, *, digest: str | None = None):
@@ -111,12 +115,32 @@ class ProofJobService:
             raise ProofJobError("configuration_changed")
         return target
 
+    async def resolve_target(self, principal: Principal, target_id: str, *, digest: str | None = None) -> ProvingTarget:
+        if (principal.tenant_id, target_id) in self.targets:
+            return self.target(principal, target_id, digest=digest)
+        runtime = self.runtimes.get(principal.tenant_id)
+        if runtime is None:
+            raise ProofJobError("proving_target_not_found")
+        if not isinstance(runtime, OperatorRuntime):
+            raise ProofJobError("proving_configuration_unavailable")
+        try:
+            resolved = await TransferSessionService(self.db, self.cipher, principal).resolve_proving_target(
+                target_id, runtime
+            )
+        except TransferSessionNotFound:
+            raise ProofJobError("proving_target_not_found") from None
+        except (ValueError, TypeError, KeyError, RuntimeError):
+            raise ProofJobError("proving_configuration_unavailable") from None
+        if digest is not None and resolved.digest != digest:
+            raise ProofJobError("configuration_changed")
+        return resolved
+
     def preparation(self, principal, target):
         return ProofPreparationService(self.db, self.cipher, principal, target.prover.verifier, target.configuration)
 
     async def enqueue(self, principal: Principal, body: GenerationBody):
         authorize(principal)
-        target = self.target(principal, body.target_id)
+        target = await self.resolve_target(principal, body.target_id)
         # No witness construction, tree reconstruction or proving on the HTTP
         # admission path. All business-state checks run under the worker lease.
         request = RetainedProvingInput(
@@ -130,7 +154,7 @@ class ProofJobService:
         """Generate outside the tenant lock, then publish under a current-state lock."""
         job = claim.snapshot
         body = RetainedProvingInput.model_validate(job.request)
-        target = self.target(job.principal, body.target_id, digest=body.configuration_digest)
+        target = await self.resolve_target(job.principal, body.target_id, digest=body.configuration_digest)
         service = self.preparation(job.principal, target)
         witness = await service.prepare_witness(
             body.credential_id, secret=body.holder_secret, sanctions_tree=target.sanctions, now=int(time.time())
@@ -142,7 +166,7 @@ class ProofJobService:
         )
         # Re-resolve operator configuration after expensive work; an in-flight
         # target replacement must not publish a proof for the previous statement.
-        target = self.target(job.principal, body.target_id, digest=body.configuration_digest)
+        target = await self.resolve_target(job.principal, body.target_id, digest=body.configuration_digest)
         service = self.preparation(job.principal, target)
         async with service.current_result(body.credential_id, list(result.public_signals), now=int(time.time())):
             return await self.queue.finish(
@@ -167,7 +191,7 @@ class ProofJobService:
             return response
         try:
             body = RetainedProvingInput.model_validate(job.request)
-            target = self.target(principal, body.target_id, digest=body.configuration_digest)
+            target = await self.resolve_target(principal, body.target_id, digest=body.configuration_digest)
             if type(job.result) is not dict or set(job.result) != {"proof_json", "public_signals", "assurance"}:
                 raise ValueError("shape")
             PilotProof.parse(job.result["proof_json"].encode("ascii"))

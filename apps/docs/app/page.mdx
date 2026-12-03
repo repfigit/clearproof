@@ -16,6 +16,36 @@ clearproof is **pilot-stage software** for evaluating zero-knowledge checks, enc
 
 **Checked {PROJECT_STATUS.checkedAt}:** npm packages are at **{PROJECT_STATUS.npmVersion}** and include the pilot, with the current <code>{PROJECT_STATUS.proofProfile}</code> proof profile. The GitHub repository is **public**. These docs describe the source checkout and its limitations.
 
+## Try it now
+
+Want to see pairing and tamper rejection in 5 seconds with zero install? Open the [in-browser proof verifier](/playground) to run real BN254 Groth16 verification locally against the committed historical fixture.
+
+Or run the complete local eight-signal pilot in one container (Docker + Compose only; generates development keys and runs synthetic acceptance with owned PostgreSQL and loopback EVM):
+
+```bash
+git clone --branch main https://github.com/repfigit/clearproof.git && cd clearproof
+docker compose -f compose.pilot.yaml up --build
+```
+
+Or run the [5-minute Node-only legacy verification](/docs/quickstart#legacy-demo-quick-verification-example) with no database or Circom, or see the [evaluation guide](/docs/evaluate).
+
+## Architecture at a glance
+
+```text
+  Signed Enrollment & Roots ──▶ pilot-transfer-v3 Proof ──▶ Authorization (PostgreSQL)
+                                                                 │
+                                        ┌────────────────────────┴────────────────────────┐
+                                        ▼                                                 ▼
+                         HPKE-Sealed PII to Counterparty                   Optional Receipt Mirror (EVM)
+```
+
+Read-only inspection and observation never consume an authorization. See the [system diagram](/docs/system-diagram) and [architecture](/docs/architecture).
+
+## Documentation & deep dives
+
+- [Evaluate Clearproof](/docs/evaluate) — synthetic walkthroughs, expected outcomes and report template
+- [Explainers](/explainers) — 15 source-backed deep technical explainers on proof boundaries, public signals, trust and verification
+- [Updates](/updates) — source-backed project changelog and milestones
 - [Development status and next steps](/docs/status)
 - [Installation and artifact requirements](/docs/quickstart)
 - [Security and assurance limits](/docs/security)

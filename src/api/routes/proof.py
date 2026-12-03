@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from src.api.dependencies import get_credential_registry
 from src.api.middleware.auth import JWTAuthDependency
 from src.api.middleware.rate_limit import PrincipalRateLimiter
+from src.api.routes.health import metrics
 from src.prover.snarkjs_prover import ProverError, SnarkJSProver
 from src.registry.credential_registry import CredentialRegistry
 from src.registry.issuer_registry import IssuerRegistry
@@ -176,7 +177,8 @@ def _get_vasp_did() -> str:
 
 
 def _artifact_path(name: str) -> str:
-    return os.path.join(os.getenv("CIRCUIT_ARTIFACTS_DIR", "./artifacts"), name)
+    base = os.getenv("CIRCUIT_ARTIFACTS_DIR") or os.getenv("ZK_ARTIFACTS_DIR") or "./artifacts"
+    return os.path.join(base, name)
 
 
 def _artifact_stamp(path: str) -> Optional[tuple[int, int]]:
@@ -342,6 +344,25 @@ def _get_db(app) -> Optional[Database]:
     return getattr(getattr(app, "state", None), "db", None)
 
 
+async def _transfers_last_24h(db: Optional[Database], commitment: str) -> int:
+    if db is None or not getattr(db, "is_ready", False):
+        return 0
+    cutoff = int(time.time()) - 86400
+    try:
+        async with db.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT COUNT(*) FROM nullifiers n "
+                    "JOIN proofs p ON p.proof_id = n.proof_id "
+                    "WHERE n.credential_commitment = %s AND p.proof_generated_at >= %s",
+                    (commitment, cutoff),
+                )
+                row = await cur.fetchone()
+                return int(row[0]) if row else 0
+    except Exception:
+        return 0
+
+
 async def _check_sanctions_staleness(db: Optional[Database]) -> None:
     if db is None:
         return
@@ -420,17 +441,18 @@ async def generate_proof(
 
     recipient_pubkey = await _resolve_recipient_key(request)
 
-    # 4d. Evaluate SAR flags
+    # 4d. Evaluate SAR flags (with live 24h velocity from PostgreSQL when connected)
+    commitment = _cred_registry.get_commitment(request.credential_id)
+    transfers_24h = await _transfers_last_24h(db, commitment)
     sar_result = evaluate_sar_flags(
         tier,
         request.jurisdiction,
-        additional_signals={"transfers_last_24h": 0},
+        additional_signals={"transfers_last_24h": transfers_24h},
     )
 
     # 5. Build circuit inputs
     issuer_registry = _get_issuer_registry(http_request.app)
     issuer_did_int = _encode_did(credential.issuer_did)
-    commitment = _cred_registry.get_commitment(request.credential_id)
     commitment_int = int(commitment, 16) if commitment.startswith("0x") else int(commitment)
 
     sanctions_tree = await asyncio.to_thread(_load_sanctions_tree)
@@ -497,11 +519,14 @@ async def generate_proof(
     circuit_inputs = {name: str(value) if isinstance(value, int) else value for name, value in circuit_inputs.items()}
 
     # 9. Generate proof
+    prove_start = time.monotonic()
     try:
         proof_result, public_signals = await _prover.fullprove(circuit_inputs)
     except (ProverError, FileNotFoundError, RuntimeError) as exc:
         logger.error("Proof generation failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Proof generation temporarily unavailable") from exc
+    metrics.proof_generated_count += 1
+    metrics.proof_generation_total_ms += (time.monotonic() - prove_start) * 1000.0
 
     # 10. Build compliance proof
     proof_id = str(uuid.uuid4())
@@ -678,11 +703,14 @@ async def verify_proof(
     signals = request.public_signals
     values = _parse_public_signals(signals)
 
+    verify_start = time.monotonic()
     try:
         valid = await _prover.verify(request.groth16_proof, signals)
     except Exception as exc:
         logger.error("Proof verification failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Proof verification temporarily unavailable")
+    metrics.proof_verified_count += 1
+    metrics.proof_verification_total_ms += (time.monotonic() - verify_start) * 1000.0
 
     rejection_reasons: list[str] = []
     if not valid:

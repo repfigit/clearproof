@@ -21,6 +21,7 @@ from src.auth.principal import Principal
 from src.protocol.canonical import record_digest
 from src.storage.database import Database
 from src.storage.pilot_cipher import RecordCipher
+from src.storage.worm_audit import WormAuditAppendRequest, append_worm_entry_on_conn
 
 _WRITE_ROLES = {
     "enrollment-inventory": "credential:issue",
@@ -47,6 +48,8 @@ _WRITE_ROLES = {
     "issuer-root": "tenant:admin",
     "sanctions-root": "tenant:admin",
     "root-source": "tenant:admin",
+    "trust-profile": "tenant:admin",
+    "transfer-session": "proof:generate",
 }
 _OPERATIONS = {
     "issue-credential": "credential:issue",
@@ -58,6 +61,8 @@ _OPERATIONS = {
     "approve-policy": "policy:approve",
     "activate-policy": "policy:activate",
     "update-root": "tenant:admin",
+    "upsert-trust-profile": "tenant:admin",
+    "create-transfer-session": "proof:generate",
 }
 
 
@@ -226,6 +231,24 @@ class PilotTransaction:
         self._principal.require(_WRITE_ROLES[_kind(kind)])
         return await self._put(kind, _identifier(record_id), value, expected_revision)
 
+    async def append_worm_audit(
+        self,
+        *,
+        event_type: str,
+        transfer_ref: str,
+        occurred_at: int,
+        metadata: dict | None = None,
+    ) -> dict:
+        """Atomically append a hash-chained WORM audit entry inside this tenant transaction."""
+        self._check_open()
+        request = WormAuditAppendRequest(
+            event_type=event_type,
+            transfer_ref=transfer_ref,
+            occurred_at=occurred_at,
+            metadata=metadata or {},
+        )
+        return await append_worm_entry_on_conn(self._conn, self._cipher, self._principal, request)
+
     async def record_ids(self, kind: str, *, after: str | None = None, limit: int = 256) -> list[str]:
         """Bounded, tenant-filtered keyset scan within the held transaction."""
         self._check_open()
@@ -262,6 +285,7 @@ class PilotTransaction:
             "wallet-quota",
             "enrollment-inventory",
             "wallet-delegation-log",
+            "trust-profile",
         ):
             raise RecordConflict("Pilot record is immutable")
         revision = (row["revision"] if row else 0) + 1

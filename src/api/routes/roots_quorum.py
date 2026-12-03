@@ -1,0 +1,79 @@
+"""N-of-M multi-operator root quorum publication endpoint with disagreement halt."""
+
+from __future__ import annotations
+
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+
+from src.api.config import require_record_cipher
+from src.api.middleware.rate_limit import pilot_quorum_limiter
+from src.api.request_body import read_private_body
+from src.auth.principal import Principal, TenantPrincipalDependency
+from src.protocol.root_quorum import QuorumDisagreementError, QuorumError, RootQuorumPolicy
+from src.protocol.root_snapshot import RootKind
+from src.prover.pilot_artifacts import strict_json
+from src.services.quorum_roots import QuorumPublishRequest, QuorumRootService
+from src.storage.pilot import RecordConflict
+
+router = APIRouter(
+    prefix="/pilot/roots",
+    tags=["pilot-roots"],
+    dependencies=[Depends(pilot_quorum_limiter)],
+)
+
+
+def quorum_time() -> int:
+    return int(time.time())
+
+
+@router.post(
+    "/quorum-publish",
+    status_code=201,
+    summary="Publish an N-of-M operator-attested root snapshot (halts on operator disagreement)",
+)
+async def quorum_publish_root(
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(TenantPrincipalDependency),
+):
+    response.headers["Cache-Control"] = "no-store"
+    principal.require("tenant:admin")
+    principal.require("evidence:decrypt")
+    if request.query_params:
+        raise HTTPException(status_code=422, detail="Quorum publication inputs belong in the private body")
+    raw = await read_private_body(request, limit=65536)
+    try:
+        strict_json(raw, limit=65536)
+        body = QuorumPublishRequest.model_validate_json(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(status_code=422, detail="Invalid root quorum publication request") from None
+
+    policies = getattr(request.app.state, "root_quorum_policies", None)
+    if not isinstance(policies, dict):
+        raise HTTPException(status_code=503, detail="Root quorum policy configuration is unavailable")
+    kind: RootKind = body.candidates[0].snapshot.kind
+    policy = policies.get((principal.tenant_id, kind))
+    if not isinstance(policy, RootQuorumPolicy):
+        raise HTTPException(status_code=404, detail="Root quorum policy is unavailable for this tenant and kind")
+
+    db = getattr(request.app.state, "db", None)
+    if db is None or not db.is_ready:
+        raise HTTPException(status_code=503, detail="Pilot database is unavailable")
+    try:
+        cipher = require_record_cipher(request)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Pilot encryption configuration is unavailable") from None
+
+    service = QuorumRootService(db, cipher, principal, policy)
+    try:
+        return await service.publish(body, now=quorum_time())
+    except QuorumDisagreementError:
+        raise HTTPException(
+            status_code=409,
+            detail="Root quorum halted: independent operators attested conflicting roots",
+        ) from None
+    except RecordConflict:
+        raise HTTPException(status_code=409, detail="Root revision or idempotency conflict") from None
+    except (QuorumError, ValueError):
+        raise HTTPException(status_code=422, detail="Root quorum threshold, scope, or freshness check failed") from None

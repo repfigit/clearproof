@@ -1,12 +1,11 @@
 """Authenticated pilot enrollment; acceptance is not proof authorization."""
 
-import os
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field
 
-from src.api.config import require_record_cipher
+from src.api.config import get_wallet_ownership_config, require_record_cipher
 from src.api.middleware.rate_limit import pilot_credential_limiter
 from src.api.request_body import read_private_body
 from src.auth.principal import Principal, TenantPrincipalDependency
@@ -51,12 +50,13 @@ async def list_enrollment(
     if db is None or not db.is_ready:
         raise HTTPException(status_code=503, detail="Pilot database is unavailable")
     try:
+        cfg = get_wallet_ownership_config(request)
         service = EnrollmentInventoryService(
             db,
             require_record_cipher(request),
             principal,
-            chain_id=int(os.environ["PILOT_CHAIN_ID"]),
-            registry_address=os.environ["PILOT_REGISTRY_ADDRESS"],
+            chain_id=cfg.chain_id,
+            registry_address=cfg.registry_address,
         )
         return await service.page(page, now=int(time.time()))
     except (KeyError, ValueError, TypeError, RuntimeError, TimeoutError, RecordIntegrityError):
@@ -83,12 +83,13 @@ async def backfill_enrollment_inventory(
     if db is None or not db.is_ready:
         raise HTTPException(status_code=503, detail="Pilot database is unavailable")
     try:
+        cfg = get_wallet_ownership_config(request)
         service = EnrollmentInventoryService(
             db,
             require_record_cipher(request),
             principal,
-            chain_id=int(os.environ["PILOT_CHAIN_ID"]),
-            registry_address=os.environ["PILOT_REGISTRY_ADDRESS"],
+            chain_id=cfg.chain_id,
+            registry_address=cfg.registry_address,
         )
         return EnrollmentBackfillPage(**await service.backfill_page(after=page.after, limit=page.limit))
     except (KeyError, ValueError, TypeError, RuntimeError, TimeoutError, RecordIntegrityError):
@@ -108,12 +109,13 @@ def enrollment_service(
     if db is None or not db.is_ready:
         raise HTTPException(status_code=503, detail="Pilot database is unavailable")
     try:
-        chain_id = int(os.environ["PILOT_CHAIN_ID"])
-        registry = os.environ["PILOT_REGISTRY_ADDRESS"]
+        cfg = get_wallet_ownership_config(request)
         cipher = require_record_cipher(request)
+        return EnrollmentService(
+            db, cipher, principal, chain_id=int(cfg.chain_id), registry_address=cfg.registry_address
+        )
     except (KeyError, ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="Pilot enrollment configuration is unavailable") from exc
-    return EnrollmentService(db, cipher, principal, chain_id=chain_id, registry_address=registry)
 
 
 @router.post("/enroll", summary="Record wallet-authorized enrollment pending root publication")

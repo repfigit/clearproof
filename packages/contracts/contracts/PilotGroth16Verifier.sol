@@ -22,7 +22,38 @@ contract PilotGroth16Verifier {
         uint256[2][PILOT_SIGNAL_COUNT + 1] ic;
     }
 
-    VerificationKey private _key;
+    uint256 private immutable _alphaX;
+    uint256 private immutable _alphaY;
+    uint256 private immutable _betaX0;
+    uint256 private immutable _betaX1;
+    uint256 private immutable _betaY0;
+    uint256 private immutable _betaY1;
+    uint256 private immutable _gammaX0;
+    uint256 private immutable _gammaX1;
+    uint256 private immutable _gammaY0;
+    uint256 private immutable _gammaY1;
+    uint256 private immutable _deltaX0;
+    uint256 private immutable _deltaX1;
+    uint256 private immutable _deltaY0;
+    uint256 private immutable _deltaY1;
+    uint256 private immutable _ic0X;
+    uint256 private immutable _ic0Y;
+    uint256 private immutable _ic1X;
+    uint256 private immutable _ic1Y;
+    uint256 private immutable _ic2X;
+    uint256 private immutable _ic2Y;
+    uint256 private immutable _ic3X;
+    uint256 private immutable _ic3Y;
+    uint256 private immutable _ic4X;
+    uint256 private immutable _ic4Y;
+    uint256 private immutable _ic5X;
+    uint256 private immutable _ic5Y;
+    uint256 private immutable _ic6X;
+    uint256 private immutable _ic6Y;
+    uint256 private immutable _ic7X;
+    uint256 private immutable _ic7Y;
+    uint256 private immutable _ic8X;
+    uint256 private immutable _ic8Y;
     bytes32 public immutable verificationKeyCommitment;
     bytes32 public immutable artifactManifestDigest;
     string public constant proofProfile = P.PROFILE;
@@ -39,7 +70,38 @@ contract PilotGroth16Verifier {
         _validateG2(key.beta);
         _validateG2(key.gamma);
         _validateG2(key.delta);
-        _key = key;
+        _alphaX = key.alpha[0];
+        _alphaY = key.alpha[1];
+        _betaX0 = key.beta[0][0];
+        _betaX1 = key.beta[0][1];
+        _betaY0 = key.beta[1][0];
+        _betaY1 = key.beta[1][1];
+        _gammaX0 = key.gamma[0][0];
+        _gammaX1 = key.gamma[0][1];
+        _gammaY0 = key.gamma[1][0];
+        _gammaY1 = key.gamma[1][1];
+        _deltaX0 = key.delta[0][0];
+        _deltaX1 = key.delta[0][1];
+        _deltaY0 = key.delta[1][0];
+        _deltaY1 = key.delta[1][1];
+        _ic0X = key.ic[0][0];
+        _ic0Y = key.ic[0][1];
+        _ic1X = key.ic[1][0];
+        _ic1Y = key.ic[1][1];
+        _ic2X = key.ic[2][0];
+        _ic2Y = key.ic[2][1];
+        _ic3X = key.ic[3][0];
+        _ic3Y = key.ic[3][1];
+        _ic4X = key.ic[4][0];
+        _ic4Y = key.ic[4][1];
+        _ic5X = key.ic[5][0];
+        _ic5Y = key.ic[5][1];
+        _ic6X = key.ic[6][0];
+        _ic6Y = key.ic[6][1];
+        _ic7X = key.ic[7][0];
+        _ic7Y = key.ic[7][1];
+        _ic8X = key.ic[8][0];
+        _ic8Y = key.ic[8][1];
         verificationKeyCommitment = keccak256(abi.encode(key));
         artifactManifestDigest = manifestDigest;
     }
@@ -72,6 +134,16 @@ contract PilotGroth16Verifier {
         if (!Pairing.pairing(left, right)) revert InvalidKey();
     }
 
+    function _acc(
+        Pairing.G1Point memory accumulator,
+        uint256 x,
+        uint256 y,
+        uint256 signal
+    ) private view returns (Pairing.G1Point memory) {
+        if (signal >= R) revert NoncanonicalSignal();
+        return Pairing.add(accumulator, Pairing.scalar_mul(Pairing.G1Point(x, y), signal));
+    }
+
     /// @dev G2 coordinates use EVM precompile order, the reverse of snarkjs JSON pairs.
     /// Invalid encodings may revert; false means a well-encoded failed pairing.
     function verifyProof(
@@ -82,16 +154,24 @@ contract PilotGroth16Verifier {
         Pairing.G1Point memory pointA = _g1(a);
         Pairing.G2Point memory pointB = _g2(b);
         Pairing.G1Point memory pointC = _g1(c);
-        Pairing.G1Point memory accumulator = _g1(_key.ic[0]);
-        for (uint256 i; i < P.PILOT_PUBLIC_SIGNAL_COUNT; ++i) {
-            if (signals[i] >= R) revert NoncanonicalSignal();
-            accumulator = Pairing.add(accumulator, Pairing.scalar_mul(_g1(_key.ic[i + 1]), signals[i]));
-        }
+        // Constructor validation guarantees all immutable VK coordinates are < Q and on-curve.
+        Pairing.G1Point memory accumulator = Pairing.G1Point(_ic0X, _ic0Y);
+        accumulator = _acc(accumulator, _ic1X, _ic1Y, signals[0]);
+        accumulator = _acc(accumulator, _ic2X, _ic2Y, signals[1]);
+        accumulator = _acc(accumulator, _ic3X, _ic3Y, signals[2]);
+        accumulator = _acc(accumulator, _ic4X, _ic4Y, signals[3]);
+        accumulator = _acc(accumulator, _ic5X, _ic5Y, signals[4]);
+        accumulator = _acc(accumulator, _ic6X, _ic6Y, signals[5]);
+        accumulator = _acc(accumulator, _ic7X, _ic7Y, signals[6]);
+        accumulator = _acc(accumulator, _ic8X, _ic8Y, signals[7]);
         return Pairing.pairingProd4(
             Pairing.negate(pointA), pointB,
-            _g1(_key.alpha), _g2(_key.beta),
-            accumulator, _g2(_key.gamma),
-            pointC, _g2(_key.delta)
+            Pairing.G1Point(_alphaX, _alphaY),
+            Pairing.G2Point([_betaX0, _betaX1], [_betaY0, _betaY1]),
+            accumulator,
+            Pairing.G2Point([_gammaX0, _gammaX1], [_gammaY0, _gammaY1]),
+            pointC,
+            Pairing.G2Point([_deltaX0, _deltaX1], [_deltaY0, _deltaY1])
         );
     }
 }

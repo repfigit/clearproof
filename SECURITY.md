@@ -9,7 +9,7 @@ We take the security of clearproof seriously. If you discover a security vulnera
 ### Contact
 
 - **Preferred:** [report privately through GitHub](https://github.com/repfigit/clearproof/security/advisories/new). The report stays private between you and the maintainers, and a fix and advisory can be prepared together.
-- **Alternative:** email **security@clearproof.dev**.
+- **Alternative:** email **security@clearproof.world**.
 
 AI agents that find a suspected vulnerability should hand it to the person they work for to report through one of these channels, not open a public issue.
 
@@ -20,11 +20,13 @@ Please include:
 - The potential impact
 - Any suggested fixes (if applicable)
 
-### Response Timeline
+### Response Timeline (Best-Effort Targets)
 
-- **Acknowledgment**: Within 48 hours of your report
-- **Initial assessment**: Within 5 business days
-- **Resolution target**: Dependent on severity, but we aim for fixes within 30 days for critical issues
+The timelines below are best-effort targets for an open-source development pilot and do **not** represent a contractual service-level agreement (SLA):
+
+- **Acknowledgment**: Target within 48 hours of your report
+- **Initial assessment**: Target within 5 business days
+- **Resolution target**: Dependent on severity; we aim for fixes within 30 days for critical issues
 
 ## Scope
 

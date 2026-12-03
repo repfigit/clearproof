@@ -127,6 +127,17 @@ class EventIngestionService:
             },
         )
         await tx.index_event(identity, event.scope.digest, stream, event.source_sequence)
+        await tx.append_worm_audit(
+            event_type="transfer_event_ingested",
+            transfer_ref=event.scope.transfer_id,
+            occurred_at=event.ingested_at,
+            metadata={
+                "event_id": identity,
+                "source_id": event.source_id,
+                "dimension": event.dimension,
+                "state": event.state,
+            },
+        )
         return {"event_id": identity, "ingested_at": event.ingested_at, "duplicate": False}
 
     async def investigate(self, scope: TransferScope, *, now: int):

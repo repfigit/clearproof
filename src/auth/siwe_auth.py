@@ -118,6 +118,10 @@ class BoundedSessionStore:
         self._entries.move_to_end(token)
         return session
 
+    def delete(self, token: str) -> bool:
+        """Delete ``token`` from the in-memory session store, returning True if present."""
+        return self._entries.pop(token, None) is not None
+
 
 # Bounded in-memory nonce store (fallback when neither PostgreSQL nor Redis is configured)
 _nonce_store: OrderedDict[str, float] = OrderedDict()  # nonce -> created_at
@@ -328,6 +332,17 @@ class SIWEAuth:
             return await self._pg_sessions.get(token)
 
         return self._sessions.get(token)
+
+    async def revoke_session(self, token: str) -> bool:
+        """Delete an active SIWE session token across whichever backing store is configured."""
+        if self.redis is not None:
+            deleted = await self.redis.delete(f"siwe:session:{token}")
+            return deleted > 0
+
+        if self._pg_sessions is not None:
+            return await self._pg_sessions.delete(token)
+
+        return self._sessions.delete(token)
 
 
 # ---------------------------------------------------------------------------

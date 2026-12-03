@@ -14,30 +14,40 @@ export interface Signal {
 }
 
 interface SignalsFile {
-  signals: Signal[];
+  signals?: Signal[];
+  pilot_signals?: Signal[];
 }
 
-/**
- * Read and parse the signals.yaml file.
- */
-function loadSignals(): Signal[] {
+function loadSignalsFile(): SignalsFile {
   const filePath = resolve(CONTENT_DIR, 'signals.yaml');
   const raw = readFileSync(filePath, 'utf-8');
-  const data = load(raw) as SignalsFile;
-  return data.signals ?? [];
+  return load(raw) as SignalsFile;
 }
 
 /**
- * List all 16 public circuit signals.
+ * List all 16 historical legacy public circuit signals.
  */
 export function listSignals(): Signal[] {
-  return loadSignals();
+  return loadSignalsFile().signals ?? [];
 }
 
 /**
- * Get a single signal by name.
+ * Get a single legacy signal by name.
  */
 export function getSignal(name: string): Signal | null {
-  const signals = loadSignals();
-  return signals.find((s) => s.name === name) ?? null;
+  return listSignals().find((s) => s.name === name) ?? null;
+}
+
+/**
+ * List all 8 current `pilot-transfer-v3` public circuit signals.
+ */
+export function listPilotSignals(): Signal[] {
+  return loadSignalsFile().pilot_signals ?? [];
+}
+
+/**
+ * Get a single `pilot-transfer-v3` signal by name.
+ */
+export function getPilotSignal(name: string): Signal | null {
+  return listPilotSignals().find((s) => s.name === name) ?? null;
 }

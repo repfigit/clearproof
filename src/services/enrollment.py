@@ -150,6 +150,12 @@ class EnrollmentService:
                 last_id = await merkle.last_credential_id()
                 if last_id is None or credential.credential_nonce > last_id:
                     await merkle.append(credential.credential_nonce, credential.commitment)
+            await tx.append_worm_audit(
+                event_type="credential_enrolled",
+                transfer_ref=credential.credential_nonce,
+                occurred_at=now,
+                metadata={"issuer_did": credential.issuer_did},
+            )
             return {"credential_id": credential.credential_nonce, "status": "awaiting-root-publication"}
 
         return await self._store.run_idempotent("issue-credential", idempotency_key, request, persist)
@@ -178,6 +184,12 @@ class EnrollmentService:
 
         async def persist(tx):
             await tx.put("revocation", request.credential_id, revocation.model_dump(mode="json"))
+            await tx.append_worm_audit(
+                event_type="credential_revoked",
+                transfer_ref=request.credential_id,
+                occurred_at=now,
+                metadata={"reason_code": request.reason_code},
+            )
             return {"credential_id": request.credential_id, "status": "revoked", "revoked_at": now}
 
         return await self._store.run_idempotent(

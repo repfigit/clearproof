@@ -54,6 +54,10 @@ declare module "hardhat/types/runtime" {
       signerOrOptions?: ethers.Signer | FactoryOptions
     ): Promise<Contracts.Groth16VerifierBLS__factory>;
     getContractFactory(
+      name: "FflonkVerifier",
+      signerOrOptions?: ethers.Signer | FactoryOptions
+    ): Promise<Contracts.FflonkVerifier__factory>;
+    getContractFactory(
       name: "ComplianceRegistry",
       signerOrOptions?: ethers.Signer | FactoryOptions
     ): Promise<Contracts.ComplianceRegistry__factory>;
@@ -82,9 +86,21 @@ declare module "hardhat/types/runtime" {
       signerOrOptions?: ethers.Signer | FactoryOptions
     ): Promise<Contracts.PilotGroth16Verifier__factory>;
     getContractFactory(
+      name: "PilotQuorumCheckpoint",
+      signerOrOptions?: ethers.Signer | FactoryOptions
+    ): Promise<Contracts.PilotQuorumCheckpoint__factory>;
+    getContractFactory(
       name: "PilotRootCheckpoint",
       signerOrOptions?: ethers.Signer | FactoryOptions
     ): Promise<Contracts.PilotRootCheckpoint__factory>;
+    getContractFactory(
+      name: "IPilotVerifier",
+      signerOrOptions?: ethers.Signer | FactoryOptions
+    ): Promise<Contracts.IPilotVerifier__factory>;
+    getContractFactory(
+      name: "PilotVerifierRouter",
+      signerOrOptions?: ethers.Signer | FactoryOptions
+    ): Promise<Contracts.PilotVerifierRouter__factory>;
     getContractFactory(
       name: "SanctionsOracle",
       signerOrOptions?: ethers.Signer | FactoryOptions
@@ -161,6 +177,11 @@ declare module "hardhat/types/runtime" {
       signer?: ethers.Signer
     ): Promise<Contracts.Groth16VerifierBLS>;
     getContractAt(
+      name: "FflonkVerifier",
+      address: string | ethers.Addressable,
+      signer?: ethers.Signer
+    ): Promise<Contracts.FflonkVerifier>;
+    getContractAt(
       name: "ComplianceRegistry",
       address: string | ethers.Addressable,
       signer?: ethers.Signer
@@ -196,10 +217,25 @@ declare module "hardhat/types/runtime" {
       signer?: ethers.Signer
     ): Promise<Contracts.PilotGroth16Verifier>;
     getContractAt(
+      name: "PilotQuorumCheckpoint",
+      address: string | ethers.Addressable,
+      signer?: ethers.Signer
+    ): Promise<Contracts.PilotQuorumCheckpoint>;
+    getContractAt(
       name: "PilotRootCheckpoint",
       address: string | ethers.Addressable,
       signer?: ethers.Signer
     ): Promise<Contracts.PilotRootCheckpoint>;
+    getContractAt(
+      name: "IPilotVerifier",
+      address: string | ethers.Addressable,
+      signer?: ethers.Signer
+    ): Promise<Contracts.IPilotVerifier>;
+    getContractAt(
+      name: "PilotVerifierRouter",
+      address: string | ethers.Addressable,
+      signer?: ethers.Signer
+    ): Promise<Contracts.PilotVerifierRouter>;
     getContractAt(
       name: "SanctionsOracle",
       address: string | ethers.Addressable,
@@ -272,6 +308,10 @@ declare module "hardhat/types/runtime" {
       signerOrOptions?: ethers.Signer | DeployContractOptions
     ): Promise<Contracts.Groth16VerifierBLS>;
     deployContract(
+      name: "FflonkVerifier",
+      signerOrOptions?: ethers.Signer | DeployContractOptions
+    ): Promise<Contracts.FflonkVerifier>;
+    deployContract(
       name: "ComplianceRegistry",
       signerOrOptions?: ethers.Signer | DeployContractOptions
     ): Promise<Contracts.ComplianceRegistry>;
@@ -300,9 +340,21 @@ declare module "hardhat/types/runtime" {
       signerOrOptions?: ethers.Signer | DeployContractOptions
     ): Promise<Contracts.PilotGroth16Verifier>;
     deployContract(
+      name: "PilotQuorumCheckpoint",
+      signerOrOptions?: ethers.Signer | DeployContractOptions
+    ): Promise<Contracts.PilotQuorumCheckpoint>;
+    deployContract(
       name: "PilotRootCheckpoint",
       signerOrOptions?: ethers.Signer | DeployContractOptions
     ): Promise<Contracts.PilotRootCheckpoint>;
+    deployContract(
+      name: "IPilotVerifier",
+      signerOrOptions?: ethers.Signer | DeployContractOptions
+    ): Promise<Contracts.IPilotVerifier>;
+    deployContract(
+      name: "PilotVerifierRouter",
+      signerOrOptions?: ethers.Signer | DeployContractOptions
+    ): Promise<Contracts.PilotVerifierRouter>;
     deployContract(
       name: "SanctionsOracle",
       signerOrOptions?: ethers.Signer | DeployContractOptions
@@ -379,6 +431,11 @@ declare module "hardhat/types/runtime" {
       signerOrOptions?: ethers.Signer | DeployContractOptions
     ): Promise<Contracts.Groth16VerifierBLS>;
     deployContract(
+      name: "FflonkVerifier",
+      args: any[],
+      signerOrOptions?: ethers.Signer | DeployContractOptions
+    ): Promise<Contracts.FflonkVerifier>;
+    deployContract(
       name: "ComplianceRegistry",
       args: any[],
       signerOrOptions?: ethers.Signer | DeployContractOptions
@@ -414,10 +471,25 @@ declare module "hardhat/types/runtime" {
       signerOrOptions?: ethers.Signer | DeployContractOptions
     ): Promise<Contracts.PilotGroth16Verifier>;
     deployContract(
+      name: "PilotQuorumCheckpoint",
+      args: any[],
+      signerOrOptions?: ethers.Signer | DeployContractOptions
+    ): Promise<Contracts.PilotQuorumCheckpoint>;
+    deployContract(
       name: "PilotRootCheckpoint",
       args: any[],
       signerOrOptions?: ethers.Signer | DeployContractOptions
     ): Promise<Contracts.PilotRootCheckpoint>;
+    deployContract(
+      name: "IPilotVerifier",
+      args: any[],
+      signerOrOptions?: ethers.Signer | DeployContractOptions
+    ): Promise<Contracts.IPilotVerifier>;
+    deployContract(
+      name: "PilotVerifierRouter",
+      args: any[],
+      signerOrOptions?: ethers.Signer | DeployContractOptions
+    ): Promise<Contracts.PilotVerifierRouter>;
     deployContract(
       name: "SanctionsOracle",
       args: any[],

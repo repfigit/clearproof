@@ -10,7 +10,7 @@ export const metadata = {
 
 This is a development setup guide. Use synthetic data and testnet funds. Nothing in Clearproof is independently audited, every proving key is a development key, and the pilot contracts are not deployed on any network. There is no guaranteed setup or proving time.
 
-The commands on this page that need no circuit artifacts and no PostgreSQL were rerun from a source checkout on November 11, 2026. The complete pilot run was last checked on September 25, 2026.
+This page was last checked on November 30, 2026 (updating the container runner, native Poseidon build option, and source-checkout notes). The commands on this page that need no circuit artifacts and no PostgreSQL were rerun from a source checkout on November 11, 2026; the complete host pilot run was last checked on September 25, 2026.
 
 ## Two proof profiles
 
@@ -23,17 +23,17 @@ The profiles have different circuits, keys and verifiers. Do not pick one by cou
 
 ## Packages and source versions
 
-The [main source repository](https://github.com/repfigit/clearproof) is public. The npm packages were last published as version 0.7.2 on October 7, 2026:
+The [main source repository](https://github.com/repfigit/clearproof) is public. The npm packages were last published as version 0.9.0 on December 1, 2026:
 
 ```bash
-npm install @clearproof/proof@0.7.2
+npm install @clearproof/proof@0.9.0
 ```
 
-A source checkout of `main` can contain changes made after that release, even while its `package.json` files still say 0.7.2. `CHANGELOG.md` lists them under `[Unreleased]`. Compare the two before relying on either:
+A source checkout of `main` can contain changes made after that release, even while its `package.json` files still say 0.9.0. `CHANGELOG.md` lists them under `[Unreleased]`. Compare the two before relying on either:
 
 ```bash
 npm view @clearproof/proof version
-git log --oneline v0.7.2..HEAD
+git log --oneline v0.9.0..HEAD
 ```
 
 The published SDK and CLI include the pilot commands and API clients for `pilot-transfer-v3`. They do not include circuit artifacts: `@clearproof/circuits` publishes circuit sources only, with no compiled WASM and no keys. Installing a package does not create a proving environment.
@@ -42,7 +42,21 @@ The CLI installs from npm with `npm install -g @clearproof/cli` (verified Septem
 
 ## Current profile: complete local pilot
 
-The current profile has no example that runs without generated circuit artifacts. There are two levels.
+### Single-command Docker container (recommended)
+
+The fastest way to run the complete eight-signal pilot from a clean machine needs only Docker with the Compose plugin:
+
+```bash
+git clone --branch main https://github.com/repfigit/clearproof.git
+cd clearproof
+docker compose -f compose.pilot.yaml up --build
+```
+
+The container packages Node, Python 3.12, PostgreSQL 18 and Circom 2.2.2, downloads the SHA-256-pinned `2^17` powers-of-tau file on first run, builds development artifacts and runs the complete synthetic pilot acceptance suite without exposing network ports. See the [pilot container guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/pilot-container.md) to read retained reports or reset the `pilot-data` volume.
+
+### Manual host-prerequisites path
+
+Running directly on the host without Docker has two levels.
 
 ### Without Circom or PostgreSQL
 
@@ -57,9 +71,9 @@ node packages/cli/dist/index.js --help
 (cd packages/contracts && npx hardhat test test/PilotCurrentRegistryLogic.test.ts test/PilotRootCheckpoint.test.ts)
 ```
 
-The build compiles the TypeScript workspaces and the docs site. The help output lists the pilot commands (`inspect-current`, `authorize-current`, `observation`, `policy`, `investigation`, `counterparty`, `doctor`, `verify-history`) and marks `prove`, `verify`, `demo` and `explain` as legacy. The two Hardhat suites exercise `PilotCurrentRegistry` (with a mock verifier) and `PilotRootCheckpoint` on a local in-process EVM: checkpoints, publisher epochs, pause, domain binding and receipt mirroring. No proof is generated or verified, and nothing is deployed to a network.
+The build compiles the TypeScript workspaces and the docs site. The help output lists the pilot commands (`sandbox`, `verify-pack`, `inspect-current`, `authorize-current`, `observation`, `policy`, `investigation`, `counterparty`, `doctor`, `verify-history`, `report`) and marks `prove`, `verify`, `demo` and `explain` as legacy. The Hardhat suites exercise `PilotCurrentRegistry`, `PilotRootCheckpoint`, `PilotVerifierRouter`, and `PilotQuorumCheckpoint` on a local in-process EVM: checkpoints, N-of-M quorum voting & disagreement halt, timelocked verifier routing, publisher epochs, pause, domain binding and receipt mirroring. No proof is generated or verified, and nothing is deployed to a network.
 
-The pilot CLI commands other than `doctor` and `verify-history` call an authenticated Clearproof API that you run; see [API exploration](#api-exploration).
+The pilot CLI commands other than `sandbox`, `verify-pack`, `doctor`, `verify-history`, and `report` call an authenticated Clearproof API that you run; see [API exploration](#api-exploration).
 
 ### Complete run
 
@@ -71,6 +85,12 @@ cd clearproof
 npm exec --yes --package=npm@11.9.0 -- npm ci
 uv sync --frozen --extra dev --python 3.12
 npm run build
+```
+
+Optionally, if a 64-bit C compiler (`gcc` or `clang`) is installed, build the native C BN254 Poseidon accelerator (`_poseidon_native`) for faster issuance-tree hashing (pure Python remains the bit-exact fallback; see [native Poseidon operations](https://github.com/repfigit/clearproof/blob/main/docs/operations/native-poseidon.md)):
+
+```bash
+uv run python scripts/build_native_poseidon.py
 ```
 
 To generate development artifacts for both proof profiles and run the pilot end to end, follow the [local acceptance guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/local-pilot-acceptance.md):
@@ -93,7 +113,7 @@ Preflight checks the selected Python dependencies, Node/Hardhat, built CLI, Post
 
 ## Legacy demo: quick verification example
 
-This example uses the **legacy 16-signal profile**, not `pilot-transfer-v3`. It is kept because it runs with Node alone.
+This example uses the **legacy 16-signal profile**, not `pilot-transfer-v3`. You can run it right now with zero install in the [in-browser proof verifier](/playground), or locally with Node alone.
 
 Prerequisites: Git and Node.js 22.12+ with npm. It needs no Circom, PostgreSQL, Python, proving key, testnet account or API credentials.
 
