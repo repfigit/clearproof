@@ -43,9 +43,14 @@ Use the [complete local pilot](/docs/quickstart#current-profile-complete-local-p
 | `inspectCurrentProof` | Read-only inspection of a `pilot-transfer-v3` proof through the authenticated API |
 | `authorizeCurrentProof` | Request consumption of one authorization; returns the receipt |
 | `createObservation`, `readObservation`, `listObservations`, `reportObservationCohort` | Non-authorizing observations and cohort reports |
-| `requestReport`, `reportEndpoint` | Authenticated report requests |
+| `PILOT_AND_WALLET_ROUTES`, `GET_PILOT_AND_WALLET_ROUTES`, `resolveReportPath`, `reportEndpoint`, `requestPilotApi`, `requestReport` | Published `readonly` route-template list covering all 50 authenticated `/pilot/*` and `/wallet/ownership/*` endpoints (`ReportPath`), safe path-template resolver, origin-validated URL builder, and bounded GET/POST API clients |
+| `upsertTrustProfile`, `readTrustProfile`, `createTransferSession`, `readTransferSession`, `submitProofJob`, `listProofJobs`, `getProofJob`, `cancelProofJob`, `retryProofJob` | Typed pilot API clients for trust profiles, encrypted transfer sessions, and async proof job lifecycle |
+| `activatePolicy`, `exportEvidenceBundle`, `sendBilateralEvidence`, `probeBilateralPeer`, `appendAuditEntry`, `verifyAuditChain`, `exportSupervisorPack`, `publishQuorumRoots`, `getQuorumRootStatus`, `rescreenSanctionsDelta` | Typed clients for policy activation, reviewer evidence export, live TRP-v3 bilateral delivery & probing, WORM audit chains & FATF supervisor pack export, N-of-M quorum root publication & status, and sanctions delta re-screening |
+| `createTenantApiKey`, `listTenantApiKeys`, `revokeTenantApiKey`, `rotateTenantApiKey`, `getPilotUsage`, `getPilotReadiness` | Typed clients for multi-tenant API key administration, usage metering, and capability readiness |
+| `parsePilotPublicSignals`, `verifyPilotProof`, `verifySupervisorPackOffline`, `verifyWormCheckpointOffline`, `verifyBilateralRequestOffline`, `verifyBilateralResponseOffline`, `verifyRootQuorumOffline`, `reconcileRootQuorumOffline`, `rootKeyId` | Pure-TypeScript offline verifiers for `pilot-transfer-v3` Groth16 proofs, Ed25519-signed FATF supervisor packs, TRP-v3 bilateral messages, and N-of-M multi-operator root quorums (byte-for-byte parity with Python) |
+| `parseCaip19Asset`, `isNativeEvmAsset`, `assetChainId`, `assetContractBigInt`, `NATIVE_EVM_ASSET_SENTINEL` | Canonical EVM CAIP-19 asset parsers for ERC-20 and native `slip44:60` gas assets (EIP-7528 sentinel projection) |
 | `canonicalBytes`, `recordDigest` | Canonical encoding and domain-separated digests, matching the Python implementation |
-| `walletOwnershipSigningMessage` | Validate a wallet ownership challenge against retained context and return the exact text to sign with EIP-191 `personal_sign` |
+| `walletOwnershipSigningMessage`, `siweWalletOwnershipMessage` | Validate a wallet ownership challenge against retained context and return the exact EIP-4361 / v1 text to sign |
 
 These use server-selected trust: the API owns current roots, policy and consumption. The client validates response shape and profile (`pilot-transfer-v3`) but does not independently establish current state.
 

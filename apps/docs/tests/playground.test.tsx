@@ -42,6 +42,7 @@ import { PlaygroundVerifier } from '../app/playground/verifier-client';
 import {
   EXPECTED_LEGACY_VKEY_SHA256,
   loadLegacyPlaygroundFixture,
+  loadSyntheticQuorumFixture,
   loadSyntheticSupervisorPackFixture,
 } from '../src/playground-fixture';
 import {
@@ -58,6 +59,8 @@ import {
   canonicalJsonString,
   containsForbiddenKeys,
   inspectPilotV3SignalsInBrowser,
+  reconcileRootQuorumInBrowser,
+  verifyRootQuorumInBrowser,
   verifySupervisorPackInBrowser,
 } from '../src/regulator-verifier';
 
@@ -337,9 +340,130 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
     expect(redRes.reasons).toContain('entries_checksum_mismatch');
   });
 
-  it('exercises all three RegulatorWorkbench tabs and interactive handlers', async () => {
+  it('verifies and reconciles deterministic N-of-M root quorum bundles via WebCrypto with fail-closed edge cases', async () => {
+    const q = loadSyntheticQuorumFixture();
+    // Second call exercises cache.
+    expect(loadSyntheticQuorumFixture()).toBe(q);
+
+    const bundles = JSON.parse(q.validBundlesJson) as Array<Record<string, unknown>>;
+    const singleBundleJson = JSON.stringify(bundles[0]);
+
+    const okSingle = await verifyRootQuorumInBrowser(singleBundleJson, q.policyJson, q.referenceNow);
+    expect(okSingle.valid).toBe(true);
+    expect(okSingle.valid_signers).toBe(2);
+    expect(okSingle.threshold).toBe(2);
+    expect(okSingle.root).toBeTruthy();
+
+    const okRec = await reconcileRootQuorumInBrowser(q.validBundlesJson, q.policyJson, q.referenceNow);
+    expect(okRec.valid).toBe(true);
+    expect(okRec.conflicting_roots).toEqual([]);
+
+    const conflict = await reconcileRootQuorumInBrowser(q.conflictBundlesJson, q.policyJson, q.referenceNow);
+    expect(conflict.valid).toBe(false);
+    expect(conflict.reasons).toEqual(['quorum_disagreement']);
+    expect(conflict.conflicting_roots).toHaveLength(2);
+
+    // Clock / JSON / policy / empty bundles errors
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, q.policyJson, -1)).reasons).toEqual(['invalid_clock']);
+    expect((await reconcileRootQuorumInBrowser(q.validBundlesJson, q.policyJson, -1)).reasons).toEqual(['invalid_clock']);
+    expect((await verifyRootQuorumInBrowser('{bad', q.policyJson, q.referenceNow)).reasons).toEqual(['invalid_json']);
+    expect((await reconcileRootQuorumInBrowser('{bad', q.policyJson, q.referenceNow)).reasons).toEqual(['invalid_json']);
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, 'null', q.referenceNow)).reasons).toEqual(['invalid_policy']);
+    expect((await reconcileRootQuorumInBrowser(q.validBundlesJson, '{}', q.referenceNow)).reasons).toEqual(['invalid_policy']);
+    expect((await reconcileRootQuorumInBrowser('[]', q.policyJson, q.referenceNow)).reasons).toEqual(['empty_bundles']);
+
+    // Policy validation branches: bad authority, bad compromised_at, bad issuer_dids, duplicate authority key
+    const basePolicy = JSON.parse(q.policyJson) as Record<string, unknown>;
+    const badAuth = structuredClone(basePolicy) as { authorities: Array<Record<string, unknown>> };
+    badAuth.authorities[0].public_key = 'not-hex';
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(badAuth), q.referenceNow)).reasons).toEqual([
+      'invalid_policy',
+    ]);
+
+    const badComp = structuredClone(basePolicy) as { authorities: Array<Record<string, unknown>> };
+    badComp.authorities[0].compromised_at = -5;
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(badComp), q.referenceNow)).reasons).toEqual([
+      'invalid_policy',
+    ]);
+
+    const badIssuerDids = structuredClone(basePolicy) as { authorities: Array<Record<string, unknown>> };
+    badIssuerDids.authorities[0].issuer_dids = [123];
+    expect(
+      (await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(badIssuerDids), q.referenceNow)).reasons,
+    ).toEqual(['invalid_policy']);
+
+    const dupKey = structuredClone(basePolicy) as { authorities: Array<Record<string, unknown>> };
+    dupKey.authorities[1].public_key = dupKey.authorities[0].public_key;
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(dupKey), q.referenceNow)).reasons).toEqual([
+      'invalid_policy',
+    ]);
+
+    // Bundle / snapshot / scope / staleness / attestation / duplicate / insufficient quorum
+    expect((await verifyRootQuorumInBrowser('{}', q.policyJson, q.referenceNow)).reasons).toEqual(['malformed_bundle']);
+    const badSnap = structuredClone(bundles[0]) as Record<string, unknown>;
+    (badSnap.snapshot as Record<string, unknown>).root = '';
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(badSnap), q.policyJson, q.referenceNow)).reasons).toEqual([
+      'malformed_snapshot',
+    ]);
+
+    const badScope = structuredClone(bundles[0]) as Record<string, unknown>;
+    (badScope.snapshot as Record<string, unknown>).tenant_id = 'other-tenant';
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(badScope), q.policyJson, q.referenceNow)).reasons).toEqual([
+      'scope_mismatch',
+    ]);
+
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, q.policyJson, q.referenceNow + 10000)).reasons).toEqual([
+      'stale_or_expired_snapshot',
+    ]);
+
+    const badAtt = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
+    badAtt.attestations[0] = { key_id: 123 };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(badAtt), q.policyJson, q.referenceNow)).reasons).toEqual([
+      'malformed_attestation',
+    ]);
+
+    const dupAtt = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
+    dupAtt.attestations[1] = structuredClone(dupAtt.attestations[0]);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(dupAtt), q.policyJson, q.referenceNow)).reasons).toEqual([
+      'duplicate_operator_attestation',
+    ]);
+
+    // Unknown operator + compromised operator + issuance-root issuer_did check + bad signature -> insufficient_quorum
+    const compPolicy = structuredClone(basePolicy) as { authorities: Array<Record<string, unknown>> };
+    compPolicy.authorities[0].compromised_at = q.referenceNow - 1;
+    delete compPolicy.authorities[1].compromised_at;
+    delete compPolicy.authorities[1].issuer_dids;
+    const compRes = await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(compPolicy), q.referenceNow);
+    expect(compRes.reasons).toEqual(['insufficient_quorum']);
+    expect(compRes.valid_signers).toBe(1);
+
+    const issuancePolicy = structuredClone(basePolicy) as Record<string, unknown> & {
+      authorities: Array<Record<string, unknown>>;
+    };
+    issuancePolicy.kind = 'issuance-root';
+    for (const a of issuancePolicy.authorities) {
+      a.kinds = ['issuance-root'];
+      a.issuer_dids = ['did:web:issuer.example'];
+    }
+    const issuanceBundle = structuredClone(bundles[0]) as { snapshot: Record<string, unknown> };
+    issuanceBundle.snapshot.kind = 'issuance-root';
+    issuanceBundle.snapshot.issuer_did = 'did:web:other.example';
+    expect(
+      (await verifyRootQuorumInBrowser(JSON.stringify(issuanceBundle), JSON.stringify(issuancePolicy), q.referenceNow))
+        .reasons,
+    ).toEqual(['insufficient_quorum']);
+
+    const tamperedBundle = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
+    tamperedBundle.attestations[0].signature = '0'.repeat(128);
+    expect(
+      (await reconcileRootQuorumInBrowser(JSON.stringify([tamperedBundle]), q.policyJson, q.referenceNow)).reasons,
+    ).toEqual(['insufficient_quorum']);
+  });
+
+  it('exercises all four RegulatorWorkbench tabs and interactive handlers', async () => {
     const legacy = loadLegacyPlaygroundFixture();
     const pack = loadSyntheticSupervisorPackFixture();
+    const quorum = loadSyntheticQuorumFixture();
     hookControl.intercept = true;
     hookControl.states = [];
     hookControl.cursor = 0;
@@ -354,6 +478,10 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
           vkeySha256: legacy.vkeySha256,
           samplePackJson: pack.packJson,
           samplePackPublicKeyHex: pack.publicKeyHex,
+          sampleQuorumPolicyJson: quorum.policyJson,
+          sampleQuorumValidBundlesJson: quorum.validBundlesJson,
+          sampleQuorumConflictBundlesJson: quorum.conflictBundlesJson,
+          sampleQuorumReferenceNow: quorum.referenceNow,
         });
       };
 
@@ -379,14 +507,14 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       // Tab 1 (legacy default)
       let tree = renderWorkbench();
       const tabButtons = findAll(tree, el => el.type === 'button' && (el.props as { role?: string }).role === 'tab');
-      expect(tabButtons).toHaveLength(3);
+      expect(tabButtons).toHaveLength(4);
 
       // Switch to Tab 2 (pilot-v3)
       (tabButtons[1].props as { onClick: () => void }).onClick();
       tree = renderWorkbench();
       expect(JSON.stringify(tree)).toContain('pilot-transfer-v3 (8-signal) boundary inspector');
       const pilotButtons = findAll(tree, el => el.type === 'button');
-      (pilotButtons[4].props as { onClick: () => void }).onClick(); // second preset (Lifetime > 300s)
+      (pilotButtons[5].props as { onClick: () => void }).onClick(); // second preset (Lifetime > 300s)
       tree = renderWorkbench();
       expect(JSON.stringify(tree)).toContain('invalid_proof_window');
       const pilotInputs = findAll(tree, el => el.type === 'input');
@@ -402,19 +530,19 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       expect(JSON.stringify(tree)).toContain('FATF Supervisor Pack offline verifier');
       const packButtons = findAll(tree, el => el.type === 'button');
       // Verify button
-      (packButtons[3].props as { onClick: () => void }).onClick();
+      (packButtons[4].props as { onClick: () => void }).onClick();
       await flush();
       tree = renderWorkbench();
       expect(JSON.stringify(tree)).toContain('Supervisor pack: VALID');
 
       // Presets: valid, inject SAR flag, tamper signature
-      (findAll(tree, el => el.type === 'button')[4].props as { onClick: () => void }).onClick();
-      await flush();
       (findAll(tree, el => el.type === 'button')[5].props as { onClick: () => void }).onClick();
+      await flush();
+      (findAll(tree, el => el.type === 'button')[6].props as { onClick: () => void }).onClick();
       await flush();
       tree = renderWorkbench();
       expect(JSON.stringify(tree)).toContain('Supervisor pack: REJECTED');
-      (findAll(tree, el => el.type === 'button')[6].props as { onClick: () => void }).onClick();
+      (findAll(tree, el => el.type === 'button')[7].props as { onClick: () => void }).onClick();
       await flush();
 
       // Edit pubkey input & textarea + running state
@@ -429,6 +557,42 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       hookControl.states[5] = true;
       tree = renderWorkbench();
       expect(JSON.stringify(tree)).toContain('Verifying WebCrypto');
+
+      // Switch to Tab 4 (N-of-M root quorum)
+      (tabButtons[3].props as { onClick: () => void }).onClick();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('N-of-M Root Quorum offline verifier');
+      // Verify quorum offline button
+      (findAll(tree, el => el.type === 'button')[4].props as { onClick: () => void }).onClick();
+      await flush();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Root quorum: ACCEPTED');
+
+      // Preset 1: Valid 2-of-3 quorum
+      (findAll(tree, el => el.type === 'button')[5].props as { onClick: () => void }).onClick();
+      await flush();
+      // Preset 2: Trigger operator disagreement halt
+      (findAll(tree, el => el.type === 'button')[6].props as { onClick: () => void }).onClick();
+      await flush();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Root quorum: HALTED (DISAGREEMENT)');
+      // Preset 3: Tamper operator signature
+      (findAll(tree, el => el.type === 'button')[7].props as { onClick: () => void }).onClick();
+      await flush();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Root quorum: REJECTED');
+
+      // Edit policy & bundles textareas + running state
+      const quorumTextAreas = findAll(tree, el => el.type === 'textarea');
+      (quorumTextAreas[0].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: quorum.policyJson },
+      });
+      (quorumTextAreas[1].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: quorum.validBundlesJson },
+      });
+      hookControl.states[9] = true;
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Verifying quorum');
 
       // Switch back to Tab 1
       (findAll(tree, el => el.type === 'button' && (el.props as { role?: string }).role === 'tab')[0].props as {

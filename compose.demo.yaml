@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: Apache-2.0
+# Live multi-VASP + HashiCorp Vault Transit + PostgreSQL 18 demo stack.
+# DEVELOPMENT ONLY — synthetic keys and data; never expose to the public internet.
+#
+# Usage:
+#   docker compose -f compose.demo.yaml up --build
+#
+# Services:
+#   - postgres  (PostgreSQL 18, Migrations 1-32 applied automatically on boot)
+#   - vault     (HashiCorp Vault Transit dev mode, KEK `clearproof-kek`)
+#   - vasp-a    (Originator FastAPI node on http://127.0.0.1:8001)
+#   - vasp-b    (Beneficiary FastAPI node on http://127.0.0.1:8002)
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: clearproof
+      POSTGRES_PASSWORD: dev-only-password
+      POSTGRES_DB: clearproof
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clearproof -d clearproof"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  vault:
+    image: hashicorp/vault:1.18
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: dev-only-vault-token
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    healthcheck:
+      test: ["CMD", "vault", "status", "-address=http://127.0.0.1:8200"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  vault-init:
+    image: hashicorp/vault:1.18
+    depends_on:
+      vault:
+        condition: service_healthy
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: dev-only-vault-token
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        vault secrets enable transit || true
+        vault write -f transit/keys/clearproof-kek type=aes256-gcm96
+    restart: "no"
+
+  vasp-a:
+    build:
+      context: .
+      dockerfile: docker/api/Dockerfile
+    image: clearproof-api:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      vault-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8001:8000"
+    environment:
+      DATABASE_URL: postgresql://clearproof:dev-only-password@postgres:5432/clearproof
+      PII_MASTER_KEY: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ALLOW_INSECURE_HKDF_SALT: "1"
+      CLEARPROOF_KMS_PROVIDER: vault-transit
+      CLEARPROOF_VAULT_ADDR: http://vault:8200
+      CLEARPROOF_VAULT_TOKEN: dev-only-vault-token
+      CLEARPROOF_VAULT_TRANSIT_KEY: clearproof-kek
+      CLEARPROOF_VAULT_ALLOW_INSECURE_HTTP: "1"
+      AUTH_MODE: api-key
+      API_KEY: dev-only-vasp-a-bootstrap-key-00000001
+      API_KEY_TENANT_ID: vasp-a
+      API_KEY_ACTOR_ID: vasp-a-admin
+      API_KEY_ROLES: "tenant:admin,events:ingest,evidence:read,evidence:decrypt,evidence:export,policy:read,policy:approve,policy:activate,usage:read"
+      VASP_DOMAIN: vasp-a.local
+      VASP_DID: did:web:vasp-a.local
+      PILOT_AUDIT_SIGNERS: '{"signers":[{"tenant_id":"vasp-a","ed25519_private_key_hex":"4242424242424242424242424242424242424242424242424242424242424242"}]}'
+
+  vasp-b:
+    build:
+      context: .
+      dockerfile: docker/api/Dockerfile
+    image: clearproof-api:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      vault-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8002:8000"
+    environment:
+      DATABASE_URL: postgresql://clearproof:dev-only-password@postgres:5432/clearproof
+      PII_MASTER_KEY: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ALLOW_INSECURE_HKDF_SALT: "1"
+      CLEARPROOF_KMS_PROVIDER: vault-transit
+      CLEARPROOF_VAULT_ADDR: http://vault:8200
+      CLEARPROOF_VAULT_TOKEN: dev-only-vault-token
+      CLEARPROOF_VAULT_TRANSIT_KEY: clearproof-kek
+      CLEARPROOF_VAULT_ALLOW_INSECURE_HTTP: "1"
+      AUTH_MODE: api-key
+      API_KEY: dev-only-vasp-b-bootstrap-key-00000002
+      API_KEY_TENANT_ID: vasp-b
+      API_KEY_ACTOR_ID: vasp-b-admin
+      API_KEY_ROLES: "tenant:admin,events:ingest,evidence:read,evidence:decrypt,evidence:export,policy:read,policy:approve,policy:activate,usage:read"
+      VASP_DOMAIN: vasp-b.local
+      VASP_DID: did:web:vasp-b.local
+      PILOT_AUDIT_SIGNERS: '{"signers":[{"tenant_id":"vasp-b","ed25519_private_key_hex":"4343434343434343434343434343434343434343434343434343434343434343"}]}'

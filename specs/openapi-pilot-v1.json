@@ -1,0 +1,2857 @@
+{
+  "components": {
+    "schemas": {
+      "AttestationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "attestation_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Attestation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attestation_id"
+        ],
+        "title": "AttestationRequest",
+        "type": "object"
+      },
+      "ChallengeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Credential Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_id"
+        ],
+        "title": "ChallengeRequest",
+        "type": "object"
+      },
+      "CredentialIssueRequest": {
+        "description": "Request body for POST /credential/issue.",
+        "properties": {
+          "expires_in_seconds": {
+            "default": 31536000,
+            "description": "Credential TTL in seconds (default: 1 year)",
+            "exclusiveMinimum": 0.0,
+            "title": "Expires In Seconds",
+            "type": "integer"
+          },
+          "issuer_did": {
+            "description": "DID of the credential issuer (VASP / KYC provider)",
+            "title": "Issuer Did",
+            "type": "string"
+          },
+          "jurisdiction": {
+            "description": "ISO 3166-1 alpha-2",
+            "maxLength": 2,
+            "minLength": 2,
+            "title": "Jurisdiction",
+            "type": "string"
+          },
+          "kyc_tier": {
+            "description": "KYC verification tier: retail, professional, or institutional",
+            "pattern": "^(retail|professional|institutional)$",
+            "title": "Kyc Tier",
+            "type": "string"
+          },
+          "subject_wallet": {
+            "description": "Wallet address of the credentialed subject",
+            "title": "Subject Wallet",
+            "type": "string"
+          },
+          "wallet_ownership_attestation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional wallet-ownership attestation identifier (from POST /wallet/ownership/verify). When present, the attestation must currently be active and belong to subject_wallet; the issued credential then records wallet_ownership_verified=true. Evidence-based proof-level commitments remain governed by the staged wallet-ownership profile.",
+            "title": "Wallet Ownership Attestation Id"
+          }
+        },
+        "required": [
+          "issuer_did",
+          "subject_wallet",
+          "jurisdiction",
+          "kyc_tier"
+        ],
+        "title": "CredentialIssueRequest",
+        "type": "object"
+      },
+      "CredentialIssueResponse": {
+        "description": "Response body for POST /credential/issue.",
+        "properties": {
+          "commitment": {
+            "title": "Commitment",
+            "type": "string"
+          },
+          "credential_id": {
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "issued_at": {
+            "title": "Issued At",
+            "type": "integer"
+          },
+          "issuer_did": {
+            "title": "Issuer Did",
+            "type": "string"
+          },
+          "jurisdiction": {
+            "title": "Jurisdiction",
+            "type": "string"
+          },
+          "kyc_tier": {
+            "title": "Kyc Tier",
+            "type": "string"
+          },
+          "subject_wallet": {
+            "title": "Subject Wallet",
+            "type": "string"
+          },
+          "wallet_ownership_attestation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wallet Ownership Attestation Id"
+          },
+          "wallet_ownership_verified": {
+            "default": false,
+            "title": "Wallet Ownership Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "credential_id",
+          "commitment",
+          "issuer_did",
+          "subject_wallet",
+          "jurisdiction",
+          "kyc_tier",
+          "issued_at",
+          "expires_at"
+        ],
+        "title": "CredentialIssueResponse",
+        "type": "object"
+      },
+      "CredentialRevokeRequest": {
+        "description": "Request body for POST /credential/revoke.",
+        "properties": {
+          "credential_id": {
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Human-readable revocation reason",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "credential_id"
+        ],
+        "title": "CredentialRevokeRequest",
+        "type": "object"
+      },
+      "CredentialRevokeResponse": {
+        "description": "Response body for POST /credential/revoke.",
+        "properties": {
+          "credential_id": {
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "revoked_at": {
+            "title": "Revoked At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revoked",
+          "credential_id",
+          "revoked_at"
+        ],
+        "title": "CredentialRevokeResponse",
+        "type": "object"
+      },
+      "CredentialStatusResponse": {
+        "description": "Response body for GET /credential/{credential_id}.",
+        "properties": {
+          "credential_id": {
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "issued_at": {
+            "title": "Issued At",
+            "type": "integer"
+          },
+          "issuer_did": {
+            "title": "Issuer Did",
+            "type": "string"
+          },
+          "jurisdiction": {
+            "title": "Jurisdiction",
+            "type": "string"
+          },
+          "kyc_tier": {
+            "title": "Kyc Tier",
+            "type": "string"
+          },
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_id",
+          "status",
+          "issuer_did",
+          "jurisdiction",
+          "kyc_tier",
+          "issued_at",
+          "expires_at",
+          "revoked"
+        ],
+        "title": "CredentialStatusResponse",
+        "type": "object"
+      },
+      "EnrollmentBackfillPage": {
+        "additionalProperties": false,
+        "properties": {
+          "inventory_complete": {
+            "title": "Inventory Complete",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "validated_records": {
+            "maximum": 64.0,
+            "minimum": 0.0,
+            "title": "Validated Records",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "validated_records",
+          "next_cursor",
+          "inventory_complete"
+        ],
+        "title": "EnrollmentBackfillPage",
+        "type": "object"
+      },
+      "EnrollmentConsent": {
+        "additionalProperties": false,
+        "properties": {
+          "chain_id": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Chain Id",
+            "type": "integer"
+          },
+          "consent_expires_at": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Consent Expires At",
+            "type": "integer"
+          },
+          "credential": {
+            "$ref": "#/components/schemas/PilotCredential"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "clearproof-enrollment-v1",
+            "default": "clearproof-enrollment-v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential",
+          "chain_id",
+          "registry_address",
+          "consent_expires_at"
+        ],
+        "title": "EnrollmentConsent",
+        "type": "object"
+      },
+      "EnrollmentInventoryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "credential_id",
+          "eligible"
+        ],
+        "title": "EnrollmentInventoryEntry",
+        "type": "object"
+      },
+      "EnrollmentInventoryPage": {
+        "additionalProperties": false,
+        "properties": {
+          "authorization_consumed": {
+            "const": false,
+            "default": false,
+            "title": "Authorization Consumed",
+            "type": "boolean"
+          },
+          "checked_at": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Checked At",
+            "type": "integer"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/EnrollmentInventoryEntry"
+            },
+            "maxItems": 64,
+            "title": "Entries",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "schema_version": {
+            "const": "clearproof-enrollment-inventory-v1",
+            "default": "clearproof-enrollment-inventory-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "scope": {
+            "const": "live-enrollment-inventory",
+            "default": "live-enrollment-inventory",
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "checked_at",
+          "entries",
+          "next_cursor"
+        ],
+        "title": "EnrollmentInventoryPage",
+        "type": "object"
+      },
+      "EnrollmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "consent": {
+            "$ref": "#/components/schemas/EnrollmentConsent"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "signature": {
+            "maxLength": 132,
+            "minLength": 132,
+            "pattern": "^0x[0-9a-f]{130}$",
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "consent",
+          "signature",
+          "idempotency_key"
+        ],
+        "title": "EnrollmentRequest",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "timestamp"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "LogoutResponse": {
+        "properties": {
+          "revoked": {
+            "description": "True when an active session token was found and deleted",
+            "title": "Revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "LogoutResponse",
+        "type": "object"
+      },
+      "MetricsResponse": {
+        "properties": {
+          "avg_proof_generation_ms": {
+            "title": "Avg Proof Generation Ms",
+            "type": "number"
+          },
+          "avg_proof_verification_ms": {
+            "title": "Avg Proof Verification Ms",
+            "type": "number"
+          },
+          "credential_issued_count": {
+            "title": "Credential Issued Count",
+            "type": "integer"
+          },
+          "credential_revoked_count": {
+            "title": "Credential Revoked Count",
+            "type": "integer"
+          },
+          "proof_generated_count": {
+            "title": "Proof Generated Count",
+            "type": "integer"
+          },
+          "proof_verified_count": {
+            "title": "Proof Verified Count",
+            "type": "integer"
+          },
+          "uptime_seconds": {
+            "title": "Uptime Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "proof_generated_count",
+          "proof_verified_count",
+          "avg_proof_generation_ms",
+          "avg_proof_verification_ms",
+          "credential_issued_count",
+          "credential_revoked_count",
+          "uptime_seconds"
+        ],
+        "title": "MetricsResponse",
+        "type": "object"
+      },
+      "NonceResponse": {
+        "properties": {
+          "nonce": {
+            "description": "Random nonce to include in the SIWE message",
+            "title": "Nonce",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nonce"
+        ],
+        "title": "NonceResponse",
+        "type": "object"
+      },
+      "PilotCredential": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_nonce": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Credential Nonce",
+            "type": "string"
+          },
+          "expires_at": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "holder_commitment": {
+            "maxLength": 77,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,76})$",
+            "title": "Holder Commitment",
+            "type": "string"
+          },
+          "issued_at": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Issued At",
+            "type": "integer"
+          },
+          "issuer_did": {
+            "maxLength": 512,
+            "title": "Issuer Did",
+            "type": "string"
+          },
+          "jurisdiction": {
+            "maxLength": 2,
+            "minLength": 2,
+            "pattern": "^[A-Z]{2}$",
+            "title": "Jurisdiction",
+            "type": "string"
+          },
+          "kyc_tier": {
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Kyc Tier",
+            "type": "integer"
+          },
+          "sanctions_clear": {
+            "title": "Sanctions Clear",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": "clearproof-credential-v1",
+            "default": "clearproof-credential-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "subject_wallet": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Subject Wallet",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "credential_nonce",
+          "issuer_did",
+          "subject_wallet",
+          "holder_commitment",
+          "jurisdiction",
+          "kyc_tier",
+          "sanctions_clear",
+          "issued_at",
+          "expires_at"
+        ],
+        "title": "PilotCredential",
+        "type": "object"
+      },
+      "ProofGenerateRequest": {
+        "properties": {
+          "amount_usd": {
+            "description": "Transfer amount in USD",
+            "exclusiveMinimum": 0.0,
+            "title": "Amount Usd",
+            "type": "number"
+          },
+          "asset": {
+            "description": "Asset symbol, e.g. USDC",
+            "title": "Asset",
+            "type": "string"
+          },
+          "beneficiary_hpke_public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Beneficiary VASP's X25519 public key (base64url, 32 bytes) for HPKE v2 envelope encryption (RFC 9180). When omitted, use operator configuration or strict counterparty discovery. Lookup failures reject the request.",
+            "title": "Beneficiary Hpke Public Key"
+          },
+          "credential_id": {
+            "description": "Credential ID held by user's wallet",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "destination_vasp_did": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Beneficiary VASP DID",
+            "title": "Destination Vasp Did"
+          },
+          "destination_wallet": {
+            "description": "Beneficiary wallet address",
+            "title": "Destination Wallet",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "Client-supplied idempotency key for retries",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "jurisdiction": {
+            "description": "ISO 3166-1 alpha-2 of originating jurisdiction",
+            "maxLength": 2,
+            "minLength": 2,
+            "title": "Jurisdiction",
+            "type": "string"
+          },
+          "originator_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Originator Account"
+          },
+          "originator_address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Originator Address"
+          },
+          "originator_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Originator Name"
+          },
+          "transfer_nonce": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional per-transfer nonce or transfer ID. When set it is bound into the transfer hash and nullifier, so repeated transfers with the same wallets and amount get distinct nullifiers.",
+            "title": "Transfer Nonce"
+          },
+          "wallet_address": {
+            "description": "Originator wallet address",
+            "title": "Wallet Address",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_id",
+          "wallet_address",
+          "amount_usd",
+          "asset",
+          "destination_wallet",
+          "jurisdiction",
+          "idempotency_key"
+        ],
+        "title": "ProofGenerateRequest",
+        "type": "object"
+      },
+      "ProofVerifyRequest": {
+        "properties": {
+          "expected_amount_tier": {
+            "description": "Tier the verifier expects",
+            "maximum": 4.0,
+            "minimum": 1.0,
+            "title": "Expected Amount Tier",
+            "type": "integer"
+          },
+          "groth16_proof": {
+            "additionalProperties": true,
+            "description": "Groth16 proof object",
+            "title": "Groth16 Proof",
+            "type": "object"
+          },
+          "originator_vasp_did": {
+            "title": "Originator Vasp Did",
+            "type": "string"
+          },
+          "proof_id": {
+            "title": "Proof Id",
+            "type": "string"
+          },
+          "public_signals": {
+            "description": "Public signals array from prover",
+            "items": {
+              "type": "string"
+            },
+            "title": "Public Signals",
+            "type": "array"
+          },
+          "transfer_timestamp": {
+            "title": "Transfer Timestamp",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "proof_id",
+          "groth16_proof",
+          "public_signals",
+          "expected_amount_tier",
+          "originator_vasp_did",
+          "transfer_timestamp"
+        ],
+        "title": "ProofVerifyRequest",
+        "type": "object"
+      },
+      "ProofVerifyResponse": {
+        "properties": {
+          "compliance_attestations": {
+            "additionalProperties": true,
+            "title": "Compliance Attestations",
+            "type": "object"
+          },
+          "proof_id": {
+            "title": "Proof Id",
+            "type": "string"
+          },
+          "rejection_reasons": {
+            "description": "Why the proof was rejected. Empty when valid is true.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Rejection Reasons",
+            "type": "array"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          },
+          "verified_at": {
+            "title": "Verified At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "valid",
+          "proof_id",
+          "compliance_attestations",
+          "verified_at"
+        ],
+        "title": "ProofVerifyResponse",
+        "type": "object"
+      },
+      "ReadinessChecks": {
+        "additionalProperties": false,
+        "properties": {
+          "database": {
+            "title": "Database",
+            "type": "boolean"
+          },
+          "migration_history": {
+            "title": "Migration History",
+            "type": "boolean"
+          },
+          "storage_key": {
+            "title": "Storage Key",
+            "type": "boolean"
+          },
+          "target_configuration": {
+            "title": "Target Configuration",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "database",
+          "migration_history",
+          "storage_key",
+          "target_configuration"
+        ],
+        "title": "ReadinessChecks",
+        "type": "object"
+      },
+      "ReadinessReport": {
+        "additionalProperties": false,
+        "properties": {
+          "authorization_consumed": {
+            "const": false,
+            "default": false,
+            "title": "Authorization Consumed",
+            "type": "boolean"
+          },
+          "capability": {
+            "enum": [
+              "inspection",
+              "proving",
+              "runtime",
+              "kms",
+              "bilateral",
+              "custody",
+              "quorum"
+            ],
+            "title": "Capability",
+            "type": "string"
+          },
+          "checked_at": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Checked At",
+            "type": "integer"
+          },
+          "checks": {
+            "$ref": "#/components/schemas/ReadinessChecks"
+          },
+          "current_state_checked": {
+            "const": false,
+            "default": false,
+            "title": "Current State Checked",
+            "type": "boolean"
+          },
+          "production_eligible": {
+            "const": false,
+            "default": false,
+            "title": "Production Eligible",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "const": "clearproof-pilot-readiness-v1",
+            "default": "clearproof-pilot-readiness-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "scope": {
+            "const": "configured-target-preflight",
+            "default": "configured-target-preflight",
+            "title": "Scope",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "not_ready"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "capability",
+          "checked_at",
+          "checks"
+        ],
+        "title": "ReadinessReport",
+        "type": "object"
+      },
+      "RevocationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "reason_code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Reason Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "credential_id",
+          "idempotency_key",
+          "reason_code"
+        ],
+        "title": "RevocationRequest",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VerifyResponse": {
+        "properties": {
+          "address": {
+            "description": "Verified Ethereum address",
+            "title": "Address",
+            "type": "string"
+          },
+          "chain_id": {
+            "description": "Chain ID from the SIWE message",
+            "title": "Chain Id",
+            "type": "integer"
+          },
+          "expires_at": {
+            "description": "ISO-8601 session expiry timestamp",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "session_token": {
+            "description": "Bearer token for subsequent API calls",
+            "title": "Session Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_token",
+          "address",
+          "chain_id",
+          "expires_at"
+        ],
+        "title": "VerifyResponse",
+        "type": "object"
+      },
+      "src__api__routes__auth__VerifyRequest": {
+        "properties": {
+          "message": {
+            "description": "The full EIP-4361 SIWE message string",
+            "title": "Message",
+            "type": "string"
+          },
+          "signature": {
+            "description": "Ethereum signature of the message (0x-prefixed hex)",
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "signature"
+        ],
+        "title": "VerifyRequest",
+        "type": "object"
+      },
+      "src__api__routes__wallet_ownership__VerifyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "nonce": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Nonce",
+            "type": "string"
+          },
+          "signature": {
+            "maxLength": 8192,
+            "minLength": 4,
+            "pattern": "^0x[0-9a-fA-F]+$",
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nonce",
+          "signature"
+        ],
+        "title": "VerifyRequest",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Development tools for proof inspection, tenant-scoped policy evaluation and encrypted transfer evidence.",
+    "title": "ZK Travel Rule Compliance Bridge",
+    "version": "0.9.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/.well-known/clearproof.json": {
+      "get": {
+        "operationId": "well_known_clearproof__well_known_clearproof_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Well Known Clearproof  Well Known Clearproof Json Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "clearproof discovery document",
+        "tags": [
+          "discovery"
+        ]
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "description": "Delete the caller's active SIWE Bearer session token immediately.",
+        "operationId": "logout_auth_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Revoke active SIWE session",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/nonce": {
+      "get": {
+        "description": "Generate a random nonce for constructing a SIWE message.\n\nThe nonce is valid for 5 minutes and can only be used once.",
+        "operationId": "get_nonce_auth_nonce_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NonceResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Generate SIWE nonce",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/verify": {
+      "post": {
+        "description": "Verify a signed SIWE message and issue a session token.\n\nThe client must:\n1. Request a nonce via GET /auth/nonce\n2. Build an EIP-4361 message including that nonce\n3. Sign the message with their Ethereum wallet\n4. Submit the message + signature here\n\nOn success, returns a session token usable as a Bearer token.",
+        "operationId": "verify_signature_auth_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/src__api__routes__auth__VerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify SIWE signature",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/credential/issue": {
+      "post": {
+        "description": "Issue a new zkKYC credential and register it in the credential registry.\n\nThe returned commitment is a Poseidon hash of the credential fields,\nsuitable for inclusion in Merkle trees and ZK circuit inputs.\n\nWhen wallet_ownership_attestation_id is supplied, the wallet-ownership\nattestation must currently be active (unexpired, unrevoked, no delegation\nreview) and must belong to subject_wallet; the issued credential then\ncarries wallet_ownership_verified=true with the attestation identifier\nrecorded. The Poseidon commitment is unchanged: the legacy credential\npreimage has no circuit counterpart for this field, and evidence-level\ncommitments live in the staged wallet-ownership extension profile.",
+        "operationId": "issue_credential_credential_issue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialIssueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialIssueResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Issue zkKYC credential",
+        "tags": [
+          "credential"
+        ]
+      }
+    },
+    "/credential/revoke": {
+      "post": {
+        "description": "Revoke a previously-issued zkKYC credential.\n\nRevoked credentials will fail any subsequent proof generation attempt.\nThe caller must belong to the owning tenant and hold ``credential:revoke``\nfor the credential's issuer.",
+        "operationId": "revoke_credential_credential_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialRevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialRevokeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke credential",
+        "tags": [
+          "credential"
+        ]
+      }
+    },
+    "/credential/{credential_id}": {
+      "get": {
+        "description": "Retrieve the status of a credential (active / revoked / expired).\n\nDoes **not** return the full credential data or PII \u2014 only metadata\nsufficient for the caller to decide whether to proceed with proof generation.\nOnly the owning tenant can read it.",
+        "operationId": "get_credential_status_credential__credential_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "title": "Credential Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get credential status",
+        "tags": [
+          "credential"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "description": "Process liveness only. Does not inspect database, trust, artifacts or external services.",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health check",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/metrics": {
+      "get": {
+        "description": "Basic operational metrics.\n\nThese counters are process-local and reset on restart. No telemetry exporter\nor pilot-service instrumentation is configured by this endpoint.",
+        "operationId": "get_metrics_metrics_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Operational metrics",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/pilot/admin/api-keys": {
+      "get": {
+        "operationId": "list_api_keys_pilot_admin_api_keys_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List durable API key metadata for the authenticated tenant",
+        "tags": [
+          "pilot-admin-api-keys"
+        ]
+      },
+      "post": {
+        "operationId": "create_api_key_pilot_admin_api_keys_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create a durable tenant-scoped API key (secret returned once)",
+        "tags": [
+          "pilot-admin-api-keys"
+        ]
+      }
+    },
+    "/pilot/admin/api-keys/{key_id}/revoke": {
+      "post": {
+        "operationId": "revoke_api_key_pilot_admin_api_keys__key_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Immediately revoke a tenant-scoped API key",
+        "tags": [
+          "pilot-admin-api-keys"
+        ]
+      }
+    },
+    "/pilot/admin/api-keys/{key_id}/rotate": {
+      "post": {
+        "operationId": "rotate_api_key_pilot_admin_api_keys__key_id__rotate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Atomically revoke an API key and issue a replacement",
+        "tags": [
+          "pilot-admin-api-keys"
+        ]
+      }
+    },
+    "/pilot/audit/append": {
+      "post": {
+        "operationId": "append_audit_pilot_audit_append_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Append a hash-chained encrypted entry to the tenant WORM audit log",
+        "tags": [
+          "pilot-audit"
+        ]
+      }
+    },
+    "/pilot/audit/export": {
+      "post": {
+        "operationId": "export_audit_pilot_audit_export_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Export a signed, SAR-redacted FATF supervision evidence pack",
+        "tags": [
+          "pilot-audit"
+        ]
+      }
+    },
+    "/pilot/audit/verify": {
+      "post": {
+        "operationId": "verify_audit_pilot_audit_verify_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Verify contiguous hash-chain integrity of the tenant WORM audit log",
+        "tags": [
+          "pilot-audit"
+        ]
+      }
+    },
+    "/pilot/bilateral/probe": {
+      "post": {
+        "operationId": "probe_bilateral_pilot_bilateral_probe_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Probe counterparty TRP-v3 peer trust and optional .well-known HPKE continuity",
+        "tags": [
+          "pilot-bilateral"
+        ]
+      }
+    },
+    "/pilot/bilateral/receive": {
+      "post": {
+        "operationId": "receive_bilateral_pilot_bilateral_receive_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Receive and verify a signed peer-to-peer HTTP TRP-v3 bilateral transfer evidence message",
+        "tags": [
+          "pilot-bilateral"
+        ]
+      }
+    },
+    "/pilot/bilateral/send": {
+      "post": {
+        "operationId": "send_bilateral_pilot_bilateral_send_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Deliver an authorized pilot-transfer-v3 receipt and HPKE envelope to a counterparty over HTTP TRP-v3",
+        "tags": [
+          "pilot-bilateral"
+        ]
+      }
+    },
+    "/pilot/credential/backfill": {
+      "post": {
+        "operationId": "backfill_enrollment_inventory_pilot_credential_backfill_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentBackfillPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Validate and index one retained enrollment page",
+        "tags": [
+          "pilot-credential"
+        ]
+      }
+    },
+    "/pilot/credential/enroll": {
+      "post": {
+        "operationId": "enroll_pilot_credential_enroll_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record wallet-authorized enrollment pending root publication",
+        "tags": [
+          "pilot-credential"
+        ]
+      }
+    },
+    "/pilot/credential/list": {
+      "post": {
+        "operationId": "list_enrollment_pilot_credential_list_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentInventoryPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Discover scoped enrolled credentials with bounded live pagination",
+        "tags": [
+          "pilot-credential"
+        ]
+      }
+    },
+    "/pilot/credential/revoke": {
+      "post": {
+        "operationId": "revoke_pilot_credential_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevocationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke an enrolled credential in durable tenant state",
+        "tags": [
+          "pilot-credential"
+        ]
+      }
+    },
+    "/pilot/custody/{integration_id}": {
+      "post": {
+        "operationId": "receive_custody_webhook_pilot_custody__integration_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "integration_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Integration Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify and retain a signed custody provider webhook notification",
+        "tags": [
+          "pilot-custody"
+        ]
+      }
+    },
+    "/pilot/events/ingest": {
+      "post": {
+        "operationId": "ingest_event_pilot_events_ingest_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Retain an observation from an authorized internal source actor",
+        "tags": [
+          "pilot-events"
+        ]
+      }
+    },
+    "/pilot/events/investigate": {
+      "post": {
+        "operationId": "investigate_events_pilot_events_investigate_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Replay retained observations without moving funds or consuming authorization",
+        "tags": [
+          "pilot-events"
+        ]
+      }
+    },
+    "/pilot/events/queue": {
+      "post": {
+        "operationId": "investigation_queue_pilot_events_queue_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Page through tenant investigations with aged unresolved findings",
+        "tags": [
+          "pilot-events"
+        ]
+      }
+    },
+    "/pilot/evidence/export": {
+      "post": {
+        "operationId": "export_evidence_bundle_pilot_evidence_export_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Export an HPKE-encrypted authorization evidence bundle for an approved offline reviewer",
+        "tags": [
+          "pilot-evidence"
+        ]
+      }
+    },
+    "/pilot/fireblocks/{integration_id}": {
+      "post": {
+        "operationId": "receive_fireblocks_pilot_fireblocks__integration_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "integration_id",
+            "required": true,
+            "schema": {
+              "title": "Integration Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify and retain a signed Fireblocks notification from a tenant relay",
+        "tags": [
+          "pilot-fireblocks"
+        ]
+      }
+    },
+    "/pilot/policy/activate": {
+      "post": {
+        "operationId": "activate_policy_pilot_policy_activate_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Activate a previously reviewed and approved policy for its scope",
+        "tags": [
+          "pilot-policy"
+        ]
+      }
+    },
+    "/pilot/policy/approve": {
+      "post": {
+        "operationId": "approve_policy_pilot_policy_approve_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Retain reviewed policy and expected cases without activating it",
+        "tags": [
+          "pilot-policy"
+        ]
+      }
+    },
+    "/pilot/policy/diff": {
+      "post": {
+        "operationId": "policy_diff_pilot_policy_diff_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Compare policy versions against tenant-provided evidence snapshots",
+        "tags": [
+          "pilot-policy"
+        ]
+      }
+    },
+    "/pilot/policy/diff/stored": {
+      "post": {
+        "operationId": "diff_stored_policy_pilot_policy_diff_stored_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Compare retained policies and cases in the authenticated tenant",
+        "tags": [
+          "pilot-policy"
+        ]
+      }
+    },
+    "/pilot/profiles": {
+      "post": {
+        "operationId": "upsert_profile_pilot_profiles_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create or update a tenant trust profile in encrypted storage",
+        "tags": [
+          "pilot-profiles"
+        ]
+      }
+    },
+    "/pilot/profiles/read": {
+      "post": {
+        "operationId": "read_profile_pilot_profiles_read_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read an encrypted tenant trust profile by ID and optional revision",
+        "tags": [
+          "pilot-profiles"
+        ]
+      }
+    },
+    "/pilot/proof/authorize": {
+      "post": {
+        "operationId": "authorize_proof_pilot_proof_authorize_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Consume a local pilot authorization or retrieve its exact retry receipt",
+        "tags": [
+          "pilot-authorization"
+        ]
+      }
+    },
+    "/pilot/proof/evaluate": {
+      "post": {
+        "operationId": "evaluate_proof_pilot_proof_evaluate_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Evaluate current proof and retained facts without consuming authorization",
+        "tags": [
+          "pilot-proof"
+        ]
+      }
+    },
+    "/pilot/proof/inspect": {
+      "post": {
+        "operationId": "inspect_proof_pilot_proof_inspect_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Inspect a current pilot proof without authorizing or consuming it",
+        "tags": [
+          "pilot-proof"
+        ]
+      }
+    },
+    "/pilot/proof/jobs": {
+      "get": {
+        "operationId": "list_jobs_pilot_proof_jobs_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List recent proof job metadata for the authenticated tenant",
+        "tags": [
+          "pilot-proof-jobs"
+        ]
+      },
+      "post": {
+        "operationId": "enqueue_job_pilot_proof_jobs_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Queue an encrypted current pilot proving request",
+        "tags": [
+          "pilot-proof-jobs"
+        ]
+      }
+    },
+    "/pilot/proof/jobs/{job_id}": {
+      "get": {
+        "operationId": "read_job_pilot_proof_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read owned job metadata and a currently valid completed result",
+        "tags": [
+          "pilot-proof-jobs"
+        ]
+      }
+    },
+    "/pilot/proof/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_job_pilot_proof_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel an owned queued or running proof job",
+        "tags": [
+          "pilot-proof-jobs"
+        ]
+      }
+    },
+    "/pilot/proof/jobs/{job_id}/retry": {
+      "post": {
+        "operationId": "retry_job_pilot_proof_jobs__job_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retry an owned failed job within its original deadline and attempt limit",
+        "tags": [
+          "pilot-proof-jobs"
+        ]
+      }
+    },
+    "/pilot/proof/observations/list": {
+      "post": {
+        "operationId": "discover_observations_pilot_proof_observations_list_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Discover retained tenant observations with bounded live pagination",
+        "tags": [
+          "pilot-proof"
+        ]
+      }
+    },
+    "/pilot/proof/observations/read": {
+      "post": {
+        "operationId": "get_observation_pilot_proof_observations_read_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read a retained tenant observation without current reevaluation",
+        "tags": [
+          "pilot-proof"
+        ]
+      }
+    },
+    "/pilot/proof/observations/report": {
+      "post": {
+        "operationId": "report_observations_pilot_proof_observations_report_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Summarize an explicit cohort of retained tenant observations",
+        "tags": [
+          "pilot-proof"
+        ]
+      }
+    },
+    "/pilot/proof/observe": {
+      "post": {
+        "operationId": "observe_proof_pilot_proof_observe_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Retain a non-enforcing proof observation with idempotent retries",
+        "tags": [
+          "pilot-proof"
+        ]
+      }
+    },
+    "/pilot/readiness/{capability}/{target_id}": {
+      "get": {
+        "operationId": "readiness_pilot_readiness__capability___target_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "capability",
+            "required": true,
+            "schema": {
+              "enum": [
+                "inspection",
+                "proving",
+                "runtime",
+                "kms",
+                "bilateral",
+                "custody",
+                "quorum"
+              ],
+              "title": "Capability",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "target_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Target Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessReport"
+                }
+              }
+            },
+            "description": "One or more configuration preflight checks failed"
+          }
+        },
+        "summary": "Check scoped target configuration, storage keys and database without proving or consumption",
+        "tags": [
+          "pilot-readiness"
+        ]
+      }
+    },
+    "/pilot/roots/quorum-publish": {
+      "post": {
+        "operationId": "quorum_publish_root_pilot_roots_quorum_publish_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Publish an N-of-M operator-attested root snapshot (halts on operator disagreement)",
+        "tags": [
+          "pilot-roots"
+        ]
+      }
+    },
+    "/pilot/roots/quorum-status": {
+      "get": {
+        "operationId": "quorum_status_pilot_roots_quorum_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Inspect configured N-of-M root quorum policies and latest retained root heads for the tenant",
+        "tags": [
+          "pilot-roots"
+        ]
+      }
+    },
+    "/pilot/sanctions/rescreen": {
+      "post": {
+        "operationId": "rescreen_sanctions_pilot_sanctions_rescreen_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Re-screen active tenant enrollments and transfer sessions against updated sanctions addresses",
+        "tags": [
+          "pilot-sanctions"
+        ]
+      }
+    },
+    "/pilot/sessions": {
+      "post": {
+        "operationId": "create_session_pilot_sessions_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create a dynamic transfer session bound to a tenant trust profile",
+        "tags": [
+          "pilot-sessions"
+        ]
+      }
+    },
+    "/pilot/sessions/read": {
+      "post": {
+        "operationId": "read_session_pilot_sessions_read_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read non-PII metadata for a dynamic transfer session",
+        "tags": [
+          "pilot-sessions"
+        ]
+      }
+    },
+    "/pilot/usage": {
+      "get": {
+        "operationId": "read_usage_pilot_usage_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read retained tenant record counters, not billable charges",
+        "tags": [
+          "pilot-usage"
+        ]
+      }
+    },
+    "/proof/generate": {
+      "post": {
+        "operationId": "generate_proof_proof_generate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProofGenerateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Generate Proof Proof Generate Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Generate ZK compliance proof",
+        "tags": [
+          "proof"
+        ]
+      }
+    },
+    "/proof/verify": {
+      "post": {
+        "operationId": "verify_proof_proof_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProofVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProofVerifyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify ZK compliance proof",
+        "tags": [
+          "proof"
+        ]
+      }
+    },
+    "/wallet/ownership/attestations/{attestation_id}": {
+      "get": {
+        "operationId": "status_wallet_ownership_attestations__attestation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attestation_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Attestation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Check current wallet evidence eligibility",
+        "tags": [
+          "wallet-ownership"
+        ]
+      }
+    },
+    "/wallet/ownership/challenge": {
+      "post": {
+        "operationId": "challenge_wallet_ownership_challenge_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prepare a five-minute signature challenge (EIP-4361 when PILOT_SIWE_DOMAIN is set)",
+        "tags": [
+          "wallet-ownership"
+        ]
+      }
+    },
+    "/wallet/ownership/credential": {
+      "post": {
+        "operationId": "credential_wallet_ownership_credential_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttestationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Issue a versioned wallet-ownership credential extension",
+        "tags": [
+          "wallet-ownership"
+        ]
+      }
+    },
+    "/wallet/ownership/delegation-check": {
+      "post": {
+        "operationId": "delegation_check_wallet_ownership_delegation_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttestationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Force an immediate EIP-7702 delegation re-check (scheduler entry point)",
+        "tags": [
+          "wallet-ownership"
+        ]
+      }
+    },
+    "/wallet/ownership/evidence/{attestation_id}": {
+      "get": {
+        "operationId": "evidence_wallet_ownership_evidence__attestation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "attestation_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Attestation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Supervisor-readable evidence export for one verification",
+        "tags": [
+          "wallet-ownership"
+        ]
+      }
+    },
+    "/wallet/ownership/revoke": {
+      "post": {
+        "operationId": "revoke_wallet_ownership_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttestationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke an attestation within its authenticated issuer scope",
+        "tags": [
+          "wallet-ownership"
+        ]
+      }
+    },
+    "/wallet/ownership/verify": {
+      "post": {
+        "operationId": "verify_wallet_ownership_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/src__api__routes__wallet_ownership__VerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Consume a challenge and retain a 24-hour attestation",
+        "tags": [
+          "wallet-ownership"
+        ]
+      }
+    }
+  }
+}

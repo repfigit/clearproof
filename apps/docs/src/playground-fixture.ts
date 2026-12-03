@@ -139,3 +139,99 @@ export function loadSyntheticSupervisorPackFixture(): SyntheticSupervisorPackFix
   cachedPackFixture = { packJson: JSON.stringify(pack, null, 2), publicKeyHex };
   return cachedPackFixture;
 }
+
+export interface SyntheticQuorumFixture {
+  policyJson: string;
+  validBundlesJson: string;
+  conflictBundlesJson: string;
+  referenceNow: number;
+}
+
+let cachedQuorumFixture: SyntheticQuorumFixture | null = null;
+
+/** Build deterministic 2-of-3 Ed25519-signed root quorum fixtures (valid agreement + disagreement halt, zero PII). */
+export function loadSyntheticQuorumFixture(): SyntheticQuorumFixture {
+  if (cachedQuorumFixture !== null) return cachedQuorumFixture;
+  const pkcs8Prefix = Buffer.from('302e020100300506032b657004220420', 'hex');
+  const makeOperator = (fillByte: number) => {
+    const seed = Buffer.alloc(32, fillByte);
+    const privateKey = createPrivateKey({ key: Buffer.concat([pkcs8Prefix, seed]), format: 'der', type: 'pkcs8' });
+    const spki = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+    const publicKeyHex = spki.subarray(spki.length - 32).toString('hex');
+    const keyId = createHash('sha256')
+      .update('clearproof/root-key/v1\0', 'ascii')
+      .update(Buffer.from(publicKeyHex, 'hex'))
+      .digest('hex');
+    return { privateKey, publicKeyHex, keyId };
+  };
+
+  const op1 = makeOperator(0x51);
+  const op2 = makeOperator(0x52);
+  const op3 = makeOperator(0x53);
+
+  const tenantId = 'vasp-demo-eu';
+  const chainId = 11155111;
+  const registryAddress = '0x1111111111111111111111111111111111111111';
+  const kind = 'sanctions-root';
+  const issuedAt = 1770000000;
+  const expiresAt = 1770003600;
+  const referenceNow = 1770000100;
+
+  const policy = {
+    tenant_id: tenantId,
+    chain_id: chainId,
+    registry_address: registryAddress,
+    kind,
+    threshold: 2,
+    max_staleness_seconds: 3600,
+    authorities: [op1, op2, op3].map(op => ({
+      public_key: op.publicKeyHex,
+      tenant_id: tenantId,
+      chain_id: chainId,
+      registry_address: registryAddress,
+      kinds: [kind],
+      not_before: issuedAt - 3600,
+      not_after: expiresAt + 86400,
+      compromised_at: null,
+      issuer_dids: [],
+    })),
+  };
+
+  const signBundle = (root: string, signers: Array<{ privateKey: ReturnType<typeof createPrivateKey>; keyId: string }>) => {
+    const snapshot = {
+      schema_version: 'clearproof-root-snapshot-v1',
+      tenant_id: tenantId,
+      chain_id: chainId,
+      registry_address: registryAddress,
+      kind,
+      root,
+      revision: 1,
+      issued_at: issuedAt,
+      expires_at: expiresAt,
+    };
+    const msg = Buffer.concat([
+      Buffer.from('clearproof/root-approval/v1\0', 'ascii'),
+      Buffer.from(canonicalJsonString(snapshot), 'utf8'),
+    ]);
+    return {
+      schema_version: 'clearproof-root-quorum-v1',
+      snapshot,
+      attestations: signers.map((signer, idx) => ({
+        key_id: signer.keyId,
+        signed_at: issuedAt + 10 + idx,
+        signature: cryptoSign(null, msg, signer.privateKey).toString('hex'),
+      })),
+    };
+  };
+
+  const bundleA = signBundle('5184729184729184729184729184729184729184729184729184729184729', [op1, op2]);
+  const bundleB = signBundle('9994729184729184729184729184729184729184729184729184729184729', [op2, op3]);
+
+  cachedQuorumFixture = {
+    policyJson: JSON.stringify(policy, null, 2),
+    validBundlesJson: JSON.stringify([bundleA], null, 2),
+    conflictBundlesJson: JSON.stringify([bundleA, bundleB], null, 2),
+    referenceNow,
+  };
+  return cachedQuorumFixture;
+}

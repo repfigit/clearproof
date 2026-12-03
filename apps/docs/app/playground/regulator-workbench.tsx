@@ -6,17 +6,23 @@ import {
   PILOT_V3_PRESETS,
   PILOT_V3_SIGNAL_LABELS,
   inspectPilotV3SignalsInBrowser,
+  reconcileRootQuorumInBrowser,
   verifySupervisorPackInBrowser,
+  type BrowserRootQuorumResult,
   type BrowserSupervisorVerifyResult,
   type PilotV3InspectionResult,
 } from '../../src/regulator-verifier';
 import { PlaygroundVerifier, type PlaygroundClientProps } from './verifier-client';
 
-export type WorkbenchTab = 'legacy' | 'pilot-v3' | 'supervisor-pack';
+export type WorkbenchTab = 'legacy' | 'pilot-v3' | 'supervisor-pack' | 'quorum';
 
 export interface RegulatorWorkbenchProps extends PlaygroundClientProps {
   samplePackJson: string;
   samplePackPublicKeyHex: string;
+  sampleQuorumPolicyJson: string;
+  sampleQuorumValidBundlesJson: string;
+  sampleQuorumConflictBundlesJson: string;
+  sampleQuorumReferenceNow: number;
 }
 
 export function RegulatorWorkbench({
@@ -27,6 +33,10 @@ export function RegulatorWorkbench({
   pairFn,
   samplePackJson,
   samplePackPublicKeyHex,
+  sampleQuorumPolicyJson,
+  sampleQuorumValidBundlesJson,
+  sampleQuorumConflictBundlesJson,
+  sampleQuorumReferenceNow,
 }: RegulatorWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('legacy');
 
@@ -41,6 +51,12 @@ export function RegulatorWorkbench({
   const [pubKeyHex, setPubKeyHex] = useState<string>(samplePackPublicKeyHex);
   const [packRunning, setPackRunning] = useState<boolean>(false);
   const [packResult, setPackResult] = useState<BrowserSupervisorVerifyResult | null>(null);
+
+  // Tab 4: N-of-M Root Quorum WebCrypto verifier & disagreement halt state
+  const [quorumPolicyJson, setQuorumPolicyJson] = useState<string>(sampleQuorumPolicyJson);
+  const [quorumBundlesJson, setQuorumBundlesJson] = useState<string>(sampleQuorumValidBundlesJson);
+  const [quorumRunning, setQuorumRunning] = useState<boolean>(false);
+  const [quorumResult, setQuorumResult] = useState<BrowserRootQuorumResult | null>(null);
 
   function applyPilotPreset(nextSignals: string[]) {
     setPilotSignals(nextSignals);
@@ -69,6 +85,21 @@ export function RegulatorWorkbench({
     setPackJson(nextJson);
     setPubKeyHex(samplePackPublicKeyHex);
     void runPackVerify(nextJson, samplePackPublicKeyHex);
+  }
+
+  async function runQuorumVerify(bundlesText: string, policyText: string) {
+    setQuorumRunning(true);
+    try {
+      setQuorumResult(await reconcileRootQuorumInBrowser(bundlesText, policyText, sampleQuorumReferenceNow));
+    } finally {
+      setQuorumRunning(false);
+    }
+  }
+
+  function applyQuorumPreset(nextBundlesJson: string) {
+    setQuorumPolicyJson(sampleQuorumPolicyJson);
+    setQuorumBundlesJson(nextBundlesJson);
+    void runQuorumVerify(nextBundlesJson, sampleQuorumPolicyJson);
   }
 
   const tabButtonClass = (tab: WorkbenchTab) =>
@@ -105,6 +136,15 @@ export function RegulatorWorkbench({
           className={tabButtonClass('supervisor-pack')}
         >
           FATF supervisor pack (WebCrypto)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'quorum'}
+          onClick={() => setActiveTab('quorum')}
+          className={tabButtonClass('quorum')}
+        >
+          N-of-M root quorum (WebCrypto)
         </button>
       </div>
 
@@ -255,6 +295,104 @@ export function RegulatorWorkbench({
                   className="x:overflow-x-auto x:rounded x:bg-gray-100 x:dark:bg-gray-900 x:p-4 x:text-xs"
                 >
                   {JSON.stringify(packResult, null, 2)}
+                </pre>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {activeTab === 'quorum' && (
+        <div className="x:space-y-4">
+          <section className="x:rounded-lg x:border x:border-gray-200 x:dark:border-gray-800 x:p-5 x:space-y-4">
+            <div className="x:flex x:flex-wrap x:items-center x:justify-between x:gap-3">
+              <div>
+                <h2 className="x:text-lg x:font-semibold">N-of-M Root Quorum offline verifier</h2>
+                <p className="x:text-sm x:text-gray-600 x:dark:text-gray-400">
+                  Verifies multi-operator Ed25519 root quorum bundles (<code>clearproof-root-quorum-v1</code>) via
+                  browser WebCrypto and halts fail-closed on conflicting operator roots.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={quorumRunning}
+                onClick={() => void runQuorumVerify(quorumBundlesJson, quorumPolicyJson)}
+                className="x:rounded-md x:bg-indigo-600 x:px-4 x:py-2 x:text-sm x:font-semibold x:text-white x:hover:bg-indigo-500 x:disabled:opacity-50"
+              >
+                {quorumRunning ? 'Verifying quorum…' : 'Verify quorum offline'}
+              </button>
+            </div>
+
+            <div className="x:flex x:flex-wrap x:gap-2">
+              <button
+                type="button"
+                onClick={() => applyQuorumPreset(sampleQuorumValidBundlesJson)}
+                className="x:rounded-md x:border x:border-gray-300 x:dark:border-gray-700 x:px-3 x:py-1.5 x:text-sm"
+              >
+                Valid 2-of-3 quorum
+              </button>
+              <button
+                type="button"
+                onClick={() => applyQuorumPreset(sampleQuorumConflictBundlesJson)}
+                className="x:rounded-md x:border x:border-gray-300 x:dark:border-gray-700 x:px-3 x:py-1.5 x:text-sm"
+              >
+                Trigger operator disagreement halt
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const parsed = JSON.parse(sampleQuorumValidBundlesJson) as Array<Record<string, unknown>>;
+                  const attestations = parsed[0].attestations as Array<Record<string, unknown>>;
+                  attestations[0].signature = '0'.repeat(128);
+                  applyQuorumPreset(JSON.stringify(parsed, null, 2));
+                }}
+                className="x:rounded-md x:border x:border-gray-300 x:dark:border-gray-700 x:px-3 x:py-1.5 x:text-sm"
+              >
+                Tamper operator signature
+              </button>
+            </div>
+
+            <label className="x:flex x:flex-col x:gap-1 x:text-xs">
+              <span className="x:font-mono x:text-gray-600 x:dark:text-gray-400">Root Quorum Policy JSON (2-of-3)</span>
+              <textarea
+                rows={8}
+                value={quorumPolicyJson}
+                onChange={event => setQuorumPolicyJson(event.target.value)}
+                className="x:rounded x:border x:border-gray-300 x:dark:border-gray-700 x:bg-transparent x:p-2.5 x:font-mono x:text-xs"
+              />
+            </label>
+
+            <label className="x:flex x:flex-col x:gap-1 x:text-xs">
+              <span className="x:font-mono x:text-gray-600 x:dark:text-gray-400">Candidate Quorum Bundles JSON</span>
+              <textarea
+                rows={10}
+                value={quorumBundlesJson}
+                onChange={event => setQuorumBundlesJson(event.target.value)}
+                className="x:rounded x:border x:border-gray-300 x:dark:border-gray-700 x:bg-transparent x:p-2.5 x:font-mono x:text-xs"
+              />
+            </label>
+
+            {quorumResult && (
+              <div className="x:space-y-2">
+                <span
+                  data-testid="quorum-result-badge"
+                  className={
+                    quorumResult.valid
+                      ? 'x:inline-block x:rounded-full x:bg-emerald-500/15 x:px-3 x:py-1 x:text-sm x:font-semibold x:text-emerald-700 x:dark:text-emerald-300'
+                      : 'x:inline-block x:rounded-full x:bg-red-500/15 x:px-3 x:py-1 x:text-sm x:font-semibold x:text-red-700 x:dark:text-red-300'
+                  }
+                >
+                  {quorumResult.valid
+                    ? 'Root quorum: ACCEPTED'
+                    : quorumResult.reasons.includes('quorum_disagreement')
+                      ? 'Root quorum: HALTED (DISAGREEMENT)'
+                      : 'Root quorum: REJECTED'}
+                </span>
+                <pre
+                  data-testid="quorum-result-json"
+                  className="x:overflow-x-auto x:rounded x:bg-gray-100 x:dark:bg-gray-900 x:p-4 x:text-xs"
+                >
+                  {JSON.stringify(quorumResult, null, 2)}
                 </pre>
               </div>
             )}

@@ -18,9 +18,17 @@ The project includes two sets of EVM contracts. The **pilot contracts** verify a
 
 **PilotRootCheckpoint** records current root approvals (signed snapshot digest, root, approval revision and validity) from one assigned publisher per tenant, independently of the registry.
 
+**PilotGroth16VerifierBLS** implements the Apache-2.0 eight-signal `pilot-transfer-v3` Groth16 verifier over BLS12-381 using EIP-2537 precompiles (`0x0b`–`0x10`) and curve-agnostic `IPilotBytesVerifier.verifyProofBytes` encoding (`256`-byte `A||B||C` proof payload).
+
+**PilotVerifierRouter** provides timelocked, codehash-pinned cryptographic agility across eight-signal verifiers (both BN254 `IPilotGroth16Verifier` and curve-agnostic `IPilotBytesVerifier` such as BLS12-381), with 24-hour retirement grace windows and an immediate emergency kill switch.
+
+**PilotQuorumCheckpoint** enforces N-of-M independent operator attestations on-chain per tenant and root kind, automatically halting fail-closed on conflicting operator roots until an explicit admin reset.
+
+**PilotGovernedRegistry** mirrors `pilot-transfer-v3` statements and receipts while routing cryptographic verification through `PilotVerifierRouter` (supporting BN254 and BLS12-381 selectors) and validating active roots against `PilotQuorumCheckpoint` (leaving `PilotCurrentRegistry` untouched).
+
 ### Deploying the pilot contracts to a testnet
 
-`make deploy-pilot NETWORK=<name>` runs `packages/contracts/scripts/deploy-pilot.ts`, which deploys the three pilot contracts to a local Hardhat network or to a network listed as a testnet in `scripts/networks.ts`. It refuses every other network and has no override, because the verifier's keys are `development-unapproved`. The repository records no pilot deployment, and running the script does not make one audited or production-ready.
+`make deploy-pilot NETWORK=<name>` runs `packages/contracts/scripts/deploy-pilot.ts`, which deploys the three baseline pilot contracts to a local Hardhat network or to a network listed as a testnet in `scripts/networks.ts`. For the governed crypto-agile stack (`PilotVerifierRouter`, `PilotQuorumCheckpoint`, `PilotGovernedRegistry`), run `packages/contracts/scripts/deploy-pilot-governed.ts` against a local or testnet network. Both scripts refuse every other network and have no override, because the verifier keys are `development-unapproved`. The repository records no pilot deployment, and running either script does not make one audited or production-ready.
 
 The admin of each contract must be given explicitly; the deployer account is not used for a privileged role unless a local-only flag is set. The verification key comes from an artifact bundle whose manifest digest you supply as a reviewed pin. After a typed confirmation the script writes `packages/contracts/deployments/<network>-pilot.json` with the addresses, constructor arguments, transaction hashes, block numbers, runtime code hashes, proof profile, assurance value, key digests and git commit. Running it again resumes an interrupted deployment or checks the manifest against the chain; it does not redeploy recorded contracts or overwrite a manifest that does not match. Publishers are assigned afterwards by each admin with `setPublisher`. See [deployment](/docs/deployment) for the variables.
 
