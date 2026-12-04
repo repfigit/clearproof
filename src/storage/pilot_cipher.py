@@ -140,10 +140,7 @@ class RecordCipher:
                 plaintext = AESGCM(self._derive(kid, tenant, "encryption")).decrypt(row["nonce"], raw_ct, aad)
                 tag_key = self._derive(kid, tenant, "content-tag")
                 expected = _nonce_bound_tag(tag_key, bytes(row["nonce"]), plaintext)
-                # Rows written before nonce binding carry the plaintext-only tag; AES-GCM has
-                # already authenticated them (the tag is in the AAD), so both forms are accepted.
-                legacy = hmac.new(tag_key, plaintext, hashlib.sha256).hexdigest()
-                if not (hmac.compare_digest(expected, tag) or hmac.compare_digest(legacy, tag)):
+                if not hmac.compare_digest(expected, tag):
                     raise RecordIntegrityError("Stored record content authentication failed")
             value = json.loads(plaintext)
             if type(value) is not dict or canonical_bytes(value) != plaintext:

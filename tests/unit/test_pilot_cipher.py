@@ -68,6 +68,22 @@ def test_authenticated_but_noncanonical_plaintext_rejects(raw):
 
 def authenticated_row(plaintext, *, wrong_tag=False):
     """Craft an AEAD-valid synthetic row to reach post-decryption integrity checks."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from src.storage.pilot_cipher import _nonce_bound_tag
+
+    cipher = make_cipher()
+    kid = cipher.key_id(b"a" * 32)
+    nonce = b"synthetic-iv" + b"!"
+    tag = _nonce_bound_tag(cipher._derive(kid, "tenant-a", "content-tag"), nonce, plaintext)
+    if wrong_tag:
+        tag = "00" * 32
+    aad = cipher._aad("tenant-a", "credential", "record-1", 1, kid, tag)
+    ciphertext = AESGCM(cipher._derive(kid, "tenant-a", "encryption")).encrypt(nonce, plaintext, aad)
+    return dict(key_id=kid, content_tag=tag, nonce=nonce, ciphertext=ciphertext, revision=1), cipher
+
+
+def test_plaintext_only_content_tags_are_rejected():
     import hashlib
     import hmac
 
@@ -75,18 +91,13 @@ def authenticated_row(plaintext, *, wrong_tag=False):
 
     cipher = make_cipher()
     kid = cipher.key_id(b"a" * 32)
+    plaintext, nonce = b'{"x":1}', b"synthetic-iv!"
     tag = hmac.new(cipher._derive(kid, "tenant-a", "content-tag"), plaintext, hashlib.sha256).hexdigest()
-    if wrong_tag:
-        tag = "00" * 32
-    nonce = b"synthetic-iv" + b"!"
     aad = cipher._aad("tenant-a", "credential", "record-1", 1, kid, tag)
     ciphertext = AESGCM(cipher._derive(kid, "tenant-a", "encryption")).encrypt(nonce, plaintext, aad)
-    return dict(key_id=kid, content_tag=tag, nonce=nonce, ciphertext=ciphertext, revision=1), cipher
-
-
-def test_rows_with_pre_nonce_binding_tags_still_open():
-    row, cipher = authenticated_row(b'{"x":1}')
-    assert cipher.open("tenant-a", "credential", "record-1", row) == {"x": 1}
+    row = dict(key_id=kid, content_tag=tag, nonce=nonce, ciphertext=ciphertext, revision=1)
+    with pytest.raises(RecordIntegrityError, match="^Stored record content authentication failed$"):
+        cipher.open("tenant-a", "credential", "record-1", row)
 
 
 def test_content_tag_is_checked_even_for_authenticated_ciphertext():

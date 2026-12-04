@@ -37,7 +37,7 @@ maintains its own version line in this file.
 - Authorization re-reads the clock at commit and refuses a proof that expired during pairing or the tenant-lock wait.
 - Request bodies over 1 MiB are refused before routing and authentication (previously unauthenticated callers could make `/auth/verify` buffer arbitrarily large bodies); SIWE `message`/`signature` fields are length-capped.
 - A non-ASCII `X-API-Key` returns 401 instead of 500.
-- Stored-record `content_tag` is bound to the record nonce, so identical records are no longer linkable from the database; existing rows still open.
+- Stored-record `content_tag` is bound to the record nonce, so identical records are no longer linkable from the database. Rows carrying the old plaintext-only tag no longer open (there is no production data to migrate).
 - Root-quorum verifiers (Python, SDK, browser) no longer trust the unsigned `signed_at`; authority validity is checked against the signed snapshot's `issued_at`.
 - `PilotQuorumCheckpoint`: a conflicting late attestation for the just-finalized revision halts the tenant instead of being rejected as stale.
 - Docs site sends a Content-Security-Policy.
