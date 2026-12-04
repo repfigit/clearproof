@@ -8,9 +8,9 @@ export const metadata = {
 
 # Privacy Policy
 
-*Effective 2026-12-02*
+*Effective 2026-12-03*
 
-This Privacy Policy explains what information is processed when you visit **docs.clearproof.world** and **clearproof.world**, operated by **clearproof contributors**. Clearproof is currently an open-source, pre-audit development pilot; no commercial entity operates a hosted Clearproof transfer service at this time.
+This Privacy Policy is a plain-English operational baseline (not legal advice) explaining what information is processed when you visit **docs.clearproof.world** and **clearproof.world**, operated by **clearproof contributors**. Clearproof is currently an open-source, pre-audit development pilot; no commercial entity operates a hosted Clearproof transfer service at this time.
 
 ## 1. Data minimization and what we collect
 
@@ -18,7 +18,8 @@ We collect only minimal operational telemetry and never sell personal data:
 
 - **Hosting and network logs:** The documentation site is hosted on Vercel. Standard transient request metadata (IP address, request path, user-agent, timestamp) is processed to deliver pages and protect against abuse.
 - **Cookieless web analytics:** `docs.clearproof.world` runs Vercel Web Analytics (`@vercel/analytics/next`) on Vercel deployments to measure aggregate page views and referrers **without cookies**, without cross-site tracking identifiers, and without user profiles. Self-hosted documentation builds do not load analytics.
-- **In-browser proof playground:** The verifier at [/playground](/playground) runs BN254 Groth16 pairing locally in your browser against synthetic fixtures. It does not transmit inputs to a server. Never paste real customer PII, private keys, or live secrets into it.
+- **No third-party font CDNs:** Fonts are served using the system font stack with zero runtime requests to Google Fonts or external font hosts.
+- **In-browser Regulator Workbench:** The 4-tab verifier at [/playground](/playground) runs legacy 16-signal BN254 Groth16 pairing, `pilot-transfer-v3` 8-signal boundary inspection, WebCrypto FATF supervisor pack verification, and WebCrypto N-of-M root quorum verification locally in your browser against synthetic fixtures. It does not transmit inputs to a server. Never paste real customer PII, private keys, or live secrets into it.
 - **Voluntary correspondence:** If you open a GitHub issue, pull request, private security advisory, or email **privacy@clearproof.world** or **security@clearproof.world**, we process only what you choose to send in order to respond.
 
 ## 2. Cookies and tracking
@@ -27,7 +28,7 @@ We collect only minimal operational telemetry and never sell personal data:
 
 ## 3. Self-hosted Clearproof operators
 
-Clearproof's API, SDK, CLI, and smart contracts are designed to be self-hosted. Operators who deploy Clearproof are independent data controllers responsible for obtaining holder consent (`EnrollmentConsent` and SIWE signatures), encrypting stored records (AES-256-GCM, RFC 9180 HPKE v2, KMS/HSM envelope encryption), handling session deletion (`POST /auth/logout`) and credential revocation, and complying with local data-protection and Travel Rule retention laws. See [Privacy and data minimization](/docs/gdpr).
+Clearproof's API, SDK, CLI, and smart contracts are designed to be self-hosted. Operators who deploy Clearproof are independent data controllers responsible for obtaining holder consent (`EnrollmentConsent` and SIWE signatures), encrypting stored records (AES-256-GCM, RFC 9180 HPKE v2, and per-record KMS/Vault Transit `CPK1` envelope encryption), protecting credentials (hashed API keys exposing only non-secret prefixes), handling session deletion (`POST /auth/logout`) and credential revocation, and complying with local data-protection and Travel Rule statutory retention laws (GDPR Article 17(3)(b), CCPA § 1798.105(d), and post-retention KMS cryptographic erasure). See [Privacy and data minimization](/docs/gdpr).
 
 ## 4. European (GDPR / UK GDPR) rights
 

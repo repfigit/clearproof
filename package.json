@@ -1,6 +1,7 @@
 {
   "name": "clearproof",
   "version": "0.10.0",
+  "license": "Apache-2.0",
   "private": true,
   "packageManager": "npm@11.9.0",
   "description": "Circom circuits for ZK Travel Rule Compliance Bridge",
@@ -19,7 +20,8 @@
     "test:unit": "uv run python -m pytest tests/unit/ -v",
     "test:integration": "uv run python -m pytest tests/integration/ -v",
     "test:compliance": "uv run python -m pytest tests/compliance/ -v",
-    "test:contract-scripts:coverage": "vitest run --config vitest.contract-scripts.config.mjs --coverage"
+    "test:contract-scripts:coverage": "vitest run --config vitest.contract-scripts.config.mjs --coverage",
+    "check:licenses": "uv run python scripts/check_licenses.py"
   },
   "dependencies": {
     "circomlib": "^2.0.5",

@@ -33,12 +33,13 @@ The timelines below are best-effort targets for an open-source development pilot
 The following areas are in scope for security reports:
 
 - **ZK circuits** (`circuits/`): Soundness issues, constraint under-specification, proof forgery vectors
-- **Encryption and key management**: Weaknesses in data encryption, key derivation, or secret handling
-- **Protocol bridges**: Vulnerabilities in cross-chain message passing or verification logic
-- **Smart contracts** (`packages/contracts/`): Reentrancy, access control, verification bypass, domain binding bypass, or proof replay issues in ComplianceRegistry, VASPRegistry, or SanctionsOracle
-- **Sanctions oracle** (`SanctionsOracle.sol`): Issues that could allow stale or manipulated sanctions roots
-- **Proof SDK** (`packages/proof/`): Issues that could allow invalid proofs to be accepted
-- **Proof expiration**: Bypass of on-chain `proof_expires_at` enforcement
+- **Encryption, KMS, and key management**: Weaknesses in AES-256-GCM record encryption, RFC 9180 HPKE v2 envelopes, KMS/Vault Transit `CPK1` DEK wrapping, key derivation, or secret handling
+- **Authentication, API keys, and audit integrity**: Bypass of JWT/SIWE/durable tenant API key authentication, tenant isolation failures, or WORM hash-chain / supervisor evidence pack forgery
+- **Protocol bridges and bilateral transport**: Vulnerabilities in HTTP TRP-v3 (including replay protection), TRISA gRPC, TAIP-10 VP bridges, or custody webhook signature verification
+- **Smart contracts** (`packages/contracts/`): Reentrancy, access control, verification bypass, domain binding bypass, quorum disagreement bypass, or proof replay issues across the pilot contracts (`PilotGroth16Verifier`, `PilotGroth16VerifierBLS`, `PilotVerifierRouter`, `PilotCurrentRegistry`, `PilotGovernedRegistry`, `PilotRootCheckpoint`, `PilotQuorumCheckpoint`) and legacy contracts (`ComplianceRegistry`, `VASPRegistry`, `SanctionsOracle`, `VerifierRouter`)
+- **Sanctions roots and quorum**: Issues that could allow stale, unattested, or manipulated sanctions/issuer roots
+- **Proof SDK and CLI** (`packages/proof/`, `packages/cli/`): Issues that could allow invalid proofs, tampered supervisor packs, or forged quorum bundles to be accepted
+- **Proof expiration**: Bypass of on-chain or off-chain `proof_expires_at` enforcement
 
 ## Out of Scope
 
@@ -52,7 +53,7 @@ The following are out of scope:
 
 ## Bug Bounty
 
-A formal bug bounty program is **coming soon**. In the meantime, we will credit all valid reporters in our security advisories and release notes (unless you prefer to remain anonymous).
+No formal bug bounty program is active at this time. We credit all valid reporters in our security advisories and release notes unless you prefer to remain anonymous.
 
 ## Disclosure Policy
 
