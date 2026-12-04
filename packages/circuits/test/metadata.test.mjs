@@ -29,9 +29,13 @@ describe('@clearproof/circuits source package', () => {
     );
   });
 
-  it('keeps the legacy profile separate with its 16-signal layout', () => {
-    expect(circuits.legacy.publicSignals).toHaveLength(16);
-    expect(readFileSync(circuits.legacy.main, 'utf8')).toContain(`= ${circuits.legacy.template};`);
+  it('no longer packages the retired legacy 16-signal profile', () => {
+    expect(circuits.legacy).toBeUndefined();
+    const files = readdirSync(circuits.dir, { recursive: true });
+    for (const retired of ['compliance.circom', 'credential_validity.circom', 'amount_tier.circom',
+      'sanctions_nonmembership.circom', 'lib/poseidon_hasher.circom']) {
+      expect(files).not.toContain(retired);
+    }
   });
 
   it('matches the repository sources except for rewritten circomlib includes', () => {

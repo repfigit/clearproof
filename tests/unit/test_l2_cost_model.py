@@ -231,7 +231,6 @@ def test_placeholder_transactions_are_deterministic_and_explicitly_warn(capsys):
     [
         ("pilot", [362824, 225642], [630, 1142]),
         ("pilot-hardcoded", [282218, 225642], [630, 1142]),
-        ("legacy", [341504, 232646], [886, 1398]),
     ],
 )
 def test_builtin_profiles_use_measured_constants_and_warn(capsys, profile, expected_gas, expected_sizes):
@@ -249,7 +248,7 @@ def test_unknown_profile_rejected(capsys):
     capsys.readouterr()
 
 
-@pytest.mark.parametrize("profile", ["pilot", "pilot-hardcoded", "legacy"])
+@pytest.mark.parametrize("profile", ["pilot", "pilot-hardcoded"])
 def test_builtin_profile_markdown_contains_finite_sensitivity_thresholds(capsys, profile):
     report = model.markdown(model.load_systems(None, profile=profile), CHAINS, model.REGIMES)
     capsys.readouterr()

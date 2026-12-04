@@ -1,5 +1,10 @@
 # State-of-the-Art Alignment Plan
 
+> **Retired (December 2026):** the legacy 16-signal profile this document refers to
+> (`compliance.circom`, `ComplianceRegistry`, `SanctionsOracle`, its relay, routes and
+> SDK/CLI paths) was retired and removed. It was unsound against an untrusted prover.
+> References to it below are historical.
+
 **Date:** 2026-07-23
 **Basis:** Codebase audit at v0.4.0 (`e12ca9a`) + live ecosystem research (Firecrawl, July 2026)
 **Sources:** Base engineering ZK benchmarks, thirdweb 2026 ZK gas guide, EIP-2537/Pectra mainnet status, EU TFR (Reg. 2023/1113) guidance, FATF 7th Targeted Update (2025), RFC 9180 + draft-ietf-hpke-pq, TRISA↔TRP interop announcement, FATF R.16 2025 revisions

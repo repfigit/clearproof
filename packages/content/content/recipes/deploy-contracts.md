@@ -1,14 +1,17 @@
 ---
-title: Deploy the Legacy Contracts to Sepolia
+title: Deploy the Pilot Contracts to Sepolia
 prereqs:
   - sepolia-rpc
   - funded-deployer
+  - pilot-artifacts
 estimated-time: 5 min
 ---
 
-# Deploy the Legacy Contracts to Sepolia
+# Deploy the Pilot Contracts to Sepolia
 
-> **Legacy demo path.** `scripts/deploy.ts` deploys the legacy 16-signal contracts: VerifierRouter, Groth16Verifier, VASPRegistry, SanctionsOracle and ComplianceRegistry. It does not deploy the `pilot-transfer-v3` contracts (`PilotGroth16Verifier`, `PilotCurrentRegistry`, `PilotRootCheckpoint`), which have no committed deployment and no deployment recipe. The committed verifier embeds a development key; nothing here is audited.
+`scripts/deploy-pilot.ts` deploys the `pilot-transfer-v3` contracts: `PilotGroth16Verifier`, `PilotCurrentRegistry` and `PilotRootCheckpoint`. It runs on testnets and local Hardhat networks only. The verifier embeds development-unapproved keys and nothing here is audited.
+
+The legacy 16-signal contracts (`ComplianceRegistry`, `Groth16Verifier`, `SanctionsOracle`) and their deploy scripts were retired with the legacy profile and are no longer deployable from this repository.
 
 Run the steps from the repository root, with testnet funds only.
 
@@ -17,13 +20,16 @@ Run the steps from the repository root, with testnet funds only.
 ```bash:run
 export SEPOLIA_RPC_URL="https://rpc.sepolia.org"
 export DEPLOYER_PRIVATE_KEY="YOUR_DEPLOYER_PRIVATE_KEY"
-export ETHERSCAN_API_KEY="YOUR_ETHERSCAN_API_KEY"
+export PILOT_REGISTRY_ADMIN="0xYOUR_REGISTRY_ADMIN"
+export PILOT_CHECKPOINT_ADMIN="0xYOUR_CHECKPOINT_ADMIN"
+export PILOT_ARTIFACTS_DIR="/absolute/development-artifacts/pilot"
+export PILOT_MANIFEST_DIGEST="YOUR_REVIEWED_MANIFEST_DIGEST"
 export CLEARPROOF_DEPLOYMENTS_DIR="$HOME/clearproof-deployments"
 ```
 
 Expected: No output (variables set)
 
-Hardhat reads the signer from `DEPLOYER_PRIVATE_KEY`. `CLEARPROOF_DEPLOYMENTS_DIR` is where the deploy script writes its address record. Without it the script overwrites `packages/contracts/deployments/sepolia.json`, the committed July 20, 2026 historical record.
+`PILOT_ARTIFACTS_DIR` names a bundle with `manifest.json` and its verification key; the script recomputes the manifest digest and refuses a mismatch. `CLEARPROOF_DEPLOYMENTS_DIR` is where the script writes `sepolia-pilot.json`.
 
 ## 2. Compile contracts
 
@@ -35,16 +41,10 @@ Expected: `Compiled N Solidity files successfully`, or `Nothing to compile` when
 
 ## 3. Deploy the contracts
 
-This step is not run by `clearproof recipes --run`: it sends several transactions and usually takes longer than the 60-second step limit. Run it yourself in the same shell as step 1.
+This step is not run by `clearproof recipes --run`: the script waits for you to type `deploy` and sends several transactions. Run it yourself in the same shell as step 1.
 
 ```bash
-(cd packages/contracts && npx hardhat run scripts/deploy.ts --network sepolia)
+make deploy-pilot NETWORK=sepolia
 ```
 
-Expected: five contract addresses printed and written to `$CLEARPROOF_DEPLOYMENTS_DIR/sepolia.json`. The verifier is registered behind the router's 24-hour timelock, so the script reports `Verifier registration pending until chain timestamp: ...`. The deploy script does not activate it: after that time the router admin must call `activateVerifier(selector, name)`, and the registry cannot verify proofs until then.
-
-## 4. Block explorer verification
-
-There is no separate verification script. When `ETHERSCAN_API_KEY` is set, `scripts/deploy.ts` submits the five contracts for verification at the end of step 3 and prints `All contracts verified!` or `Verification failed (can retry later): ...`. A verification failure does not undo the deployment.
-
-To use the new deployment with the `verify-onchain` recipe, set `COMPLIANCE_REGISTRY` to the ComplianceRegistry address from the record.
+Expected: three contract addresses, written to `$CLEARPROOF_DEPLOYMENTS_DIR/sepolia-pilot.json` with their runtime code hashes. Run the command again to resume an interrupted deployment or to re-check a finished one against the chain. Each admin then calls `setPublisher(tenant, publisher)`.

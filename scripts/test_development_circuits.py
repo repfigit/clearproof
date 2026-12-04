@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Compile and prove both profiles with isolated, unapproved development keys.
+"""Compile and prove the pilot-transfer-v3 profile with isolated, unapproved development keys.
+
+The legacy 16-signal profile was retired; only the current pilot circuit is built.
 
 Circuit-derived source, keys and proving artifacts remain in the output directory.
 Workspace builds may refresh normal generated outputs and contract bindings.
@@ -20,52 +22,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-
-# The committed legacy fixture is deliberately policy-negative. Reproduce every
-# public signal from its private inputs rather than trusting a saved proof alone.
-# All output, including the fresh verification key, stays in the development tree.
-LEGACY_PARITY_PROGRAM = r"""
-import fs from 'node:fs';
-import path from 'node:path';
-import crypto from 'node:crypto';
-import { generateProof, verifyProof } from './packages/proof/dist/index.js';
-const [artifacts, inputPath, publicPath, output] = process.argv.slice(1);
-const input = JSON.parse(fs.readFileSync(inputPath, 'utf8'));
-const expected = JSON.parse(fs.readFileSync(publicPath, 'utf8'));
-const wasm = path.join(artifacts, 'compliance_js/compliance.wasm');
-const zkey = path.join(artifacts, 'compliance_final.zkey');
-const vkey = path.join(artifacts, 'verification_key.json');
-const phase1 = fs.readFileSync(path.join(artifacts, '../ptau-sha256.txt'), 'utf8').trim();
-const generated = await generateProof(input, wasm, zkey);
-if (JSON.stringify(generated.publicSignals) !== JSON.stringify(expected)) {
-  throw new Error('Development legacy parity: input-derived public signals diverge from fixture');
-}
-const verified = await verifyProof(generated.proof, generated.publicSignals, vkey);
-if (!verified.proofValid || verified.valid || !verified.rejectionReasons.includes('threshold_mismatch')) {
-  throw new Error('Development legacy parity: expected pairing-valid, policy-negative proof');
-}
-fs.mkdirSync(output);
-fs.copyFileSync(inputPath, path.join(output, 'input.json'));
-fs.writeFileSync(path.join(output, 'proof.json'), JSON.stringify(generated.proof, null, 2) + '\n');
-fs.writeFileSync(path.join(output, 'public.json'), JSON.stringify(generated.publicSignals, null, 2) + '\n');
-fs.copyFileSync(vkey, path.join(output, 'verification_key.json'));
-const sha256 = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const manifest = {
-  description: 'Re-derived legacy compliance parity vector; threshold-policy rejection is intentional',
-  circuit: 'compliance', proofSystem: 'groth16', curve: 'bn128',
-  devKeysOnly: true,
-  warning: 'UNAPPROVED single-party development phase-2 keys. NOT valid for production.',
-  artifacts: { wasm_sha256: sha256(wasm), zkey_sha256: sha256(zkey), vkey_sha256: sha256(vkey) },
-  files: Object.fromEntries(['input.json', 'proof.json', 'public.json', 'verification_key.json']
-    .map(name => [name, sha256(path.join(output, name))])),
-  phase1_sha256: phase1,
-  expected_public_sha256: sha256(publicPath),
-  all_public_signals_reproduced: true, pairing_valid: true, policy_valid: false,
-};
-fs.writeFileSync(path.join(output, 'MANIFEST.json'), JSON.stringify(manifest, null, 2) + '\n');
-console.log('UNAPPROVED legacy parity: all 16 input-derived signals match; pairing passes; policy rejects');
-process.exit(0);
-"""
 
 
 def run(*args, cwd=ROOT, env=None, timeout=1800):
@@ -135,55 +91,37 @@ def main():
         contributed.unlink()
     (output / "ptau-sha256.txt").write_text(digest(ptau) + "\n")
 
-    for name, source in (("legacy", "compliance"), ("pilot", "pilot_compliance")):
-        target = output / name
-        target.mkdir()
-        run(circom, ROOT / f"circuits/{source}.circom", "--r1cs", "--wasm", "--sym", "-o", target)
-        run(node, cli, "groth16", "setup", target / f"{source}.r1cs", ptau, target / "initial.zkey")
-        key = target / ("compliance_final.zkey" if name == "legacy" else "UNAPPROVED-development.zkey")
-        run(
-            node,
-            cli,
-            "zkey",
-            "contribute",
-            target / "initial.zkey",
-            key,
-            "--name=Clearproof CI phase two development only",
-            "-e=unapproved-ci-phase-two-development",
-        )
-        (target / "initial.zkey").unlink()
-        vkey = target / ("verification_key.json" if name == "legacy" else "verification-key.json")
-        run(node, cli, "zkey", "export", "verificationkey", key, vkey)
-        run(node, ROOT / "scripts/generate_verifier.mjs", vkey, target / "Groth16Verifier.sol")
-
-    # Preserve the existing legacy CLI smoke check using fresh, matching files.
-    for workspace in ("content", "proof", "cli"):
-        directory = ROOT / f"packages/{workspace}"
-        compiler = subprocess.check_output(
-            [node, "-e", "process.stdout.write(require.resolve('typescript/bin/tsc'))"],
-            cwd=directory,
-            text=True,
-            timeout=30,
-        )
-        run(node, compiler, cwd=directory)
-    run(node, ROOT / "packages/cli/dist/index.js", "demo", "--artifacts", output / "legacy")
+    pilot = output / "pilot"
+    pilot.mkdir()
+    run(circom, ROOT / "circuits/pilot_compliance.circom", "--r1cs", "--wasm", "--sym", "-o", pilot)
+    run(node, cli, "groth16", "setup", pilot / "pilot_compliance.r1cs", ptau, pilot / "initial.zkey")
     run(
         node,
-        "--input-type=module",
-        "-e",
-        LEGACY_PARITY_PROGRAM,
-        output / "legacy",
-        ROOT / "tests/vectors/compliance/input.json",
-        ROOT / "tests/vectors/compliance/public.json",
-        output / "legacy/regenerated-parity",
+        cli,
+        "zkey",
+        "contribute",
+        pilot / "initial.zkey",
+        pilot / "UNAPPROVED-development.zkey",
+        "--name=Clearproof CI phase two development only",
+        "-e=unapproved-ci-phase-two-development",
     )
+    (pilot / "initial.zkey").unlink()
+    run(
+        node,
+        cli,
+        "zkey",
+        "export",
+        "verificationkey",
+        pilot / "UNAPPROVED-development.zkey",
+        pilot / "verification-key.json",
+    )
+    run(node, ROOT / "scripts/generate_verifier.mjs", pilot / "verification-key.json", pilot / "Groth16Verifier.sol")
 
     # Reproduce the composed profile from synthetic fixtures, without private data.
     from src.policy.model import POLICY_SCHEMA_DIGEST
     from src.prover.pilot_artifacts import PilotArtifactManifest, inspect_artifacts
     from src.prover.pilot_compliance import PROFILE, PUBLIC_SIGNALS
 
-    pilot = output / "pilot"
     shutil.copyfile(pilot / "pilot_compliance_js/pilot_compliance.wasm", pilot / "pilot_compliance.wasm")
     # This digest identifies a source inventory; it is not a reproducible-build attestation.
     sources = {
@@ -242,13 +180,10 @@ def main():
         "pytest",
         "tests/integration/test_pilot_pairing.py",
         "tests/integration/test_pilot_proving.py",
-        "tests/integration/test_legacy_verifier.py",
-        "tests/integration/test_api_real_circuit.py",
         "-q",
         env={
             **os.environ,
             "CLEARPROOF_PILOT_TEST_ARTIFACTS": str(pilot),
-            "CLEARPROOF_LEGACY_TEST_ARTIFACTS": str(output / "legacy"),
         },
     )
     # Exercise the same fresh eight-signal proof on the local EVM. Never deploy to
@@ -268,12 +203,10 @@ def main():
         "hardhat",
         "test/PilotGroth16Verifier.test.ts",
         "test/PilotCurrentRegistry.test.ts",
-        "test/E2E.test.ts",
         cwd=contracts,
         env={
             **os.environ,
             "CLEARPROOF_PILOT_TEST_ARTIFACTS": str(pilot),
-            "CLEARPROOF_LEGACY_TEST_ARTIFACTS": str(output / "legacy"),
             "CLEARPROOF_TEST_PYTHON": sys.executable,
         },
     )

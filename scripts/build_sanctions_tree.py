@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """
-Fetch OFAC SDN and EU sanctions lists, extract crypto addresses,
-and build a sorted Poseidon Merkle tree with deterministic output.
+Fetch OFAC SDN and EU sanctions lists, extract raw EVM crypto addresses, and write a
+deterministic, normalized address list.
 
-Outputs: artifacts/sanctions_tree.json
+Outputs: artifacts/sanctions_tree.json (``clearproof-sanctions-address-list-v1``):
+``sorted_addresses`` (lexicographic, deduplicated, lowercase ``0x`` + 40 hex digits),
+``address_count``, ``address_list_digest`` and a source manifest. This list is the
+input to ``scripts/build_pilot_sanctions_tree.py`` (pilot-transfer-v3), which builds
+and publishes the only sanctions Merkle tree. (The retired legacy 16-signal profile's
+Poseidon tree, its ``--depth`` option and its leaf-hash test vectors were removed.)
 
 Usage:
     python scripts/build_sanctions_tree.py
     python scripts/build_sanctions_tree.py --offline   # skip HTTP fetches
-    python scripts/build_sanctions_tree.py --verify     # verify existing tree is reproducible
+    python scripts/build_sanctions_tree.py --verify    # re-check the written list
 
 Deterministic guarantee:
     Given the same source files (verified by SHA-256), the same build script
-    version, and the same normalization spec, any operator will produce the
-    same Merkle root. The output includes a source manifest for independent
-    verification.
-
-Poseidon hashing uses the native Python implementation in
-``src/registry/poseidon.py`` (parity-tested against circomlibjs) — no Node.js
-runtime required.
+    version and the same normalization spec, any operator produces the same
+    address list and digest. ENS names are never resolved.
 """
 
 from __future__ import annotations
@@ -27,7 +27,6 @@ import argparse
 import asyncio
 import hashlib
 import json
-import math
 import os
 import re
 import sys
@@ -37,18 +36,12 @@ from typing import Any
 
 import httpx
 
-# Make the project root importable so `src.registry.poseidon` resolves when
-# this script is run directly (`python scripts/build_sanctions_tree.py`).
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from src.registry.merkle_depth import extend_depth, validate_depth  # noqa: E402
-from src.registry.poseidon import poseidon_hash as _native_poseidon_hash  # noqa: E402
-
 # ---------------------------------------------------------------------------
 # Build script version — increment on any change to normalization or tree logic
 # ---------------------------------------------------------------------------
 
-BUILD_SCRIPT_VERSION = "1.3.0"  # 1.3.0: strict 40-hex-digit address normalization
+BUILD_SCRIPT_VERSION = "2.0.0"  # 2.0.0: address list only; legacy Poseidon tree removed
+ARTIFACT_SCHEMA = "clearproof-sanctions-address-list-v1"
 
 # ---------------------------------------------------------------------------
 # Project root / Poseidon helper
@@ -57,7 +50,6 @@ BUILD_SCRIPT_VERSION = "1.3.0"  # 1.3.0: strict 40-hex-digit address normalizati
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 ARTIFACTS_DIR = os.path.join(PROJECT_ROOT, "artifacts")
 OUTPUT_PATH = os.path.join(ARTIFACTS_DIR, "sanctions_tree.json")
-TEST_VECTORS_PATH = os.path.join(ARTIFACTS_DIR, "sanctions_test_vectors.json")
 
 # ---------------------------------------------------------------------------
 # Data sources
@@ -85,10 +77,6 @@ EU_SANCTIONS_URL = os.environ.get(
 )
 
 HTTP_TIMEOUT = 60  # seconds
-
-# Domain tag for sanctions tree leaves (must match circuits)
-SANCTIONS_DOMAIN_TAG = 1
-MAX_SENTINEL = (2**252) - 1
 
 # ---------------------------------------------------------------------------
 # Known OFAC-sanctioned crypto addresses (hardcoded fallback)
@@ -158,21 +146,6 @@ def normalize_address(addr: str) -> str:
     if not _EVM_ADDRESS_RE.fullmatch(addr):
         raise ValueError("Sanctions address must be 0x followed by exactly 40 hex digits")
     return addr
-
-
-# ---------------------------------------------------------------------------
-# Poseidon hash via subprocess (safe argument-list form)
-# ---------------------------------------------------------------------------
-
-
-async def poseidon_hash(inputs: list[int | str]) -> str:
-    """Circuit-compatible Poseidon hash (native Python, decimal string out)."""
-    return str(_native_poseidon_hash(inputs))
-
-
-def address_to_int(address: str) -> int:
-    """Convert a normalized hex wallet address to an integer."""
-    return int(address.removeprefix("0x"), 16)
 
 
 # ---------------------------------------------------------------------------
@@ -348,139 +321,39 @@ async def fetch_eu_sanctions_xml(client: httpx.AsyncClient) -> tuple[list[str], 
 
 
 # ---------------------------------------------------------------------------
-# Merkle tree builder (deterministic)
+# Address list artifact
 # ---------------------------------------------------------------------------
 
 
-async def build_merkle_tree(addresses: list[str], *, target_depth: int | None = None) -> dict[str, Any]:
-    """
-    Build a sorted Poseidon Merkle tree from a deduplicated, normalized address list.
-
-    Deterministic guarantees:
-    1. Addresses normalized via normalize_address() before dedup
-    2. Leaves sorted by Poseidon hash value (integer comparison)
-    3. Poseidon hashing uses domain tag 1 for leaf hashing
-    4. Boundary sentinel leaves are inserted for gap proofs
-    5. Zero-padding uses 0 for empty leaves
-    6. Tree always padded to next power of 2
-    """
-    validate_depth(target_depth)
-    seen: set[str] = set()
-    unique: list[str] = []
-    for addr in addresses:
-        normalized = normalize_address(addr)
-        if normalized not in seen:
-            seen.add(normalized)
-            unique.append(normalized)
-
-    unique.sort()
-
-    print(f"\nBuilding Merkle tree from {len(unique)} unique normalized addresses ...")
-
-    hashed: list[tuple[int, str]] = []
-    for i, addr in enumerate(unique):
-        h = await poseidon_hash([SANCTIONS_DOMAIN_TAG, address_to_int(addr)])
-        hashed.append((int(h), addr))
-        if (i + 1) % 10 == 0 or (i + 1) == len(unique):
-            print(f"  Hashed {i + 1}/{len(unique)} addresses")
-
-    hashed.sort(key=lambda x: x[0])
-    sorted_hashes = [0] + [h for h, _ in hashed] + [MAX_SENTINEL]
-    sorted_addresses = [a for _, a in hashed]
-
-    n = len(sorted_hashes)
-    depth = max(1, math.ceil(math.log2(n))) if n > 1 else 1
-    if target_depth is not None and depth > target_depth:
-        raise ValueError("Merkle tree exceeds configured depth")
-    padded_size = 2**depth
-
-    leaf_strs = [str(h) for h in sorted_hashes] + ["0"] * (padded_size - n)
-
-    current = leaf_strs
-    tree_layers: list[list[str]] = [leaf_strs]
-    for level in range(depth):
-        next_level: list[str] = []
-        for i in range(0, len(current), 2):
-            h = await poseidon_hash([int(current[i]), int(current[i + 1])])
-            next_level.append(h)
-        current = next_level
-        tree_layers.append(current)
-        print(f"  Built tree level {level + 1}/{depth}")
-
-    root = current[0]
-    if target_depth is not None:
-        root = await extend_depth(tree_layers, target_depth, poseidon_hash)
-        depth = target_depth
-        padded_size = 2**depth
-    print(f"  Root hash: {root}")
-
-    return {
-        "root": root,
-        "sorted_leaves": [str(h) for h in sorted_hashes],
-        "sorted_addresses": sorted_addresses,
-        "depth": depth,
-        "leaf_count": len(unique),
-        "sentinel_count": 2,
-        "padded_size": padded_size,
-        "tree_layers": tree_layers,
-    }
+def address_list_digest(addresses: list[str]) -> str:
+    """SHA-256 over the canonical newline-joined address list (change detection)."""
+    return sha256_bytes("\n".join(addresses).encode("ascii"))
 
 
-# ---------------------------------------------------------------------------
-# Test vector generation
-# ---------------------------------------------------------------------------
+def canonical_address_list(addresses: list[str]) -> list[str]:
+    """Normalize, deduplicate and sort lexicographically."""
+    return sorted({normalize_address(address) for address in addresses})
 
 
-async def generate_test_vectors(addresses: list[str]) -> list[dict[str, Any]]:
-    """Generate test vectors for independent verification."""
-    vectors: list[dict[str, Any]] = []
-    for addr in addresses[:10]:
-        normalized = normalize_address(addr)
-        addr_int = address_to_int(normalized)
-        leaf_hash = await poseidon_hash([SANCTIONS_DOMAIN_TAG, addr_int])
-        vectors.append(
-            {
-                "original": addr,
-                "normalized": normalized,
-                "address_int": str(addr_int),
-                "domain_tag": SANCTIONS_DOMAIN_TAG,
-                "expected_leaf_hash": leaf_hash,
-            }
+def verify_list(path: str | None = None) -> bool:
+    """Re-check that a written list is canonical and that its count and digest match."""
+    path = path or OUTPUT_PATH
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+        addresses = data["sorted_addresses"]
+        ok = (
+            data.get("schema_version") == ARTIFACT_SCHEMA
+            and type(addresses) is list
+            and canonical_address_list(addresses) == addresses
+            and data.get("address_count") == len(addresses)
+            and data.get("address_list_digest") == address_list_digest(addresses)
         )
-    return vectors
-
-
-# ---------------------------------------------------------------------------
-# Verify mode
-# ---------------------------------------------------------------------------
-
-
-async def verify_tree() -> bool:
-    """Verify existing tree against stored test vectors."""
-    if not os.path.exists(TEST_VECTORS_PATH):
-        print(f"No test vectors found at {TEST_VECTORS_PATH}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"FAIL: {exc}")
         return False
-
-    with open(TEST_VECTORS_PATH) as f:
-        data = json.load(f)
-
-    vectors = data.get("vectors", [])
-    print(f"Verifying {len(vectors)} test vectors ...")
-
-    passed = 0
-    failed = 0
-    for v in vectors:
-        addr_int = int(v["address_int"])
-        expected = v["expected_leaf_hash"]
-        actual = await poseidon_hash([SANCTIONS_DOMAIN_TAG, addr_int])
-        if actual == expected:
-            passed += 1
-        else:
-            failed += 1
-            print(f"  FAIL: {v['normalized']} expected {expected} got {actual}")
-
-    print(f"\n{passed} passed, {failed} failed")
-    return failed == 0
+    print(f"{'OK' if ok else 'FAIL'}: {path}")
+    return ok
 
 
 # ---------------------------------------------------------------------------
@@ -488,14 +361,12 @@ async def verify_tree() -> bool:
 # ---------------------------------------------------------------------------
 
 
-async def main(offline: bool = False, verify: bool = False, target_depth: int | None = None) -> None:
-    validate_depth(target_depth)
+async def main(offline: bool = False, verify: bool = False) -> None:
     if verify:
-        ok = await verify_tree()
-        sys.exit(0 if ok else 1)
+        sys.exit(0 if verify_list() else 1)
 
     print("=" * 60)
-    print("clearproof Sanctions Merkle Tree Builder")
+    print("clearproof sanctions address list builder")
     print(f"Build script version: {BUILD_SCRIPT_VERSION}")
     print("=" * 60)
 
@@ -538,81 +409,43 @@ async def main(offline: bool = False, verify: bool = False, target_depth: int | 
         print("\n[2-4/4] Skipped HTTP fetches (--offline mode)")
         source_meta["mode"] = "offline"
 
-    seen: set[str] = set()
-    deduped: list[str] = []
-    for addr in all_addresses:
-        normalized = normalize_address(addr)
-        if normalized not in seen:
-            seen.add(normalized)
-            deduped.append(normalized)
-
-    deduped.sort()
-
-    print(f"\nTotal unique normalized addresses: {len(deduped)}")
-
-    tree_data = await build_merkle_tree(deduped, target_depth=target_depth)
-
-    print("\nGenerating test vectors ...")
-    test_vectors = await generate_test_vectors(KNOWN_OFAC_ADDRESSES[:10])
-
-    source_manifest = {
-        "build_script_version": BUILD_SCRIPT_VERSION,
-        "build_script_hash": script_hash,
-        "normalization_spec": {
-            "method": "lowercase_hex_0x_prefix_40chars",
-            "domain_tag": SANCTIONS_DOMAIN_TAG,
-            "boundary_sentinels": ["0", str(MAX_SENTINEL)],
-            "ens_resolution": "never",
-            "sort_order": "lexicographic_on_normalized_hex_then_poseidon_hash_int",
-            "dedup": "case_insensitive_after_normalization",
-        },
-        "fetch_timestamp": timestamp,
-        "sources": source_meta,
-        "address_counts_per_source": counts,
-        "total_unique_addresses": len(deduped),
-    }
+    addresses = canonical_address_list(all_addresses)
+    print(f"\nTotal unique normalized addresses: {len(addresses)}")
 
     output = {
-        "root": tree_data["root"],
-        "sorted_leaves": tree_data["sorted_leaves"],
-        "sorted_addresses": tree_data["sorted_addresses"],
-        "depth": tree_data["depth"],
-        "leaf_count": tree_data["leaf_count"],
-        "sentinel_count": tree_data["sentinel_count"],
-        "padded_size": tree_data["padded_size"],
-        "tree_layers": tree_data["tree_layers"],
-        "source_manifest": source_manifest,
+        "schema_version": ARTIFACT_SCHEMA,
+        "sorted_addresses": addresses,
+        "address_count": len(addresses),
+        "address_list_digest": address_list_digest(addresses),
+        "source_manifest": {
+            "build_script_version": BUILD_SCRIPT_VERSION,
+            "build_script_hash": script_hash,
+            "normalization_spec": {
+                "method": "lowercase_hex_0x_prefix_40chars",
+                "ens_resolution": "never",
+                "sort_order": "lexicographic_on_normalized_hex",
+                "dedup": "case_insensitive_after_normalization",
+            },
+            "fetch_timestamp": timestamp,
+            "sources": source_meta,
+            "address_counts_per_source": counts,
+            "total_unique_addresses": len(addresses),
+        },
     }
 
     os.makedirs(ARTIFACTS_DIR, exist_ok=True)
     with open(OUTPUT_PATH, "w") as f:
         json.dump(output, f, indent=2)
-    print(f"\nWrote sanctions tree to {OUTPUT_PATH}")
-
-    test_vector_output = {
-        "build_script_version": BUILD_SCRIPT_VERSION,
-        "domain_tag": SANCTIONS_DOMAIN_TAG,
-        "description": (
-            "Test vectors for sanctions tree leaf hashing. Any operator can verify these "
-            "to confirm their Poseidon implementation and normalization match."
-        ),
-        "vectors": test_vectors,
-    }
-    with open(TEST_VECTORS_PATH, "w") as f:
-        json.dump(test_vector_output, f, indent=2)
-    print(f"Wrote {len(test_vectors)} test vectors to {TEST_VECTORS_PATH}")
-
-    print(f"\n  Root:    {tree_data['root']}")
-    print(f"  Depth:   {tree_data['depth']}")
-    print(f"  Leaves:  {tree_data['leaf_count']}")
-    print(f"  Script:  v{BUILD_SCRIPT_VERSION} ({script_hash[:16]}...)")
+    print(f"\nWrote sanctions address list to {OUTPUT_PATH}")
+    print(f"  Addresses: {len(addresses)}")
+    print(f"  Digest:    {output['address_list_digest']}")
+    print(f"  Script:    v{BUILD_SCRIPT_VERSION} ({script_hash[:16]}...)")
     print("Done.")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Build sanctions Merkle tree (deterministic)")
+    parser = argparse.ArgumentParser(description="Build the normalized sanctions address list (deterministic)")
     parser.add_argument("--offline", action="store_true", help="Skip HTTP fetches; use only hardcoded addresses")
-    parser.add_argument("--verify", action="store_true", help="Verify existing tree against test vectors")
-    parser.add_argument("--depth", type=int, help="Explicit circuit depth (legacy compliance: 20); changes the root")
+    parser.add_argument("--verify", action="store_true", help="Re-check the written list is canonical")
     args = parser.parse_args()
-    asyncio.run(main(offline=args.offline, verify=args.verify, target_depth=args.depth))
+    asyncio.run(main(offline=args.offline, verify=args.verify))

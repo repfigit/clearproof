@@ -20,9 +20,7 @@
       "cache": false,
       "passThroughEnv": [
         "CLEARPROOF_PILOT_TEST_ARTIFACTS",
-        "CLEARPROOF_LEGACY_TEST_ARTIFACTS",
         "CLEARPROOF_TEST_PYTHON",
-        "BLS_ARTIFACTS_DIR",
         "TMPDIR"
       ]
     }

@@ -13,12 +13,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts/circuit_lint.sh"
 CIRCUITS = [
     "wallet_ownership_credential",
     "wallet_ownership_credential_bls12381",
-    "compliance",
-    "sanctions_nonmembership",
-    "credential_validity",
-    "amount_tier",
     "merkle_tree",
-    "poseidon_hasher",
     "poseidon_bls12381",
     "pilot_compliance",
     "pilot_transfer",
@@ -39,11 +34,10 @@ COUNTED = {
     "pilot_valuation": [LESS_THAN] * 3 + [HINT] * 7,
 }
 COUNTED_TOTAL = sum(len(messages) for messages in COUNTED.values())
-ALLOWED = [
-    "signal `domain_chain_id` is not used by the template",
+# Findings that only the retired legacy circuits produced; there is no global allowlist any more.
+RETIRED_LEGACY_FINDINGS = [
     "signal `domain_contract_hash` is not used by the template",
     "signal `is_compliant` is not constrained by the template",
-    "output signal `valid` defined by the template `SanctionsNonMembership` is not constrained in `ComplianceProof`",
     "signal `valid` is not constrained by the template",
 ]
 
@@ -104,12 +98,11 @@ def test_lint_runs_every_circuit_and_emits_requested_reports(lint_tree, sarif):
     assert sorted(path.stem for path in root.glob("*.sarif")) == (sorted(CIRCUITS) if sarif else [])
 
 
-def test_lint_accepts_only_documented_findings_even_when_analyzer_returns_one(lint_tree):
+def test_retired_legacy_findings_are_no_longer_allowlisted(lint_tree):
     _, run = lint_tree
-    result = run("\n".join(f"warning: {message}" for message in ALLOWED), code=1)
-    assert result.returncode == 0
-    documented = len(ALLOWED) * len(CIRCUITS) + COUNTED_TOTAL
-    assert f"{documented} finding(s), {documented} allowlisted, 0 unexpected" in result.stdout
+    result = run("\n".join(f"warning: {message}" for message in RETIRED_LEGACY_FINDINGS), code=1)
+    assert result.returncode == 1
+    assert f"{len(RETIRED_LEGACY_FINDINGS) * len(CIRCUITS)} unexpected" in result.stdout
 
 
 @pytest.mark.parametrize("diagnostic", ["warning: unconstrained secret", "error: cannot parse circuit"])
@@ -122,7 +115,7 @@ def test_lint_rejects_unexpected_diagnostics(lint_tree, diagnostic):
     assert "Full output:" in result.stdout
 
 
-@pytest.mark.parametrize("code,output", [(1, ""), (2, ""), (137, "analyzer terminated"), (2, "warning: " + ALLOWED[0])])
+@pytest.mark.parametrize("code,output", [(1, ""), (2, ""), (137, "analyzer terminated"), (2, "warning: " + LESS_THAN)])
 def test_lint_fails_closed_when_analyzer_does_not_complete(lint_tree, code, output):
     _, run = lint_tree
     result = run(output, code=code)
@@ -167,7 +160,7 @@ def test_counted_allowlist_requires_the_exact_reviewed_count(lint_tree, stem, me
 def test_counted_findings_are_not_allowed_in_other_files(lint_tree):
     """The reviewed warning types stay unexpected anywhere they were not reviewed."""
     _, run = lint_tree
-    result = run(counted={**COUNTED, "compliance": [LESS_THAN], "pilot_sanctions": [HINT]})
+    result = run(counted={**COUNTED, "merkle_tree": [LESS_THAN], "pilot_sanctions": [HINT]})
     assert result.returncode == 1
     assert "2 unexpected" in result.stdout
     assert LESS_THAN in result.stdout and HINT in result.stdout

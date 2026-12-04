@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Publish a pilot sanctions root as a checkpoint, after explicit operator confirmation.
 
-Pilot counterpart of the legacy ``update-sanctions-root.ts`` oracle update. Steps:
+Steps:
 
 1. Rebuild the tree from ``artifacts/pilot_sanctions_tree.json`` and reject any
    ordering, count, root or source-digest mismatch (``PilotSanctionsTree.from_artifact``).
@@ -13,7 +13,7 @@ Pilot counterpart of the legacy ``update-sanctions-root.ts`` oracle update. Step
    current head at one block; skip if that exact approval is already current.
 4. Print the plan. Stop for ``--dry-run``. Otherwise require the configured tenant
    publisher key and a typed ``publish`` confirmation (``SKIP_CONFIRM=1`` for scripted
-   use, as with the legacy oracle update), then send one transaction and read back.
+   use), then send one transaction and read back.
 
 Targets: ``registry`` (default) publishes ``PilotCurrentRegistry.publishHead`` with
 ``Kind.Sanctions`` -- the head ``inspect`` compares with public signal 2 -- and

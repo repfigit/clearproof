@@ -15,6 +15,8 @@ canonical: /explainers/verify-independently
 templateVersion: explainer-v1
 ---
 
+> **Update (December 2026):** the legacy 16-signal profile has since been retired and removed, including `verifyProof`, `ComplianceRegistry` and the legacy circuit. It was unsound against an untrusted prover: the wallet hash and the amount were free private inputs, and the credential circuit had no issuance-tree check. The text below is kept as written for its source commit.
+
 *Scope: this explainer walks through the SDK's `verifyProof` path for the
 legacy 16-signal demo profile. Current `pilot-transfer-v3` proofs publish eight
 values with no tier thresholds or review flag, and are checked by the pilot's

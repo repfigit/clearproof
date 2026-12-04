@@ -1,7 +1,8 @@
 const path = require("path");
 
 /**
- * @clearproof/circuits: Circom source for the clearproof proof profiles.
+ * @clearproof/circuits: Circom source for the clearproof pilot-transfer-v3 profile.
+ * The legacy 16-signal profile was retired and is no longer packaged.
  *
  * Source only. This package contains no compiled WASM, proving keys or verification keys:
  * all current keys are development-only, and the production setup path is still an open
@@ -20,30 +21,6 @@ module.exports = {
   pilot: {
     ...require("./pilot-profile.json"),
     main: path.join(dir, "pilot_compliance.circom"),
-  },
-  /** Legacy 16-signal demo profile. Never valid as current pilot authorization. */
-  legacy: {
-    profile: "legacy-compliance-16",
-    main: path.join(dir, "compliance.circom"),
-    template: "ComplianceProof(20, 10)",
-    publicSignals: [
-      "is_compliant",
-      "sar_review_flag",
-      "sanctions_tree_root",
-      "issuer_tree_root",
-      "amount_tier",
-      "transfer_timestamp",
-      "jurisdiction_code",
-      "credential_commitment",
-      "tier2_threshold",
-      "tier3_threshold",
-      "tier4_threshold",
-      "domain_chain_id",
-      "domain_contract_hash",
-      "transfer_id_hash",
-      "credential_nullifier",
-      "proof_expires_at",
-    ],
   },
   /** Circom include path to pass with -l, relative to the directory containing node_modules. */
   includePath: "node_modules",

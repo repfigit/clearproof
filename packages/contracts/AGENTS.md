@@ -2,8 +2,9 @@
 
 **Scope:** Solidity sources and Hardhat tooling. The current profile is the
 `pilot-transfer-v3` pilot (eight public signals, `specs/pilot-transfer-v3.md`).
-A separate 16-signal legacy demo path is kept for parity; it is marked below and
-in each legacy source header. Nothing here is audited. No pilot deployment exists
+The legacy 16-signal `compliance.circom` profile is **retired**: its contracts,
+deploy/relay/benchmark scripts and tests were removed (see "Retired legacy
+contracts" below). Nothing here is audited. No pilot deployment exists
 or is recorded; `scripts/deploy-pilot.ts` is the testnet-only deploy path (below).
 
 ## PILOT CONTRACTS (current)
@@ -17,7 +18,7 @@ or is recorded; `scripts/deploy-pilot.ts` is the testnet-only deploy path (below
 | `PilotGovernedRegistry.sol` | Crypto-agile, quorum-backed `pilot-transfer-v3` registry delegating verification to `PilotVerifierRouter` (BN254 & BLS12-381 bytes) and reading current root heads from `PilotQuorumCheckpoint`. `DEFAULT_ADMIN_ROLE` pins each tenant's issuer and sanctions quorum scopes (`setTenantScopes`) and allowlists router selectors (`setSelectorAllowed`); mirrors with an unpinned tenant, other scopes or a disallowed selector revert, and receipts record both scopes. Deployed via `scripts/deploy-pilot-governed.ts` (same network allowlist as `deploy-pilot.ts`, explicit admin off local networks, typed `deploy` confirmation). |
 | `PilotCurrentRegistry.sol` | Tenant checkpoints (eight `Kind` heads: Issuance, Issuers, Sanctions, Credential, Policy, Valuation, Participants, Authorization), publisher-attested statements, read-only `inspect` and receipt `mirror`. PostgreSQL owns authorization; the registry only mirrors consumed receipts. See `docs/internal/PILOT_CURRENT_REGISTRY.md`. |
 | `PilotRootCheckpoint.sol` | Independent current root-approval checkpoints (signed snapshot digest, root, approval revision, validity). Read by `src/chain/pilot_checkpoint.py`. See `docs/operations/pilot-root-checkpoint.md`. |
-| `Pairing.sol` | MIT-licensed alt_bn128 pairing library shared by both verifiers (REUSE override in `REUSE.toml`). |
+| `Pairing.sol` | MIT-licensed alt_bn128 pairing library used by `PilotGroth16Verifier` (REUSE override in `REUSE.toml`). |
 | `PairingHarness.sol` | Test harness exposing `Pairing` internals. |
 | `test/MockPilotVerifier.sol` | **Test only.** ABI-compatible pilot verifier stub (configurable result, no pairing) so registry logic runs without circuit artifacts. Never deploy. |
 
@@ -58,7 +59,8 @@ or is recorded; `scripts/deploy-pilot.ts` is the testnet-only deploy path (below
 ### Pilot sanctions root
 
 `scripts/build_pilot_sanctions_tree.py` builds `artifacts/pilot_sanctions_tree.json`
-(depth 20, key-sorted raw addresses) from the legacy builder's normalized output.
+(depth 20, key-sorted raw addresses) from the normalized address list written by
+`scripts/build_sanctions_tree.py`.
 `scripts/publish_pilot_sanctions_head.py` authenticates a signed `sanctions-root`
 approval against that rebuilt tree and, after typed confirmation, publishes a
 `Kind.Sanctions` head (`--target registry`, default) or a `PilotRootCheckpoint`
@@ -107,41 +109,32 @@ paths passed in, so `test/PilotDeployment.test.ts` and
   `CLEARPROOF_DEPLOYMENTS_DIR` at a scratch directory for such trials and do not
   commit local manifests.
 
-## LEGACY CONTRACTS (16-signal `compliance.circom` demo/parity path)
+## RETIRED LEGACY CONTRACTS
 
-Never accept legacy proofs, roots or records as current pilot authorization.
-
-| Contract | Role |
-|----------|------|
-| `Groth16Verifier.sol` | Generated 16-signal verifier (`scripts/generate_verifier.mjs`, written by `scripts/compile_circuits.sh`). Do not hand-edit; regenerate with its test vectors. |
-| `VerifierRouter.sol` | Timelocked router over 16-signal `IGroth16Verifier` implementations (legacy interface only). |
-| `ComplianceRegistry.sol` | Legacy proof submission, thresholds, nullifiers; checks `domain_chain_id`/`domain_contract_hash`. |
-| `VASPRegistry.sol` | Legacy VASP identity and keys. |
-| `SanctionsOracle.sol` | Legacy sorted-hash sanctions root with 1h cooldown and 50% leaf-count floor. |
-| `SanctionsRootRelay.sol`, `ISanctionsRootReceiver.sol` | Legacy cross-chain root relay. |
-| `MockVerifier.sol` | Test-only 16-signal stub. |
-| `bench/Groth16VerifierBLS.sol` | ADR 0002 BLS12-381 benchmark (Prague precompiles). |
-
-The test-only contracts (`MockVerifier.sol`, `PairingHarness.sol`, `test/MockPilotVerifier.sol`) and their
-artifacts are excluded from the npm package by the `files` negations in `package.json`; add any new
-test-only contract there, and check with `npm pack --dry-run` after `npx hardhat compile`.
-
-Legacy sources stay at `contracts/` (not `contracts/legacy/`) because the published
-`@clearproof/contracts` package exposes `artifacts/contracts/<Name>.sol/<Name>.json`
-and `scripts/compile_circuits.sh` writes `Groth16Verifier.sol` in place; moving them
-would break those paths. Legacy scripts: `deploy.ts`, `deploy-multichain.ts`,
+The legacy 16-signal profile was retired because its circuit is unsound against an
+untrusted prover. These were removed and must not be reintroduced: `Groth16Verifier.sol`,
+`VerifierRouter.sol`, `ComplianceRegistry.sol`, `VASPRegistry.sol`, `SanctionsOracle.sol`,
+`SanctionsRootRelay.sol`, `ISanctionsRootReceiver.sol`, `MockVerifier.sol`,
+`bench/Groth16VerifierBLS.sol`, and the scripts `deploy.ts`, `deploy-multichain.ts`,
 `deploy-relay.ts`, `deploy-verifier-bls.ts`, `update-sanctions-root.ts`,
 `relay-sanctions-root.ts`, `legacy-verifier.ts`, `redeploy-verifier.ts`,
-`check-transfer.ts`, `verify-onchain.ts`, `gas-bench.ts`.
+`check-transfer.ts`, `verify-onchain.ts`, `gas-bench.ts`, `ops/measure-l2-verify-cost.ts`.
+Published packages up to 0.10.0 still contain their artifacts; never accept anything
+they recorded as pilot authorization. `deployments/sepolia.json` and the benchmark
+records in `deployments/` are kept as history only.
+
+The test-only contracts (`PairingHarness.sol`, `test/MockPilotVerifier.sol`) and their
+artifacts are excluded from the npm package by the `files` negations in `package.json`; add any new
+test-only contract there, and check with `npm pack --dry-run` after `npx hardhat compile`.
 
 ## LAYOUT
 
 ```
 packages/contracts/
-├── contracts/            # Solidity sources (pilot + legacy, see tables), test/ mocks, bench/
-├── scripts/              # Hardhat scripts: deploy-pilot.ts + pilot-deployment.ts (pilot), legacy deploy/relay
-├── test/                 # Hardhat suites; helpers/ builds development verifiers
-├── deployments/          # Legacy records (sepolia.json), benchmarks; <network>-pilot.json once a pilot deploy is run
+├── contracts/            # Solidity sources (pilot, see table), generated/ constants, test/ mocks
+├── scripts/              # Hardhat scripts: deploy-pilot.ts + pilot-deployment.ts, deploy-pilot-governed.ts, networks.ts
+├── test/                 # Hardhat suites (pilot contracts and Pairing)
+├── deployments/          # Historical retired-legacy record (sepolia.json), benchmarks; <network>-pilot.json once a pilot deploy is run
 └── typechain-types/      # Generated bindings, committed — regenerate with `npx hardhat compile`
 ```
 
@@ -155,10 +148,8 @@ packages/contracts/
 - `npm run test:contract-scripts:coverage` (repository root) holds every
   `scripts/*.ts` file, including both pilot deployment files, to 100% V8 coverage.
 - `PilotCurrentRegistry.test.ts` and other real-proof suites require explicit
-  `CLEARPROOF_PILOT_TEST_ARTIFACTS` bundles. Legacy `E2E.test.ts` requires
-  `CLEARPROOF_LEGACY_TEST_ARTIFACTS`; it skips when absent and fails if a supplied
-  bundle is empty or incomplete. Ambient root `artifacts/` are never E2E inputs.
-  The CI `circuits` job supplies development bundles.
+  `CLEARPROOF_PILOT_TEST_ARTIFACTS` bundles and skip when absent. Ambient root
+  `artifacts/` are never inputs. The CI `circuits` job supplies development bundles.
 - `uv run python scripts/test_checkpoint_evm.py` runs the Python observer and the
   pilot sanctions publication script against an owned loopback node.
 
@@ -175,8 +166,9 @@ packages/contracts/
 - NEVER remove the registry's chain-ID/address checks or the verifier code-hash pin.
 - NEVER add a mainnet override to `deploy-pilot.ts`, or default a pilot admin to the deployer.
 - NEVER treat a passing `inspect` or a mirror as a new authorization.
-- NEVER rebuild a sanctions tree without publishing it: legacy needs
-  `make relay-sanctions`; the pilot needs a `Kind.Sanctions` head per deployment.
+- NEVER rebuild the pilot sanctions tree without publishing a `Kind.Sanctions`
+  head per deployment.
+- NEVER reintroduce the retired legacy 16-signal contracts or scripts.
 - NEVER use ENS names for sanctions — raw hex addresses only.
 
 ## COMMANDS
@@ -189,8 +181,4 @@ npx hardhat test test/PilotRootCheckpoint.test.ts test/PilotCurrentRegistryLogic
 
 # Pilot contracts (testnet or local only; see "Pilot deployment")
 npx hardhat run scripts/deploy-pilot.ts --network sepolia
-
-# Legacy oracle path
-npx hardhat run scripts/update-sanctions-root.ts --network sepolia
-npx ts-node scripts/relay-sanctions-root.ts
 ```

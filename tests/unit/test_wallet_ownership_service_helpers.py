@@ -184,13 +184,17 @@ async def test_recheck_delegation_paths(wallet_enrollment, challenge_v2):
     attestation = _v2_attestation(challenge_v2)
     tx = _FakeTx()
 
+    @asynccontextmanager
+    async def transaction():
+        yield tx
+
     async def probe(_addr: str) -> dict:
         return {"delegated": False, "delegate": None, "indicator_malformed": False, "has_code": False}
 
     service = _service(wallet_enrollment, account_probe=probe, delegation_recheck_seconds=60)
+    service.store = SimpleNamespace(transaction=transaction)
 
     empty = await service._recheck_delegation(
-        tx,
         SimpleNamespace(challenge=attestation.challenge, attestation_id=attestation.attestation_id),
         1300,
     )
@@ -198,11 +202,11 @@ async def test_recheck_delegation_paths(wallet_enrollment, challenge_v2):
 
     delegation = {"checked": True, "delegated": False, "delegate": None, "checked_at": 1200, "reason": None}
     attestation = attestation.model_copy(update={"delegation": delegation})
-    skipped = await service._recheck_delegation(tx, attestation, 1230)
+    skipped = await service._recheck_delegation(attestation, 1230)
     assert skipped["history"] == []
     assert skipped["delegation"]["checked_at"] == 1200
 
-    refreshed = await service._recheck_delegation(tx, attestation, 1300)
+    refreshed = await service._recheck_delegation(attestation, 1300)
     assert len(refreshed["history"]) == 1
     assert refreshed["history"][0]["checked_at"] == 1300
     assert tx.storage[("wallet-delegation-log", attestation.attestation_id)] == {"entries": refreshed["history"]}
@@ -212,7 +216,7 @@ async def test_recheck_delegation_paths(wallet_enrollment, challenge_v2):
         challenge=attestation.challenge,
         attestation_id=attestation.attestation_id,
     )
-    from_log = await service._recheck_delegation(tx, attestation_v1, 1400)
+    from_log = await service._recheck_delegation(attestation_v1, 1400)
     assert len(from_log["history"]) == 2
 
 
@@ -326,22 +330,19 @@ async def test_active_delegation_review_and_public_helpers(wallet_enrollment, ch
     service._credential = credential
 
     with pytest.raises(WalletDelegationReview, match="delegation review required"):
-        await service.assert_active(attestation.attestation_id, now=1250)
+        await service._active_outside_lock(attestation.attestation_id, 1250)
 
     with patch.object(
         service,
         "_recheck_delegation",
         AsyncMock(return_value={"delegation": None, "history": []}),
     ):
-        assert await service.assert_active(attestation.attestation_id, now=1250) == attestation
+        assert await service._active_outside_lock(attestation.attestation_id, 1250) == attestation
 
     attestation_safe = _v2_attestation(challenge_v2, method="erc-1271", signature="0x" + "ab" * 120)
     storage[("wallet-attestation", attestation_safe.attestation_id)] = attestation_safe.model_dump(mode="json")
-    loaded = await service.assert_active(attestation_safe.attestation_id, now=1250)
+    loaded = await service._active_outside_lock(attestation_safe.attestation_id, 1250)
     assert loaded.method == "erc-1271"
-
-    with pytest.raises(WalletOwnershipError, match="different subject wallet"):
-        await service.assert_active(attestation_safe.attestation_id, subject_wallet="0x" + "99" * 20, now=1250)
 
     evidence = await service.delegation_evidence(attestation_safe.attestation_id, now=1250)
     assert evidence["message_format"] == "eip-4361"

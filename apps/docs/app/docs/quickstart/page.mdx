@@ -39,14 +39,11 @@ This is a development setup guide. Use synthetic data and testnet funds. Nothing
 
 This page was last checked on November 30, 2026 (updating the container runner, native Poseidon build option, and source-checkout notes). The commands on this page that need no circuit artifacts and no PostgreSQL were rerun from a source checkout on November 11, 2026; the complete host pilot run was last checked on September 25, 2026.
 
-## Two proof profiles
+## Proof profile
 
-| Profile | Public signals | Status | Where to start |
-| --- | --- | --- | --- |
-| `pilot-transfer-v3` | 8 | Current. Used by the pilot API, the pilot CLI commands and the pilot contracts | [Current profile: complete local pilot](#current-profile-complete-local-pilot) |
-| Legacy `compliance.circom` | 16 | Demo and parity path only. A legacy proof is never a pilot authorization | [Legacy demo: quick verification example](#legacy-demo-quick-verification-example) |
+`pilot-transfer-v3` (8 public signals) is the only supported profile. It is used by the pilot API, the pilot CLI commands and the pilot contracts. Start with [Current profile: complete local pilot](#current-profile-complete-local-pilot).
 
-The profiles have different circuits, keys and verifiers. Do not pick one by counting signals.
+The legacy 16-signal `compliance.circom` profile was **retired and removed**. It was unsound against an untrusted prover: the wallet hash and the transfer amount were free private inputs, so the sanctions check and the amount tier were prover-chosen, and the credential circuit had no issuance-tree check. Its routes, contracts, CLI commands (`prove`, `verify`, `demo`) and SDK functions (`generateProof`, `verifyProof`) are gone.
 
 ## Packages and source versions
 
@@ -98,7 +95,7 @@ node packages/cli/dist/index.js --help
 (cd packages/contracts && npx hardhat test test/PilotCurrentRegistryLogic.test.ts test/PilotRootCheckpoint.test.ts)
 ```
 
-The build compiles the TypeScript workspaces and the docs site. The help output lists the pilot commands (`sandbox`, `verify-pack`, `inspect-current`, `authorize-current`, `observation`, `policy`, `investigation`, `counterparty`, `doctor`, `verify-history`, `report`) and marks `prove`, `verify`, `demo` and `explain` as legacy. The Hardhat suites exercise `PilotCurrentRegistry`, `PilotRootCheckpoint`, `PilotVerifierRouter`, and `PilotQuorumCheckpoint` on a local in-process EVM: checkpoints, N-of-M quorum voting & disagreement halt, timelocked verifier routing, publisher epochs, pause, domain binding and receipt mirroring. No proof is generated or verified, and nothing is deployed to a network.
+The build compiles the TypeScript workspaces and the docs site. The help output lists the pilot commands (`sandbox`, `verify-pack`, `inspect-current`, `authorize-current`, `observation`, `policy`, `investigation`, `counterparty`, `doctor`, `verify-history`, `report`) and `explain`, which describes the eight public signals. The Hardhat suites exercise `PilotCurrentRegistry`, `PilotRootCheckpoint`, `PilotVerifierRouter`, and `PilotQuorumCheckpoint` on a local in-process EVM: checkpoints, N-of-M quorum voting & disagreement halt, timelocked verifier routing, publisher epochs, pause, domain binding and receipt mirroring. No proof is generated or verified, and nothing is deployed to a network.
 
 The pilot CLI commands other than `sandbox`, `verify-pack`, `doctor`, `verify-history`, and `report` call an authenticated Clearproof API that you run; see [API exploration](#api-exploration).
 
@@ -120,7 +117,7 @@ Optionally, if a 64-bit C compiler (`gcc` or `clang`) is installed, build the na
 uv run python scripts/build_native_poseidon.py
 ```
 
-To generate development artifacts for both proof profiles and run the pilot end to end, follow the [local acceptance guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/local-pilot-acceptance.md):
+To generate development artifacts and run the pilot end to end, follow the [local acceptance guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/local-pilot-acceptance.md):
 
 ```bash
 curl --fail -L -o /absolute/ppot_0080_17.ptau \
@@ -138,44 +135,9 @@ Stop if the SHA-256 check fails. The downloaded file is the public powers-of-tau
 
 Preflight checks the selected Python dependencies, Node/Hardhat, built CLI, PostgreSQL 18 and the artifact doctor's development acceptance and production rejection. It creates no output directory and starts no service. The full run exercises the eight-signal `pilot-transfer-v3` path, encrypted PostgreSQL records, observations, counterparty scenarios and offline historical review. It owns its database and EVM, stops them on failure, and retains nine scoped reports plus a report-only inventory. Keep `private/`, database files and logs private. After a failure, follow the [recovery steps](https://github.com/repfigit/clearproof/blob/main/docs/operations/onboarding.md#recover-a-failed-complete-run) and use a new run directory.
 
-## Legacy demo: quick verification example
+## Node-only offline example
 
-This example uses the **legacy 16-signal profile**, not `pilot-transfer-v3`. You can run it right now with zero install in the [in-browser proof verifier](/playground), or locally with Node alone.
-
-Prerequisites: Git and Node.js 22.12+ with npm. It needs no Circom, PostgreSQL, Python, proving key, testnet account or API credentials.
-
-```bash
-git clone --branch main https://github.com/repfigit/clearproof.git
-cd clearproof
-npm exec --yes --package=npm@11.9.0 -- npm ci
-npm run build --workspace=@clearproof/proof
-node scripts/inspect_example.mjs
-```
-
-The script independently pairs the repository's existing **historical legacy 16-signal development proof**, then alters its public registry domain and verifies that pairing rejects the tampered statement. Expected output includes:
-
-```json
-{
-  "cryptographic_valid": true,
-  "policy_accepted": false,
-  "rejection_reasons": ["threshold_mismatch"],
-  "tampered_pairing_rejected": true,
-  "authorization_consumed": false,
-  "production_eligible": false
-}
-```
-
-The original fixture deliberately has policy-negative thresholds, a zero chain ID and an old timestamp. Exit 0 means the expected pairing, policy rejection and tamper rejection occurred. It does not authorize a transfer or demonstrate the current eight-signal pilot. If the example fails, rebuild the SDK from this checkout and restore the unchanged fixture; do not alter its thresholds to make it pass. See the [repository guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/onboarding.md).
-
-### Legacy proof generation
-
-`clearproof prove`, `verify` and `demo` generate and verify legacy proofs locally. They need legacy artifacts, which no package supplies. The `scripts/test_development_circuits.py` run above writes a matching development set, and then:
-
-```bash
-node packages/cli/dist/index.js demo --artifacts /absolute/new-development-artifacts/legacy
-```
-
-`bash scripts/compile_circuits.sh` builds the legacy circuit on its own into `artifacts/`; it does not build the pilot circuit and uses a different powers-of-tau file from CI.
+`node packages/cli/dist/index.js sandbox` runs a synthetic two-VASP exchange with zero real PII: it signs and verifies a TRP-v3 request and response, builds and verifies a supervisor pack, and confirms that a tampered pack is rejected. It needs no Circom, PostgreSQL, Python or proving key, and it generates no proof. The [in-browser workbench](/playground) runs similar checks with zero install.
 
 ## API exploration
 
@@ -185,11 +147,10 @@ For a disposable local evaluation:
 export AUTH_MODE=api-key
 export API_KEY="$(openssl rand -hex 32)"
 export PII_MASTER_KEY="$(openssl rand -hex 32)"
-export HKDF_SALT="$(openssl rand -hex 32)"
 uv run uvicorn src.api.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Open [the local OpenAPI UI](http://localhost:8000/docs). Protected requests use `X-API-Key` in this mode. Keep keys and the HKDF salt stable and protected for any evaluation whose encrypted records need to survive restart. The commands above generate new material for a disposable run; do not rerun them over retained data. See the [legacy encryption migration guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/legacy-encryption-migration.md) before upgrading a deployment that used the old default salt.
+Open [the local OpenAPI UI](http://localhost:8000/docs). Protected requests use `X-API-Key` in this mode. Keep keys stable and protected for any evaluation whose encrypted records need to survive restart. The commands above generate new material for a disposable run; do not rerun them over retained data.
 
 Download the schema generated by this running instance from `http://localhost:8000/openapi.json`. To generate a schema from a source checkout without starting the API or connecting storage:
 
@@ -197,7 +158,7 @@ Download the schema generated by this running instance from `http://localhost:80
 uv run python -c 'import json; from src.api.main import create_app; print(json.dumps(create_app().openapi(), indent=2, sort_keys=True))' > /absolute/openapi.json
 ```
 
-The schema describes routes and validation; deployment trust and role requirements still apply. The `/proof/generate` and `/proof/verify` routes belong to the legacy profile and are only mounted when `CLEARPROOF_ENABLE_LEGACY_API=1`. Pilot routes are under `/pilot/` (wallet-ownership routes under `/wallet/`) and in API-key mode additionally require operator-configured `API_KEY_TENANT_ID`, `API_KEY_ACTOR_ID` and `API_KEY_ROLES`; use the intended tenant/actor and only the roles needed for the operation. See the [current SDK example](/docs/sdk#current-pilot-read-only-inspection).
+The schema describes routes and validation; deployment trust and role requirements still apply. Pilot routes are under `/pilot/` (wallet-ownership routes under `/wallet/`) and in API-key mode additionally require operator-configured `API_KEY_TENANT_ID`, `API_KEY_ACTOR_ID` and `API_KEY_ROLES`; use the intended tenant/actor and only the roles needed for the operation. See the [current SDK example](/docs/sdk#current-pilot-read-only-inspection).
 
 Starting the server does not establish a working proof workflow. The pilot routes need PostgreSQL, storage keys, tenant trust configuration and compatible artifacts; `/health` reports process liveness only. Do not treat synthetic output as a live transfer authorization.
 

@@ -1,21 +1,21 @@
 """
 External Protocol Bridges for the ZK Travel Rule Compliance Bridge.
 
-Provides bridge classes that translate hybrid payloads (ZK proof + encrypted PII)
-into wire formats consumed by the three major Travel Rule protocols:
+Provides bridge classes that carry pilot-transfer-v3 evidence (proof references
+plus HPKE v2 transfer information) in the wire formats of the major Travel Rule
+protocols:
 
-- TRPBridge:        TRP/OpenVASP REST bridge (HTTPS POST, JSON)
-- TRISABridge:      TRISA SecureEnvelope dict builder (legacy REST-compatible)
+- TRPBridge:        local bilateral TRP-shaped profile
 - GRPC_TRISABridge: TRISA gRPC bridge (proto-generated, mTLS, full protocol)
 - TAIP10Bridge:     TAIP-10 selective disclosure bridge (W3C Verifiable Presentations)
 
 The GRPC_TRISA bridge implements the official TRISA Network gRPC service using
-proto files from github.com/trisacrypto/trisa. For production use, prefer the
-gRPC bridge over the legacy dict-based TRISABridge.
+proto files from github.com/trisacrypto/trisa. The legacy dict-based
+TRISABridge and the legacy 16-signal payload builders were removed with the
+retired legacy profile.
 """
 
 from .taip10_bridge import TAIP10Bridge
-from .trisa_bridge import TRISABridge
 from .trp_bridge import TRPBridge
 
 
@@ -41,7 +41,6 @@ def __getattr__(name: str):
 
 __all__ = [
     "TRPBridge",
-    "TRISABridge",
     "TRISAClient",
     "TRISAServer",
     "SecureEnvelopeBuilder",

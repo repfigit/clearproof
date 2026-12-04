@@ -548,12 +548,11 @@ async def test_slow_wallet_rpc_probes_do_not_block_concurrent_tenant_writer(db, 
         attestation = await asyncio.wait_for(verify_task, 5)
         assert attestation.method == "erc-1271"
 
-        # 3. While standing delegation re-check is stalled in recheck_delegation/status/assert_active/issue_extension,
+        # 3. While standing delegation re-check is stalled in recheck_delegation/status/issue_extension,
         # a concurrent tenant writer commits without waiting for the slow RPC probe.
         for label, call_factory, writer_now in (
             ("recheck", lambda: service.recheck_delegation(attestation.attestation_id, now=1210), 2300),
             ("status", lambda: service.status(attestation.attestation_id, now=1220), 2700),
-            ("assert_active", lambda: service.assert_active(attestation.attestation_id, now=1230), 3100),
             ("issue_extension", lambda: service.issue_extension(attestation.attestation_id, now=1240), 3500),
         ):
             probe_entered.clear()
@@ -680,10 +679,10 @@ async def test_v2_recheck_and_verify_commit_edge_branches(db, enrolled):
         account_probe=probe,
         delegation_recheck_seconds=10,
     )
-    # 1. _recheck_delegation_outside_lock when attestation has no delegation config -> returns None.
+    # 1. _recheck_delegation when attestation has no delegation config -> returns None.
     c_v1 = await service.challenge(consent.credential.credential_nonce, now=1100)
     att_v1 = await service.verify(c_v1.nonce, sign(wallet, c_v1), now=1110)
-    none_recheck = await service._recheck_delegation(None, att_v1, 1120)
+    none_recheck = await service._recheck_delegation(att_v1, 1120)
     assert none_recheck == {"delegation": None, "history": []}
 
     # 2. Concurrent recheck where the concurrent writer wrote a stale/unchecked entry -> still appends fresh entry.

@@ -43,8 +43,6 @@ This page covers local and testnet evaluation. A production launch still needs l
 | --- | --- |
 | `PII_MASTER_KEY` | Required at API startup: 64 valid hex characters or at least 32 UTF-8 bytes; generate a random secret |
 | `PII_MASTER_KEY_VERSION` | Optional version identifier for the active `PII_MASTER_KEY` (default `v1`) used in key rotation |
-| `HKDF_SALT` | Required stable random deployment salt; passed to HKDF as UTF-8 bytes, including hex-looking values. Keep it with retained legacy ciphertext |
-| `ALLOW_INSECURE_HKDF_SALT` | Exactly `1` explicitly permits the historical default for local tests/demos only; never configure it in production |
 | `AUTH_MODE` | Select the supported API-key, JWT or SIWE authentication mode |
 | `API_KEY` | Required for protected requests in API-key mode |
 | `SIWE_TENANT_ID` | Required tenant ID bound to SIWE sessions for `/pilot/*` and `/wallet/ownership/*` routes in `AUTH_MODE=siwe` |
@@ -54,7 +52,7 @@ This page covers local and testnet evaluation. A production launch still needs l
 | `SIWE_MAX_NONCES` | Maximum tracked SIWE auth nonces (positive integer, default `10000`; persisted in PostgreSQL when `DATABASE_URL` is set) |
 | `PILOT_SIWE_DOMAIN` | Optional domain enabling EIP-4361 (SIWE) v2 challenges from `POST /wallet/ownership/challenge`; unset keeps canonical v1 challenges |
 | `RATE_LIMIT_TRUSTED_PROXIES` | Comma-separated proxy IPs/CIDRs trusted to supply `X-Forwarded-For` for rate-limit keying (unset/empty ignores `X-Forwarded-For`) |
-| `DATABASE_URL` | PostgreSQL connection. Required by the pilot routes (also persists incremental Merkle roots, rate-limit buckets, SIWE sessions and nonces); without it only the legacy in-memory demo path works |
+| `DATABASE_URL` | PostgreSQL connection. Required by the pilot routes (also persists incremental Merkle roots, rate-limit buckets, SIWE sessions and nonces); without it the pilot routes are unavailable |
 | `CIRCUIT_ARTIFACTS_DIR` | Compatible local circuit artifacts |
 | `PAIRING_PROCESS_LIMIT` | Pooled read-only Node pairing worker cap per Python process (`1..32`, default `2`; invalid values fail startup) |
 | `CLEARPROOF_POSEIDON_BACKEND` | Optional BN254 Poseidon backend: `auto` (default, uses native C library if loadable else pure Python), `native` (require native, fail closed) or `python` |
@@ -120,6 +118,6 @@ The script does not assign publishers, publish any head or submit source to a bl
 
 ## Sanctions operations
 
-For the pilot, a new sanctions root is published as a signed root snapshot that the authorization service must accept as the current head. For the legacy contracts, every intended chain must receive the corresponding oracle relay update. Confirm the actual configured targets and freshness; do not infer successful relay from a local tree rebuild.
+For the pilot, a new sanctions root is published as a signed root snapshot that the authorization service must accept as the current head. Confirm the actual configured targets and freshness; do not infer a published head from a local tree rebuild.
 
 See [recorded Sepolia contracts](/docs/contracts), [sanctions](/docs/sanctions) and [security](/docs/security). These instructions do not authorize or establish production use.

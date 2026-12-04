@@ -37,13 +37,13 @@ export const metadata = {
 
 clearproof uses Circom and Groth16 over BN254. CI compiles with circom **2.2.2**. These are unaudited development components with development-only proving keys. See [security](/docs/security).
 
-There are two proof profiles. **Never select a profile by its signal count.**
+**Never select a profile by its signal count.**
 
 | Profile | Circuit | Public signals | Status |
 | --- | --- | --- | --- |
 | `pilot-transfer-v3` | `pilot_compliance.circom` | 8 | **Current** pilot profile |
 | `pilot-transfer-v2` / `v1` | same circuit, earlier tree depths or binding | 8 | Historical; current checks reject them |
-| Legacy | `compliance.circom` | 16 | Separate demo and parity path; never current pilot authorization |
+| Legacy | `compliance.circom` | 16 | **Retired and removed** |
 
 ## Current profile: pilot-transfer-v3
 
@@ -80,9 +80,9 @@ The amount, tier, wallets, jurisdiction, participants and credential fields are 
 
 Some acceptance properties live outside the circuit. The authorization service checks current roots, revocation, policy and signed facts, and consumes the nullifier in PostgreSQL. `PilotCurrentRegistry` checks the chain ID, its own address and the expiry against published statements. See [architecture](/docs/architecture).
 
-## Legacy profile
+## Retired legacy profile
 
-`ComplianceProof(20, 10)` in `compliance.circom` publishes 16 values, including `is_compliant`, a tier-derived `sar_review_flag`, the amount tier, the jurisdiction and the tier thresholds. It remains a demo and parity path with its own verifier, SDK function and tests. Legacy proofs are never current pilot authorization.
+The 16-signal `compliance.circom` profile was retired and its circuits, verifier, SDK functions and tests were removed. The legacy circuit was unsound against an untrusted prover: the wallet hash and the transfer amount were free private inputs, so the sanctions check and the amount tier were prover-chosen, and the credential circuit had no issuance-tree check. A legacy proof says nothing about a transfer.
 
 ## Source package
 
@@ -108,4 +108,4 @@ Groth16 remains the current proof system. Measured `fflonk` vs Groth16 benchmark
   --prepared-ptau /absolute/ppot_0080_17.ptau
 ```
 
-This compiles both profiles, creates explicitly unapproved development keys and runs real proof round trips. CI uses the SHA-256-pinned [PSE perpetual powers of tau](https://pse-trusted-setup-ppot.s3.eu-central-1.amazonaws.com/pot28_0080/ppot_0080_17.ptau) file (`f807e065…3a367c`). Without `--prepared-ptau`, a local single-party `2^17` setup is generated, which can take over an hour. Development keys are not production keys; the production setup path is still an open decision (ADR 0004).
+This compiles the pilot circuit, creates explicitly unapproved development keys and runs real proof round trips. CI uses the SHA-256-pinned [PSE perpetual powers of tau](https://pse-trusted-setup-ppot.s3.eu-central-1.amazonaws.com/pot28_0080/ppot_0080_17.ptau) file (`f807e065…3a367c`). Without `--prepared-ptau`, a local single-party `2^17` setup is generated, which can take over an hour. Development keys are not production keys; the production setup path is still an open decision (ADR 0004).

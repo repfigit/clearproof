@@ -16,6 +16,8 @@ canonical: /explainers/sanctions-tree-depth-must-match-circuit
 templateVersion: explainer-v1
 ---
 
+> **Update (December 2026):** the legacy 16-signal profile has since been retired and removed, including `ComplianceRegistry`, `SanctionsOracle` and the legacy circuit. The legacy Poseidon tree, its `--depth` option and `src/registry/merkle_depth.py` were removed with it; `scripts/build_sanctions_tree.py` now writes only a normalized address list, and the pilot tree fixes its depth (20) in `src/registry/pilot_tree.py`. The text below is kept as written for its source commit.
+
 A Merkle root is a digest of a specific tree shape. Strip the shape away and
 the root is just a hash — a valid 32-byte value that the on-chain registry will
 accept without question. If a zero-knowledge system builds its sanctions tree

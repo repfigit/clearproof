@@ -126,7 +126,7 @@ async def test_paged_reader_rejects_missing_tampered_rescoped_and_reordered_data
 
 
 @pytest.mark.parametrize("value", [None, entries(1), [dict(credential_id=k, commitment=v) for k, v in entries(257)]])
-async def test_legacy_reader_enforces_the_original_source_bound(value):
+async def test_inline_source_reader_enforces_its_bound(value):
     with pytest.raises(ValueError, match="format bound"):
         await load_issuance_entries(None, {**SCOPE, "entries": value})
 

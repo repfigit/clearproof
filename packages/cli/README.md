@@ -7,8 +7,8 @@ Command-line tool for Clearproof. Nothing here is audited, and no production pro
 | `inspect-current`, `authorize-current`, `observation`, `policy diff`, `investigation` | Current pilot (`pilot-transfer-v3`, 8 public signals) | Call an authenticated Clearproof API that an operator runs. |
 | `verify-pack`, `sandbox` | Current pilot (pure Node, no Python) | Offline verification of FATF supervision evidence packs (`verify-pack`) and turnkey two-VASP TRP-v3 + WORM supervision sandbox (`sandbox`). |
 | `doctor`, `counterparty`, `verify-history` | Current pilot | Run local/offline checks via `--python <executable>` from a source checkout (see below). |
-| `prove`, `verify`, `demo`, `explain` | Legacy demo (16 public signals) | Local snarkjs proving/verification and legacy signal explanation using artifacts you supply. Not the current profile. |
-| `help`, `recipes`, `report` | Both | Documentation, recipes and a pre-filled issue link. |
+| `explain` | Current pilot | Describe one of the eight public signals. |
+| `help`, `recipes`, `report` | General | Documentation, recipes and a pre-filled issue link. |
 
 ## Install
 
@@ -25,15 +25,12 @@ npm run build
 node packages/cli/dist/index.js --help
 ```
 
-## Legacy demo commands
+## Retired legacy commands
 
-`prove`, `verify` and `demo` work on the legacy 16-signal profile only. They
-require a matching WASM, proving key and verification key. No npm package
-supplies them. Generate unapproved development artifacts with the isolated
-`scripts/test_development_circuits.py <new-directory>` workflow from a source
-checkout, then run `clearproof demo --artifacts <new-directory>/legacy`. They are
-not production ceremony material. A legacy proof is not a `pilot-transfer-v3`
-authorization.
+`prove`, `verify` and `demo` were removed with the legacy 16-signal profile. Its
+circuit was unsound against an untrusted prover: the wallet hash and the amount
+were free private inputs, and the credential circuit had no issuance-tree check.
+Use `inspect-current` and `authorize-current` for `pilot-transfer-v3` proofs.
 
 ## Artifact doctor
 
@@ -130,7 +127,7 @@ limit passes. Steps cannot read from the terminal, so commands that ask for
 typed confirmation are documented in the recipe for you to run yourself. After a
 failed step the CLI asks whether to continue. `--run` requires `bash`.
 
-Most recipes cover the legacy 16-signal demo path and say so at the top.
+The recipes cover the `pilot-transfer-v3` contract deployment and sanctions-head publication.
 
 ## Links
 
