@@ -24,7 +24,7 @@ Clearproof is **not independently audited**. All current proving and verificatio
   - Sub-circuits: `pilot_transfer.circom`, `pilot_valuation.circom`, `pilot_credential.circom`, `pilot_sanctions.circom`.
   - Canonical signal & constant specification: `specs/pilot-signals-v3.json` (enforced across Python, TypeScript, Solidity, and Circom via `scripts/generate_signal_constants.py --check`).
 - **Staged BLS12-381 arithmetic:** `circuits/lib/poseidon_bls12381.circom`, `circuits/wallet_ownership_credential_bls12381.circom` (pre-audit, pending BLS12-381 Phase-1 `.ptau` pinning).
-- **Out of production scope:** `circuits/compliance.circom` (historical 16-signal legacy demo/parity path only).
+- **Retired and removed:** the historical 16-signal `compliance.circom` legacy profile (December 2026); it is not part of the audit scope.
 
 ### 2.2 Solidity Smart Contracts (`packages/contracts/contracts/`)
 All contracts compile with Solidity `0.8.24` (`optimizer runs = 200`) and enforce 100% Istanbul line/statement/branch/function coverage on the pilot suite:
