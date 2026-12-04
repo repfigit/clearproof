@@ -120,8 +120,8 @@ contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
             revert DomainMismatch();
         }
         if (
-            signals[3] == 0 || signals[4] == 0 || signals[5] <= signals[4]
-                || signals[5] - signals[4] > PilotSignalConstants.PROOF_LIFETIME_SECONDS || block.timestamp > signals[5]
+            signals[3] == 0 || signals[4] == 0 || signals[4] > block.timestamp || signals[5] <= signals[4]
+                || signals[5] - signals[4] > PilotSignalConstants.PROOF_LIFETIME_SECONDS || block.timestamp >= signals[5]
         ) {
             revert InvalidProofWindow();
         }
@@ -137,7 +137,21 @@ contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
         PilotQuorumCheckpoint.Checkpoint memory sanctionsHead =
             quorumCheckpoint.head(input.tenantHash, input.sanctionsRootScope);
         if (issuerHead.root != signals[1] || sanctionsHead.root != signals[2]) revert RootMismatch();
+        // isCurrent() only covers revision, halt and epoch. Like PilotCurrentRegistry,
+        // each head must also have been valid at evaluation time and must not have
+        // expired, or a sanctions root nobody re-attests would stay usable forever.
+        if (!_headValidAt(issuerHead, signals[4]) || !_headValidAt(sanctionsHead, signals[4])) {
+            revert RootNotCurrent();
+        }
         return (issuerHead.revision, sanctionsHead.revision);
+    }
+
+    function _headValidAt(PilotQuorumCheckpoint.Checkpoint memory head, uint256 evaluatedAt)
+        private
+        view
+        returns (bool)
+    {
+        return head.validFrom <= evaluatedAt && block.timestamp < head.validUntil;
     }
 
     function _recordMirror(

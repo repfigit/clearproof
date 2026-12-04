@@ -25,12 +25,14 @@ class TestAddressNormalization:
         assert normalize_address("abcdef1234567890abcdef1234567890abcdef12").startswith("0x")
 
     def test_strips_whitespace(self):
-        assert normalize_address("  0xabc123  ") == normalize_address("0xabc123")
+        address = "0x8589427373d6d84e98730d7795d8f6f8731fda16"
+        assert normalize_address(f"  {address}  ") == address
 
-    def test_zero_pads_short_address(self):
-        result = normalize_address("0xabc")
-        assert len(result) == 42  # 0x + 40 hex
-        assert result.startswith("0x")
+    @pytest.mark.parametrize("short_or_long", ["0xabc", "0x" + "a" * 39, "0x" + "a" * 41])
+    def test_rejects_wrong_length_instead_of_padding(self, short_or_long):
+        # Padding or truncating would screen a different wallet than the one listed.
+        with pytest.raises(ValueError):
+            normalize_address(short_or_long)
 
     def test_deterministic(self):
         """Same input always produces same output."""
@@ -46,7 +48,7 @@ class TestAddressNormalization:
 
 class TestBuildConfig:
     def test_version_exists(self):
-        assert BUILD_SCRIPT_VERSION == "1.2.0"
+        assert BUILD_SCRIPT_VERSION == "1.3.0"
 
     def test_domain_tag(self):
         assert SANCTIONS_DOMAIN_TAG == 1

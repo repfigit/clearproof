@@ -338,6 +338,19 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
     const redRes = await verifySupervisorPackInBrowser(JSON.stringify(redacted), fixture.publicKeyHex);
     expect(redRes.checkpoint_key_id).toBeNull();
     expect(redRes.reasons).toContain('entries_checksum_mismatch');
+
+    // Truncated chain with recomputed (unsigned) checksums must not verify against the signed checkpoint.
+    const { createHash } = await import('node:crypto');
+    const truncated = structuredClone(base) as Record<string, unknown>;
+    const keptEntries = (truncated.entries as unknown[]).slice(0, 1);
+    truncated.entries = keptEntries;
+    (truncated.checksums as Record<string, unknown>).entries_sha256 = createHash('sha256')
+      .update(canonicalJsonString(keptEntries))
+      .digest('hex');
+    const truncRes = await verifySupervisorPackInBrowser(JSON.stringify(truncated), fixture.publicKeyHex);
+    expect(truncRes.valid).toBe(false);
+    expect(truncRes.reasons).toContain('checkpoint_range_mismatch');
+    expect(truncRes.reasons).not.toContain('entries_checksum_mismatch');
   });
 
   it('verifies and reconciles deterministic N-of-M root quorum bundles via WebCrypto with fail-closed edge cases', async () => {
@@ -452,6 +465,24 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       (await verifyRootQuorumInBrowser(JSON.stringify(issuanceBundle), JSON.stringify(issuancePolicy), q.referenceNow))
         .reasons,
     ).toEqual(['insufficient_quorum']);
+
+    // Root kinds must match the Python RootKind literal: 'issuer-root' is a valid policy kind,
+    // and the old browser-only 'authorized-issuer-root' spelling is refused.
+    for (const [kind, isPolicyValid] of [
+      ['issuer-root', true],
+      ['authorized-issuer-root', false],
+    ] as const) {
+      const kindPolicy = structuredClone(basePolicy) as Record<string, unknown> & {
+        authorities: Array<Record<string, unknown>>;
+      };
+      kindPolicy.kind = kind;
+      for (const a of kindPolicy.authorities) a.kinds = [kind];
+      const kindBundle = structuredClone(bundles[0]) as { snapshot: Record<string, unknown> };
+      kindBundle.snapshot.kind = kind;
+      const kindRes = await verifyRootQuorumInBrowser(JSON.stringify(kindBundle), JSON.stringify(kindPolicy), q.referenceNow);
+      expect(kindRes.valid).toBe(false); // snapshot was signed as sanctions-root
+      expect(kindRes.reasons.includes('invalid_policy')).toBe(!isPolicyValid);
+    }
 
     const tamperedBundle = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
     tamperedBundle.attestations[0].signature = '0'.repeat(128);

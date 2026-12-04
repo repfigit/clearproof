@@ -446,6 +446,7 @@ async def test_invalid_siwe_max_sessions_blocks_startup_before_db(module, monkey
 
 
 async def test_lifespan_shares_single_siwe_auth_across_routes_and_middleware(module, monkeypatch):
+    from eth_account import Account
     from fastapi import Depends
 
     from src.api.config import get_siwe_auth
@@ -457,6 +458,8 @@ async def test_lifespan_shares_single_siwe_auth_across_routes_and_middleware(mod
     monkeypatch.setenv("AUTH_MODE", "siwe")
     monkeypatch.setenv("SIWE_DOMAIN", "wallet.example")
     monkeypatch.setenv("SIWE_MAX_SESSIONS", "4")
+    # The deterministic signing account used by tests.unit.test_siwe_auth.signed().
+    monkeypatch.setenv("SIWE_ALLOWED_ADDRESSES", "0x" + Account.from_key(b"\x11" * 32).address[2:].lower())
     monkeypatch.delenv("PILOT_EVENT_AUTHORITIES", raising=False)
     monkeypatch.delenv("PILOT_INVESTIGATION_LINKS", raising=False)
     monkeypatch.delenv("PILOT_FIREBLOCKS_INTEGRATIONS", raising=False)

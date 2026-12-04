@@ -235,6 +235,8 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
       { 4: now, 5: now },
       { 4: now, 5: now + 301n },
       { 4: now - 200n, 5: now - 10n },
+      // evaluated_at in the future
+      { 4: now + 100n, 5: now + 200n },
     ]) {
       await expect(
         registry.connect(mirrorer).verifyAndMirrorBN254(baseInput, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 50001n, ov))
@@ -266,6 +268,13 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
     await expect(
       registry.connect(mirrorer).verifyAndMirrorBN254(baseInput, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 50001n, { 2: 99999n }))
     ).to.be.revertedWithCustomError(registry, "RootMismatch");
+
+    // A proof evaluated before the root head became valid is refused.
+    await expect(
+      registry
+        .connect(mirrorer)
+        .verifyAndMirrorBN254(baseInput, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 50001n, { 4: now - 120n, 5: now + 100n }))
+    ).to.be.revertedWithCustomError(registry, "RootNotCurrent");
 
     // Invalid BN254 and invalid BLS proofs revert ProofInvalid
     await bnVerifier.setResult(false);
@@ -324,6 +333,23 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
         await makeSignals(freshAddr, 50005n)
       )
     ).to.be.revertedWithCustomError(fresh.registry, "DependencyCodeChanged");
+  });
+
+  it("refuses quorum root heads after their validUntil even if nobody re-attests", async () => {
+    const { registry, mirrorer } = await deployStack();
+    const regAddr = await registry.getAddress();
+    const input = {
+      tenantHash: TENANT,
+      issuerRootScope: ISSUER_SCOPE,
+      sanctionsRootScope: SANCTIONS_SCOPE,
+      receiptId: RECEIPT_1,
+      selector: SELECTOR_BN254,
+    };
+    // Heads were attested with validUntil = attest time + 3600. Move past it.
+    await time.increase(3601);
+    await expect(
+      registry.connect(mirrorer).verifyAndMirrorBN254(input, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 60001n))
+    ).to.be.revertedWithCustomError(registry, "RootNotCurrent");
   });
 
   it("deploys the governed stack via deployPilotGoverned and rejects mainnet or invalid timelock", async () => {

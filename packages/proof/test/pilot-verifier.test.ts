@@ -110,6 +110,10 @@ describe('pure-TS pilot-transfer-v3 proof verifier', () => {
     expect(ok.proofValid).toBe(true);
     expect(ok.rejectionReasons).toEqual([]);
 
+    const nanClock = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, { now: Number.NaN });
+    expect(nanClock.valid).toBe(false);
+    expect(nanClock.rejectionReasons).toContain('invalid_now');
+
     const mismatch = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, {
       expectedChainId: 1,
       expectedRegistry: '0x2222222222222222222222222222222222222222',
@@ -303,6 +307,47 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
     headMismatch.entries[1].entry_hash = 'f'.repeat(64);
     expect(verifySupervisorPackOffline(headMismatch, key.publicKeyHex).reasons).toContain('head_hash_mismatch');
   });
+
+  it('rejects truncated or fabricated chains whose length differs from the signed checkpoint', () => {
+    const { key, pack } = buildValidPack();
+
+    // Truncation: drop the final entry and recompute the (unsigned) checksums.
+    const truncated = structuredClone(pack);
+    truncated.entries = truncated.entries.slice(0, 1);
+    truncated.checksums.entries_sha256 = createHash('sha256').update(canonicalBytes(truncated.entries)).digest('hex');
+    const truncatedRes = verifySupervisorPackOffline(truncated, key.publicKeyHex);
+    expect(truncatedRes.valid).toBe(false);
+    expect(truncatedRes.reasons).toEqual(expect.arrayContaining(['checkpoint_range_mismatch', 'head_hash_mismatch']));
+
+    // Fabrication: a self-consistent one-entry chain from genesis, paired with a genuine checkpoint.
+    const fakeHash = computeWormEntryHash({
+      tenant_id: pack.tenant_id,
+      sequence: 1,
+      prev_hash: GENESIS_WORM_HASH,
+      event_type: 'proof_issued',
+      actor_id: 'forger',
+      transfer_ref: 'tx-fake',
+      occurred_at: 1760000011,
+      metadata: {},
+    });
+    const fabricated = structuredClone(pack);
+    fabricated.entries = [
+      {
+        sequence: 1,
+        entry_id: 'fake-1',
+        prev_hash: GENESIS_WORM_HASH,
+        entry_hash: fakeHash,
+        event_type: 'proof_issued',
+        actor_id: 'forger',
+        transfer_ref: 'tx-fake',
+        occurred_at: 1760000011,
+        metadata: {},
+        metadata_redacted: false,
+      },
+    ];
+    fabricated.checksums.entries_sha256 = createHash('sha256').update(canonicalBytes(fabricated.entries)).digest('hex');
+    expect(verifySupervisorPackOffline(fabricated, key.publicKeyHex).valid).toBe(false);
+  });
 });
 
 describe('pure-TS offline TRP-v3 bilateral request and response verifiers', () => {
@@ -335,6 +380,14 @@ describe('pure-TS offline TRP-v3 bilateral request and response verifiers', () =
         now: 1760000100,
       }),
     ).toEqual({ valid: true, reasons: [] });
+
+    // A malformed clock (e.g. Number('abc') from a CLI flag) must fail closed, not skip the check.
+    for (const badNow of [Number.NaN, 1.5, -1]) {
+      expect(verifyBilateralRequestOffline(signedReq, sender.publicKeyHex, { now: badNow })).toEqual({
+        valid: false,
+        reasons: ['invalid_now'],
+      });
+    }
 
     expect(verifyBilateralRequestOffline(null, sender.publicKeyHex)).toEqual({ valid: false, reasons: ['invalid_schema'] });
     expect(
@@ -386,6 +439,11 @@ describe('pure-TS offline TRP-v3 bilateral request and response verifiers', () =
         now: 1760000105,
       }),
     ).toEqual({ valid: true, reasons: [] });
+
+    expect(verifyBilateralResponseOffline(signedRes, responder.publicKeyHex, { now: Number.NaN })).toEqual({
+      valid: false,
+      reasons: ['invalid_now'],
+    });
 
     expect(verifyBilateralResponseOffline(null, responder.publicKeyHex)).toEqual({ valid: false, reasons: ['invalid_schema'] });
     expect(

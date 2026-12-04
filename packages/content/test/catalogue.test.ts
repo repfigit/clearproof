@@ -43,6 +43,25 @@ describe('content files and topic catalogue', () => {
     expect(fs.readFileSync).toHaveBeenCalledWith(join(CONTENT_DIR, 'topics/test.md'), 'utf-8');
     vi.mocked(fs.readdirSync).mockReturnValue(['z.md', 'notes.txt', 'a.md'] as never);
     expect(listContentSlugs('topics')).toEqual(['a', 'z']);
+  });
+  it('refuses traversal, nested, and non-collection content paths', () => {
+    vi.mocked(fs.readFileSync).mockClear();
+    for (const bad of [
+      'topics/../../../../README.md',
+      'topics/../updates/scheduled.md',
+      'topics/a/b.md',
+      'topics/Upper.md',
+      'topics/.hidden.md',
+      'secrets/x.md',
+      'topics/x.txt',
+      '/etc/passwd',
+    ]) {
+      expect(() => readContentFile(bad)).toThrow('Invalid content path');
+    }
+    expect(fs.readFileSync).not.toHaveBeenCalled();
+    // Getters translate the refusal into "not found".
+    expect(getTopic('../../../../README')).toBeNull();
+    expect(getTopic('..%2Fupdates%2Fx')).toBeNull();
     vi.mocked(fs.readdirSync).mockImplementationOnce(() => { throw new Error('missing directory'); });
     expect(listContentSlugs('missing')).toEqual([]);
   });

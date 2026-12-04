@@ -11,6 +11,23 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+### Changed (breaking)
+
+- **`AUTH_MODE=siwe` requires `SIWE_ALLOWED_ADDRESSES`.** A valid SIWE signature only proves control of some wallet; previously every wallet received the configured `SIWE_TENANT_ID`/`SIWE_ROLES`. Sessions for addresses outside the allowlist are now refused at `/auth/verify` and rejected (HTTP 403) on tenant-scoped routes; an empty allowlist fails closed.
+- **Legacy routers (`/proof/*`, `/credential/*`, `/metrics`) are opt-in in every profile.** Set `CLEARPROOF_ENABLE_LEGACY_API=1` to mount them. Legacy 16-signal proofs carry no sanctions or amount-tier guarantee against an untrusted prover.
+
+### Security
+
+- Legacy `/proof/generate` now requires the `proof:generate` role and only proves over the caller's own tenant's credentials (others are reported as not found).
+- `tenant:admin` can only create or rotate API keys whose roles and issuer DIDs it holds itself.
+- Supervisor evidence packs: the exported checkpoint now signs exactly the exported range, and the Python, SDK (`verifySupervisorPackOffline`, `clearproof verify-pack`) and browser verifiers reject packs whose entries do not match it (`checkpoint_range_mismatch`). Previously a truncated or fabricated chain of a different length verified.
+- `@clearproof/content` refuses content paths outside `<collection>/<slug>.md` (path traversal through the docs content API exposed scheduled updates and other `.md` files).
+- `PilotGovernedRegistry` rejects expired quorum root heads, heads not yet valid at `evaluated_at`, and future `evaluated_at`; the expiry instant now matches `PilotCurrentRegistry`.
+- Sanctions address normalization rejects anything other than `0x` plus 40 hex digits instead of padding or truncating it. The hardcoded Garantex entry (39 hex digits, which produced a bogus padded leaf) is corrected; the next tree refresh drops the bogus leaf.
+- `build_pilot_sanctions_tree.py` writes nothing when any feed failed to fetch, refuses an address-count drop above 50% unless `--allow-large-drop` is given, and prints added/removed addresses.
+- Release workflow refuses to publish unless the tag matches every package version and the tagged commit has a successful CI run.
+- SDK verifiers reject a non-integer or NaN `now` (`invalid_now`) instead of silently skipping time checks; recipe prompts run a step only on an empty answer or "y"/"yes"; the browser quorum verifier uses the `issuer-root` kind that Python signs.
+
 ## [0.10.0] - 2026-12-03
 
 Pre-production release across all five `@clearproof/*` npm packages and the Python project. Circuits and contracts remain unaudited with development-only proving keys.

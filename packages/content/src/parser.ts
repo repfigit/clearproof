@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { resolve, join, sep } from 'node:path';
 import { readdirSync } from 'node:fs';
 
 /** Base directory for all content files, resolved relative to this file's compiled location. */
 const CONTENT_DIR = resolve(__dirname, '..', 'content');
+
+/** The only shape of path `readContentFile` accepts: a known collection and a lowercase slug. */
+const CONTENT_PATH_RE = /^(?:explainers|recipes|topics|updates)\/[a-z0-9][a-z0-9-]*\.md$/;
 
 export interface Frontmatter {
   [key: string]: unknown;
@@ -86,7 +89,16 @@ export function parseFrontmatter(raw: string): ParsedFile {
  * Read and parse a markdown file from the content directory.
  */
 export function readContentFile(relativePath: string): ParsedFile {
+  // Slugs reach this function from HTTP route params (decoded, so `%2F` becomes `/`)
+  // and CLI arguments. Only `<collection>/<slug>.md` inside CONTENT_DIR is readable;
+  // anything else (`..`, nested paths, other extensions) is refused.
+  if (!CONTENT_PATH_RE.test(relativePath)) {
+    throw new Error('Invalid content path');
+  }
   const fullPath = join(CONTENT_DIR, relativePath);
+  if (!fullPath.startsWith(CONTENT_DIR + sep)) {
+    throw new Error('Invalid content path');
+  }
   const raw = readFileSync(fullPath, 'utf-8');
   return parseFrontmatter(raw);
 }

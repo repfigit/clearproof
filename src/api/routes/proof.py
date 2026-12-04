@@ -26,7 +26,9 @@ from pydantic import BaseModel, Field
 from src.api.dependencies import get_credential_registry
 from src.api.middleware.auth import JWTAuthDependency
 from src.api.middleware.rate_limit import PrincipalRateLimiter
+from src.api.routes.credential import _owned_credential
 from src.api.routes.health import metrics
+from src.auth.principal import Principal, TenantPrincipalDependency
 from src.prover.snarkjs_prover import ProverError, SnarkJSProver
 from src.registry.credential_registry import CredentialRegistry
 from src.registry.issuer_registry import IssuerRegistry
@@ -385,7 +387,12 @@ async def generate_proof(
     _auth: dict = Depends(JWTAuthDependency),
     _rl: None = Depends(_proof_generate_limiter),
     _cred_registry: CredentialRegistry = Depends(get_credential_registry),
+    principal: Principal = Depends(TenantPrincipalDependency),
 ):
+    # Same tenant boundary as the credential routes: an authenticated caller needs
+    # the explicit proof:generate role, and only its own tenant's credentials exist.
+    principal.require("proof:generate")
+
     from src.protocol.compliance_proof import ComplianceProof
     from src.protocol.hybrid_payload import HybridPayload
     from src.prover.tier_mapping import compute_tier, get_thresholds
@@ -422,9 +429,7 @@ async def generate_proof(
             return {"status": "already_generated", "result_hash": result_hash}
 
     # 4. Look up credential
-    credential = _cred_registry.get(request.credential_id)
-    if credential is None:
-        raise HTTPException(status_code=404, detail="Credential not found")
+    credential = _owned_credential(_cred_registry, request.credential_id, principal)
     if credential.revoked:
         raise HTTPException(status_code=403, detail="Credential revoked")
 

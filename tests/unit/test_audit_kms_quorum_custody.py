@@ -9,7 +9,7 @@ import hmac
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -236,6 +236,24 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
     assert "raw_pii" not in json.dumps(pack)
     assert "sar_review_flag" not in json.dumps(pack)
     assert verify_supervisor_pack(pack, signing_key.public_key()) == {"valid": True, "reasons": []}
+
+    # A partial export signs exactly its own range, so it still verifies offline.
+    partial = await exporter.export_pack(signing_key, exported_at=1020, max_entries=1)
+    assert len(partial["entries"]) == 1
+    assert partial["checkpoint"]["to_sequence"] == 1 and partial["checkpoint"]["entry_count"] == 1
+    assert partial["checkpoint"]["head_hash"] == r1["entry_hash"]
+    assert verify_supervisor_pack(partial, signing_key.public_key()) == {"valid": True, "reasons": []}
+
+    # The exporter never signs a range that does not start at the genesis entry.
+    # (verify_chain is stubbed as valid so the listing guard itself is what refuses.)
+    for listed in ([], [{**r2, "sequence": 2}]):
+        with (
+            patch.object(exporter._ledger, "verify_chain", AsyncMock(return_value={"valid": True, "entry_count": 2})),
+            patch.object(exporter._ledger, "list_entries", AsyncMock(return_value=listed)) as listing,
+        ):
+            with pytest.raises(ValueError, match="empty or failed integrity"):
+                await exporter.export_pack(signing_key, exported_at=1020)
+            listing.assert_awaited_once()
 
     # Offline verification failure modes
     assert verify_supervisor_pack({"schema_version": "wrong"}, signing_key.public_key())["valid"] is False

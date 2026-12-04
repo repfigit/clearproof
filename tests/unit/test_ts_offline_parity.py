@@ -118,6 +118,16 @@ def test_python_supervisor_pack_verified_by_ts_sdk_and_cli(tmp_path: Path):
 
     assert verify_supervisor_pack(pack, signing_key.public_key()) == {"valid": True, "reasons": []}
 
+    # A truncated chain with recomputed (unsigned) checksums must not verify against the signed checkpoint.
+    truncated = {**pack, "entries": entries[:1]}
+    truncated["checksums"] = {
+        **pack["checksums"],
+        "entries_sha256": hashlib.sha256(canonical_bytes(entries[:1])).hexdigest(),
+    }
+    truncated_result = verify_supervisor_pack(truncated, signing_key.public_key())
+    assert truncated_result["valid"] is False
+    assert {"checkpoint_range_mismatch", "head_hash_mismatch"} <= set(truncated_result["reasons"])
+
     pack_file = tmp_path / "pack.json"
     pack_file.write_text(json.dumps(pack), encoding="utf-8")
 

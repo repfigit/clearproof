@@ -20,6 +20,7 @@ from src.storage.worm_audit import (
     WormAuditCheckpoint,
     WormAuditLedger,
     compute_worm_entry_hash,
+    sign_worm_checkpoint,
     verify_worm_checkpoint,
 )
 
@@ -120,7 +121,21 @@ class SupervisorExportService:
         if not verification["valid"] or verification["entry_count"] == 0:
             raise ValueError("WORM audit chain is empty or failed integrity verification")
         raw_entries = await self._ledger.list_entries(after_sequence=0, limit=max_entries)
-        checkpoint = await self._ledger.sign_checkpoint(signing_key, signed_at=exported_at)
+        if not raw_entries or raw_entries[0]["sequence"] != 1:
+            raise ValueError("WORM audit chain is empty or failed integrity verification")
+        # Sign exactly the exported range so offline verifiers can bind every entry to
+        # the signature, including partial (max_entries) exports and entries appended
+        # after the listing above.
+        last_entry = raw_entries[-1]
+        checkpoint = sign_worm_checkpoint(
+            tenant_id=self._principal.tenant_id,
+            from_sequence=1,
+            to_sequence=last_entry["sequence"],
+            entry_count=len(raw_entries),
+            head_hash=last_entry["entry_hash"],
+            signed_at=exported_at,
+            signing_key=signing_key,
+        )
 
         exported_entries: list[dict[str, Any]] = []
         redacted_fields = 0
@@ -229,7 +244,15 @@ def verify_supervisor_pack(pack: dict[str, Any], public_key: Ed25519PublicKey) -
         expected_prev = entry["entry_hash"]
         expected_seq += 1
 
-    if len(entries) == checkpoint.entry_count and expected_prev != checkpoint.head_hash:
+    # The signed checkpoint must cover exactly the exported entries (1..N). Without
+    # this, a fabricated or truncated chain of a different length would verify.
+    if (
+        checkpoint.from_sequence != 1
+        or checkpoint.entry_count != len(entries)
+        or checkpoint.to_sequence != len(entries)
+    ):
+        reasons.append("checkpoint_range_mismatch")
+    if expected_prev != checkpoint.head_hash:
         reasons.append("head_hash_mismatch")
 
     return {"valid": len(reasons) == 0, "reasons": reasons}

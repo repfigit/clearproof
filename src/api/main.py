@@ -124,7 +124,10 @@ async def lifespan(app: FastAPI):
     except (ValueError, TypeError) as exc:
         raise RuntimeError("Invalid authentication configuration") from exc
     try:
-        siwe_auth = SIWEAuth(domain=auth_config.siwe_domain)
+        siwe_auth = SIWEAuth(
+            domain=auth_config.siwe_domain,
+            allowed_addresses=auth_config.siwe_allowed_addresses if auth_config.auth_mode.lower() == "siwe" else None,
+        )
     except ValueError as exc:
         raise RuntimeError("Invalid SIWE session configuration") from exc
     try:

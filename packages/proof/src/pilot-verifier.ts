@@ -191,7 +191,10 @@ export async function verifyPilotProof(
   ) {
     rejectionReasons.push('invalid_proof_window');
   }
-  if (options.now !== undefined) {
+  if (options.now !== undefined && !isNonNegativeSafeInt(options.now)) {
+    // NaN or non-integer clocks make every comparison false, silently skipping expiry.
+    rejectionReasons.push('invalid_now');
+  } else if (options.now !== undefined) {
     if (options.now < signals.evaluatedAt) rejectionReasons.push('proof_not_yet_valid');
     if (options.now > signals.proofExpiresAt) rejectionReasons.push('proof_expired');
   }
@@ -390,7 +393,16 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
     expectedSeq += 1;
   }
 
-  if (entries.length === checkpoint.entry_count && expectedPrev !== checkpoint.head_hash) {
+  // The signed checkpoint must cover exactly the exported entries (1..N). Without
+  // this, a fabricated or truncated chain of a different length would verify.
+  if (
+    checkpoint.from_sequence !== 1 ||
+    checkpoint.entry_count !== entries.length ||
+    checkpoint.to_sequence !== entries.length
+  ) {
+    reasons.push('checkpoint_range_mismatch');
+  }
+  if (expectedPrev !== checkpoint.head_hash) {
     reasons.push('head_hash_mismatch');
   }
 
@@ -448,7 +460,9 @@ export function verifyBilateralRequestOffline(
   if (options.expectedRecipientDid !== undefined && request.recipient_did !== options.expectedRecipientDid) {
     reasons.push('recipient_did_mismatch');
   }
-  if (options.now !== undefined && request.sent_at > options.now) {
+  if (options.now !== undefined && !isNonNegativeSafeInt(options.now)) {
+    reasons.push('invalid_now');
+  } else if (options.now !== undefined && request.sent_at > options.now) {
     reasons.push('sent_in_future');
   }
   return { valid: reasons.length === 0, reasons };
@@ -509,7 +523,9 @@ export function verifyBilateralResponseOffline(
   if (options.expectedResponderDid !== undefined && response.responder_did !== options.expectedResponderDid) {
     reasons.push('responder_did_mismatch');
   }
-  if (options.now !== undefined && response.responded_at > options.now) {
+  if (options.now !== undefined && !isNonNegativeSafeInt(options.now)) {
+    reasons.push('invalid_now');
+  } else if (options.now !== undefined && response.responded_at > options.now) {
     reasons.push('responded_in_future');
   }
   return { valid: reasons.length === 0, reasons };

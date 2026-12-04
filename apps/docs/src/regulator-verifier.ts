@@ -353,7 +353,16 @@ export async function verifySupervisorPackInBrowser(
     expectedPrev = rawEntry.entry_hash;
     expectedSeq += 1;
   }
-  if (entries.length === checkpoint.entry_count && expectedPrev !== checkpoint.head_hash) {
+  // The signed checkpoint must cover exactly the exported entries (1..N). Without
+  // this, a fabricated or truncated chain of a different length would verify.
+  if (
+    checkpoint.from_sequence !== 1 ||
+    checkpoint.entry_count !== entries.length ||
+    checkpoint.to_sequence !== entries.length
+  ) {
+    reasons.push('checkpoint_range_mismatch');
+  }
+  if (expectedPrev !== checkpoint.head_hash) {
     reasons.push('head_hash_mismatch');
   }
   return finish(reasons.length === 0, reasons, entries.length, tenantId, keyId);
@@ -361,7 +370,8 @@ export async function verifySupervisorPackInBrowser(
 
 const VALID_ROOT_KINDS: ReadonlySet<string> = new Set([
   'sanctions-root',
-  'authorized-issuer-root',
+  // Must match the Python RootKind literal and the SDK verifier exactly.
+  'issuer-root',
   'issuance-root',
 ]);
 
