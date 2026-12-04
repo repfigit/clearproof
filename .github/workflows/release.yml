@@ -21,17 +21,19 @@ jobs:
       actions: read # read the CI run for the tagged commit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
       # Refuse to publish when the release tag does not match every package version
       # (an un-bumped tag would otherwise "skip" every package and go green), or when
       # the tagged commit has no successful CI run.
       - name: Verify release tag and CI status
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RELEASE_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          RELEASE_SHA=$(git rev-parse HEAD)
           expected="${RELEASE_TAG#v}"
           for dir in circuits content proof cli contracts; do
             version=$(node -p "require('./packages/$dir/package.json').version")
@@ -91,8 +93,37 @@ jobs:
     permissions:
       contents: read
       id-token: write # PyPI trusted publisher (OIDC) — no long-lived token
+      actions: read # read the CI run for the tagged commit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Verify release tag and CI status
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          RELEASE_SHA=$(git rev-parse HEAD)
+          expected="${RELEASE_TAG#v}"
+          for dir in circuits content proof cli contracts; do
+            version=$(node -p "require('./packages/$dir/package.json').version")
+            if [ "$version" != "$expected" ]; then
+              echo "::error::packages/$dir is $version but the release tag is $RELEASE_TAG"
+              exit 1
+            fi
+          done
+          root_version=$(node -p "require('./package.json').version")
+          if [ "$root_version" != "$expected" ]; then
+            echo "::error::root package.json is $root_version but the release tag is $RELEASE_TAG"
+            exit 1
+          fi
+          ci=$(gh run list --workflow ci.yml --commit "$RELEASE_SHA" --status success --limit 1 --json databaseId --jq 'length')
+          if [ "$ci" != "1" ]; then
+            echo "::error::no successful ci.yml run for $RELEASE_SHA; refusing to publish"
+            exit 1
+          fi
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv build
       - name: Publish to PyPI

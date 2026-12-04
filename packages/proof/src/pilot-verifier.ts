@@ -196,7 +196,7 @@ export async function verifyPilotProof(
     rejectionReasons.push('invalid_now');
   } else if (options.now !== undefined) {
     if (options.now < signals.evaluatedAt) rejectionReasons.push('proof_not_yet_valid');
-    if (options.now > signals.proofExpiresAt) rejectionReasons.push('proof_expired');
+    if (options.now >= signals.proofExpiresAt) rejectionReasons.push('proof_expired');
   }
   if (options.expectedChainId !== undefined && signals.domainChainId !== options.expectedChainId) {
     rejectionReasons.push('chain_id_mismatch');
