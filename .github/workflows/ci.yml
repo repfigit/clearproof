@@ -72,6 +72,8 @@ jobs:
           circom --version
           node --version
       - name: Real credential, valuation and projection constraints
+        env:
+          CLEARPROOF_FAIL_ON_SKIP: "1"
         run: uv run python -m pytest tests/unit/test_pilot_credential.py tests/unit/test_pilot_valuation.py tests/unit/test_pilot_projection.py tests/unit/test_pilot_compliance.py tests/unit/test_wallet_ownership.py -q
 
   discovery:
@@ -84,6 +86,8 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --extra dev
       - name: Discovery profile, real TLS, encryption policy and SIWE compatibility
+        env:
+          CLEARPROOF_FAIL_ON_SKIP: "1"
         run: >-
           uv run python -m pytest -q
           tests/unit/test_discovery.py tests/unit/test_recipient_encryption_policy.py
@@ -128,6 +132,7 @@ jobs:
       - name: Real PostgreSQL proof storage, migration and parsing checks
         env:
           CLEARPROOF_POLICY_CLI_TEST: "1"
+          CLEARPROOF_FAIL_ON_SKIP: "1"
         run: uv run python -m pytest tests/integration/test_storage.py tests/integration/test_proof_persistence.py tests/integration/test_proof_storage.py tests/integration/test_pilot_storage.py tests/integration/test_pilot_readiness.py tests/integration/test_enrollment_inventory.py tests/integration/test_publication_journal.py tests/integration/test_wallet_ownership.py tests/integration/test_pg_api_state.py tests/unit/test_stored_signals.py tests/unit/test_pilot_cipher.py -q
 
   # Required check. Fast full-suite run without coverage on the minimum supported Python (3.11,
@@ -585,3 +590,14 @@ jobs:
           enable-cache: true
       - name: REUSE compliance (SPDX license metadata)
         run: uvx reuse lint
+
+  docker-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Builds only (no push): keeps the digest-pinned Dockerfiles buildable from the lockfiles.
+      - name: Build API image
+        run: docker build --file docker/api/Dockerfile --tag clearproof-api:ci .
+      - name: Build pilot acceptance image
+        run: docker build --file docker/pilot/Dockerfile --tag clearproof-pilot:ci .

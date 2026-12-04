@@ -388,8 +388,11 @@ def test_v2_signature_rejects_malleated_and_misformed(challenge_v2):
     for invalid in [malleated, signature.upper(), "0x" + "00" * 65]:
         with pytest.raises(WalletOwnershipError):
             value.verify_signature(invalid)
-    with pytest.raises(ValueError, match="Invalid SIWE domain"):
-        WalletChallengeV2.model_validate({**value.model_dump(), "siwe_domain": "bad\nexample"})
+    for injected in ["bad\nexample", "bad\rexample", "bad\u2028example", "bad\u0085example", "bad\x00example"]:
+        with pytest.raises(ValueError, match="Invalid SIWE domain"):
+            WalletChallengeV2.model_validate({**value.model_dump(), "siwe_domain": injected})
+        with pytest.raises(ValueError, match="Invalid SIWE resource"):
+            WalletChallengeV2.model_validate({**value.model_dump(), "siwe_resource": "urn:x" + injected[3:]})
 
 
 def test_v2_attestation_rejects_issued_outside_challenge_window(challenge_v2):

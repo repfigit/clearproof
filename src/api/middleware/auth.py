@@ -145,7 +145,9 @@ def _verify_api_key(provided: str, *, config: Optional[AuthConfig] = None) -> di
             detail="API_KEY environment variable not set",
         )
 
-    if not hmac.compare_digest(provided, expected_key):
+    # Compare bytes: compare_digest(str, str) raises TypeError on non-ASCII input,
+    # which would surface as a 500 instead of a 401.
+    if not hmac.compare_digest(provided.encode("utf-8"), expected_key.encode("utf-8")):
         raise HTTPException(status_code=401, detail="Invalid API key")
 
     return {"sub": "api-key-user", "iat": int(time.time())}

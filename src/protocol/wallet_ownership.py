@@ -22,6 +22,11 @@ SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 SIWE_STATEMENT = "Sign to verify control of this wallet for an EU TFR wallet-ownership attestation (Clearproof)."
 
 
+def _has_line_break_or_control(value: str) -> bool:
+    """C0/C1 controls (incl. CR, LF, NEL) and U+2028/2029 could inject lines into EIP-4361 text."""
+    return any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F or c in "\u2028\u2029" for c in value)
+
+
 class WalletOwnershipError(ValueError):
     """Wallet evidence failed context, validity or signature checks."""
 
@@ -219,8 +224,10 @@ class WalletChallengeV2(Record):
             raise ValueError("Wallet challenge requires a nonzero nonce and registry")
         if not self.credential.issued_at <= self.timestamp < self.credential.expires_at:
             raise ValueError("Credential is not current at challenge issuance")
-        if "\n" in self.siwe_domain or self.siwe_domain != self.siwe_domain.strip():
+        if _has_line_break_or_control(self.siwe_domain) or self.siwe_domain != self.siwe_domain.strip():
             raise ValueError("Invalid SIWE domain")
+        if _has_line_break_or_control(self.siwe_resource):
+            raise ValueError("Invalid SIWE resource")
         return self
 
     def message(self) -> str:

@@ -71,12 +71,35 @@ def test_signoff_email_is_case_insensitive(repo: Path) -> None:
     assert _check(repo, base).returncode == 0
 
 
-def test_bot_authors_are_exempt(repo: Path) -> None:
+def test_known_bot_identities_are_exempt(repo: Path) -> None:
     base = _git(repo, "rev-parse", "HEAD")
-    _git(repo, "commit", "-q", "--allow-empty", "-m", "chore(deps): bump", author="dependabot[bot]", email="bot@x")
+    _git(
+        repo,
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "chore(deps): bump",
+        author="dependabot[bot]",
+        email="49699333+dependabot[bot]@users.noreply.github.com",
+    )
     result = _check(repo, base)
     assert result.returncode == 0
     assert "(bot)" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "author,email",
+    [
+        ("dependabot[bot]", "bot@x"),  # real bot name, wrong email
+        ("anyone[bot]", "49699333+dependabot[bot]@users.noreply.github.com"),  # wrong name
+        ("me[bot]", "me@example.com"),  # self-declared bot
+    ],
+)
+def test_bot_name_suffix_alone_is_not_exempt(repo: Path, author: str, email: str) -> None:
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "feat: unsigned", author=author, email=email)
+    assert _check(repo, base).returncode == 1
 
 
 def test_merge_commits_are_skipped(repo: Path) -> None:

@@ -38,8 +38,8 @@ class NonceResponse(BaseModel):
 
 
 class VerifyRequest(BaseModel):
-    message: str = Field(..., description="The full EIP-4361 SIWE message string")
-    signature: str = Field(..., description="Ethereum signature of the message (0x-prefixed hex)")
+    message: str = Field(..., max_length=4096, description="The full EIP-4361 SIWE message string")
+    signature: str = Field(..., max_length=200, description="Ethereum signature of the message (0x-prefixed hex)")
 
 
 class VerifyResponse(BaseModel):

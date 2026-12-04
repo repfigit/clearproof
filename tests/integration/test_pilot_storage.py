@@ -123,7 +123,7 @@ async def test_concurrent_idempotency_actor_binding_and_replay(db):
         nonlocal calls
         calls += 1
         await tx.put("proof", "proof-1", {"proof": "synthetic-storage-only"})
-        await tx.consume("a" * 64, "proof-1")
+        await tx.consume("a" * 64, "proof-1", transfer_digest="d" * 64)
         return {"accepted": True}
 
     results = await asyncio.gather(
@@ -135,13 +135,13 @@ async def test_concurrent_idempotency_actor_binding_and_replay(db):
             await target.run_idempotent("consume-proof", "request-1", request, operation)
     with pytest.raises(ReplayConflict):
         async with a.transaction() as tx:
-            await tx.consume("a" * 64, "proof-1")
+            await tx.consume("a" * 64, "proof-1", transfer_digest="d" * 64)
     async with a.transaction() as tx:
         assert await tx.is_consumed("a" * 64)
     b = store(db, "tenant-b")
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         async with b.transaction() as tx:
-            await tx.consume("a" * 64, "proof-1")
+            await tx.consume("a" * 64, "proof-1", transfer_digest="d" * 64)
     assert await b.run_idempotent("consume-proof", "request-1", {"input": 1}, operation) == {"accepted": True}
     assert calls == 2
 
@@ -153,7 +153,7 @@ async def test_failed_operation_rolls_back_records_consumption_and_retry_cache(d
 
     async def fail(tx):
         await tx.put("proof", "proof-1", {})
-        await tx.consume("a" * 64, "proof-1")
+        await tx.consume("a" * 64, "proof-1", transfer_digest="d" * 64)
         entered.set()
         if cancel:
             await asyncio.Event().wait()
@@ -171,10 +171,38 @@ async def test_failed_operation_rolls_back_records_consumption_and_retry_cache(d
 
     async def succeed(tx):
         await tx.put("proof", "proof-1", {})
-        await tx.consume("a" * 64, "proof-1")
+        await tx.consume("a" * 64, "proof-1", transfer_digest="d" * 64)
         return {"ok": True}
 
     assert await a.run_idempotent("consume-proof", "request-1", {}, succeed) == {"ok": True}
+
+
+async def test_one_authorization_per_transfer_even_with_a_second_nullifier(db):
+    """Two credentials (two holder secrets) yield two nullifiers; the transfer may still be authorized once."""
+    a = store(db)
+    async with a.transaction() as tx:
+        await tx.put("proof", "proof-1", {})
+        await tx.put("proof", "proof-2", {})
+        await tx.consume("a" * 64, "proof-1", transfer_digest="d" * 64)
+    with pytest.raises(ReplayConflict, match="Transfer is already authorized"):
+        async with a.transaction() as tx:
+            await tx.consume("b" * 64, "proof-2", transfer_digest="d" * 64)
+    async with a.transaction() as tx:
+        assert await tx.is_transfer_authorized("d" * 64)
+        assert not await tx.is_transfer_authorized("e" * 64)
+        # The refused attempt rolled back its nullifier too.
+        assert not await tx.is_consumed("b" * 64)
+        for bad in ("D" * 64, "d" * 63, 7):
+            with pytest.raises(ValueError, match="transfer digest"):
+                await tx.is_transfer_authorized(bad)
+            with pytest.raises(ValueError, match="transfer digest"):
+                await tx.consume("c" * 64, "proof-2", transfer_digest=bad)
+    # A different transfer with the second nullifier is fine; tenants are independent.
+    async with a.transaction() as tx:
+        await tx.consume("b" * 64, "proof-2", transfer_digest="e" * 64)
+    b = store(db, "tenant-b")
+    async with b.transaction() as tx:
+        assert not await tx.is_transfer_authorized("d" * 64)
 
 
 async def test_ciphertext_substitution_and_key_rotation(db):
@@ -208,7 +236,7 @@ async def test_roles_closed_transactions_and_independent_tenant_lock(db):
         with pytest.raises(HTTPException):
             await tx.put("proof", "proof-1", {})
         with pytest.raises(HTTPException):
-            await tx.consume("a" * 64, "proof-1")
+            await tx.consume("a" * 64, "proof-1", transfer_digest="d" * 64)
     with pytest.raises(RuntimeError):
         await tx.is_consumed("a" * 64)
     async with store(db).transaction():
@@ -3996,7 +4024,7 @@ async def check_durable_observations(
     # Even a consumption-authorized actor cannot use an observation as an authorization proof.
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         async with PilotStore(db, cipher(), principal).transaction() as tx:
-            await tx.consume(format(int(signals[3]), "064x"), first["observation_id"])
+            await tx.consume(format(int(signals[3]), "064x"), first["observation_id"], transfer_digest="d" * 64)
     original_put = PilotTransaction._put
 
     async def fail_idempotency(tx, kind, *args, **kwargs):
@@ -5144,7 +5172,7 @@ async def test_nonobject_idempotent_result_rolls_back_and_allows_retry(db, resul
 
     async def invalid(tx):
         await tx.put("proof", "synthetic-proof", {"fixture": "synthetic"})
-        await tx.consume("a" * 64, "synthetic-proof")
+        await tx.consume("a" * 64, "synthetic-proof", transfer_digest="d" * 64)
         return result
 
     with pytest.raises(ValueError, match="Idempotent operation result must be an object"):
@@ -5155,7 +5183,7 @@ async def test_nonobject_idempotent_result_rolls_back_and_allows_retry(db, resul
 
     async def retry(tx):
         await tx.put("proof", "synthetic-proof", {"fixture": "synthetic"})
-        await tx.consume("a" * 64, "synthetic-proof")
+        await tx.consume("a" * 64, "synthetic-proof", transfer_digest="d" * 64)
         return {"accepted": True}
 
     assert await target.run_idempotent("consume-proof", "synthetic-key", {}, retry) == {"accepted": True}
@@ -5209,7 +5237,7 @@ async def test_storage_event_index_rejects_invalid_sequences(db, sequence):
 async def test_storage_rejects_noncanonical_consumption_nullifiers(db, nullifier):
     async with store(db).transaction() as tx:
         with pytest.raises(ValueError, match="Expected canonical 32-byte nullifier"):
-            await tx.consume(nullifier, "synthetic-proof")
+            await tx.consume(nullifier, "synthetic-proof", transfer_digest="d" * 64)
         with pytest.raises(ValueError, match="Expected canonical 32-byte nullifier"):
             await tx.consumed_proof_id(nullifier)
         assert not await tx.is_consumed("a" * 64)
@@ -6558,6 +6586,7 @@ async def test_slow_groth16_pairing_does_not_hold_tenant_lock_and_preserves_atom
             recipient_key_id=recipient.key_id,
             idempotency_key="lock-auth-1",
             now=now,
+            commit_clock=lambda: now,
         ),
         "writer-during-authorize",
     )
@@ -6615,6 +6644,33 @@ async def test_slow_groth16_pairing_does_not_hold_tenant_lock_and_preserves_atom
     )
     assert plan["receipt_id"] == receipt["receipt_id"]
 
+    async def forget_transfer_authorization():
+        # Steps 7-9 reuse this transfer with fresh nullifiers to exercise commit-time re-checks.
+        # Production never deletes these rows; a transfer is authorized at most once.
+        async with db.connection() as conn:
+            await conn.execute("DELETE FROM pilot_transfer_consumptions")
+
+    # 6b. A second nullifier for the already-authorized transfer is refused before pairing.
+    second_signals = list(signals)
+    second_signals[3] = str(int(signals[3]) + 10)
+    with pytest.raises(ReplayConflict, match="Transfer is already authorized"):
+        await authorizer.authorize(
+            credential.credential_nonce,
+            proof_bytes,
+            second_signals,
+            fact_ids,
+            fact_trust=fact_trust,
+            pii=raw_info,
+            information_approval=signed_info,
+            information_trust=info_trust,
+            decision_signer=decision_signer,
+            recipient_trust=recipient_trust,
+            recipient_key_id=recipient.key_id,
+            idempotency_key="lock-auth-second-nullifier",
+            now=now,
+        )
+    await forget_transfer_authorization()
+
     # 7. Concurrent authorize with fresh nullifier: two callers race during pairing;
     #    the second hits ReplayConflict inside the commit tx re-check.
     fresh_signals = list(signals)
@@ -6669,6 +6725,67 @@ async def test_slow_groth16_pairing_does_not_hold_tenant_lock_and_preserves_atom
     release.set()
     with pytest.raises(ReplayConflict):
         await asyncio.wait_for(auth_slow, 5)
+    await forget_transfer_authorization()
+
+    # 7b. Two different nullifiers (two holder secrets) race for one transfer: the loser passed the
+    #     pre-check before the winner committed and is refused by the commit-time transfer re-check.
+    #     A third attempt exercises the expired-at-commit check.
+    race_a, race_b = list(signals), list(signals)
+    race_a[3], race_b[3] = str(int(signals[3]) + 11), str(int(signals[3]) + 12)
+    entered.clear()
+    release.clear()
+    call_count = 0
+    race_kwargs = dict(
+        fact_trust=fact_trust,
+        pii=raw_info,
+        information_approval=signed_info,
+        information_trust=info_trust,
+        decision_signer=decision_signer,
+        recipient_trust=recipient_trust,
+        recipient_key_id=recipient.key_id,
+    )
+    loser = asyncio.create_task(
+        authorizer.authorize(
+            credential.credential_nonce,
+            proof_bytes,
+            race_a,
+            fact_ids,
+            idempotency_key="lock-two-secrets-a",
+            now=now + 2,
+            **race_kwargs,
+        )
+    )
+    await asyncio.wait_for(entered.wait(), 5)
+    assert (
+        await authorizer.authorize(
+            credential.credential_nonce,
+            proof_bytes,
+            race_b,
+            fact_ids,
+            idempotency_key="lock-two-secrets-b",
+            now=now + 2,
+            **race_kwargs,
+        )
+    )["outcome"] == "ALLOW"
+    release.set()
+    with pytest.raises(ReplayConflict, match="Transfer is already authorized"):
+        await asyncio.wait_for(loser, 5)
+    await forget_transfer_authorization()
+    expiring = list(signals)
+    expiring[3] = str(int(signals[3]) + 13)
+    with pytest.raises(AuthorizationRejected, match="expired before the authorization committed"):
+        await authorizer.authorize(
+            credential.credential_nonce,
+            proof_bytes,
+            expiring,
+            fact_ids,
+            idempotency_key="lock-expired-at-commit",
+            now=now + 3,
+            commit_clock=lambda: int(expiring[5]),
+            **race_kwargs,
+        )
+    async with PilotStore(db, cipher(), principal).transaction() as tx:
+        assert not await tx.is_consumed(format(int(expiring[3]), "064x"))
 
     # 8. Invalid pairing rejects authorize() cleanly before commit tx.
     invalid_signals = list(signals)

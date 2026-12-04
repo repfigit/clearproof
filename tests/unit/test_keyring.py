@@ -136,9 +136,9 @@ def test_missing_and_short_current_keys_fail(monkeypatch, value):
         module.load_keyring()
 
 
-def test_rotated_key_forms_whitespace_and_missing_entries(monkeypatch, caplog):
+def test_rotated_key_forms_and_whitespace_entries(monkeypatch):
     monkeypatch.setenv("PII_MASTER_KEY", "ab" * 32)
-    monkeypatch.setenv("PII_ROTATED_KEYS", "hex, , utf8, long, missing")
+    monkeypatch.setenv("PII_ROTATED_KEYS", "hex, , utf8, long")
     monkeypatch.setenv("PII_KEY_hex", "cd" * 32)
     monkeypatch.setenv("PII_KEY_utf8", "x" * 32)
     monkeypatch.setenv("PII_KEY_long", "z" * 64)
@@ -146,9 +146,16 @@ def test_rotated_key_forms_whitespace_and_missing_entries(monkeypatch, caplog):
     assert ring.get_key("hex").key_bytes == bytes.fromhex("cd" * 32)
     assert ring.get_key("utf8").key_bytes == b"x" * 32
     assert ring.get_key("long").key_bytes == b"z" * 64
-    assert ring.get_key("missing") is None
-    assert "missing" in caplog.text
-    assert "cd" * 32 not in caplog.text
+
+
+def test_listed_rotated_key_without_material_fails_startup(monkeypatch):
+    # Records sealed under a missing version would otherwise fail only when read.
+    monkeypatch.setenv("PII_MASTER_KEY", "ab" * 32)
+    monkeypatch.setenv("PII_ROTATED_KEYS", "hex, missing")
+    monkeypatch.setenv("PII_KEY_hex", "cd" * 32)
+    with pytest.raises(ValueError, match="PII_KEY_missing is not set") as error:
+        module.load_keyring()
+    assert "cd" * 32 not in str(error.value)
 
 
 def test_versioned_active_key_allows_rotating_v1_and_decrypts_prior_records(monkeypatch):

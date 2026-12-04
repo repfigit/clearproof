@@ -23,6 +23,7 @@ from src.api.config import (
     close_wallet_web3,
     legacy_api_enabled,
 )
+from src.api.middleware.body_limit import RequestBodyLimitMiddleware
 from src.api.routes.admin_api_keys import router as admin_api_keys_router
 from src.api.routes.audit import evidence_router
 from src.api.routes.audit import router as audit_router
@@ -301,6 +302,8 @@ def create_app() -> FastAPI:
         allow_headers=["Authorization", "Content-Type", "X-Idempotency-Key", "X-API-Key"],
     )
     app.add_middleware(SecurityHeadersMiddleware)
+    # Added last so it is outermost: oversized bodies are refused before anything reads them.
+    app.add_middleware(RequestBodyLimitMiddleware)
 
     app.include_router(health_only_router)
     if legacy_api_enabled():

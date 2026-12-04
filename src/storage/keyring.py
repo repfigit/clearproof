@@ -175,8 +175,9 @@ def load_keyring() -> KeyRing:
             key_var = f"PII_KEY_{vid}"
             key_raw = os.environ.get(key_var, "")
             if not key_raw:
-                logger.warning("Rotated key %s not found in environment", vid)
-                continue
+                # Records sealed under this version would fail at read time with an
+                # integrity error; refuse to start instead of degrading silently.
+                raise ValueError(f"Rotated key {vid} is listed in PII_ROTATED_KEYS but {key_var} is not set")
             key_bytes = _decode_key_material(key_raw, key_var)
             activated_at = _parse_activated_at(f"PII_KEY_{vid}_ACTIVATED_AT", now)
             rotated.append(

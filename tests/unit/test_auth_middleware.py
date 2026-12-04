@@ -128,3 +128,12 @@ async def test_real_es256_token_verification(auth, monkeypatch, state):
             assert error.value.detail == "Token expired"
         else:
             assert "Invalid token" in error.value.detail
+
+
+async def test_non_ascii_api_key_is_rejected_with_401_not_500(auth, monkeypatch):
+    # compare_digest(str, str) raises TypeError on non-ASCII; the header must still yield a clean 401.
+    monkeypatch.setattr(auth, "AUTH_MODE", "api-key")
+    monkeypatch.setattr(auth, "API_KEY", "synthetic-key")
+    with pytest.raises(HTTPException) as error:
+        await auth.JWTAuthDependency(request(((b"x-api-key", "clé-synthétique".encode("utf-8")),)))
+    assert error.value.status_code == 401

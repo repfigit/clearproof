@@ -234,3 +234,27 @@ async def test_large_drop_is_refused_unless_explicitly_allowed(tmp_path, capsys)
 
     assert await builder.main(["--input", str(shrunk), "--output", str(output), "--allow-large-drop"]) == 0
     assert json.loads(output.read_text())["address_count"] == 4
+
+
+@pytest.mark.parametrize(
+    "provenance,expected",
+    [
+        ({}, []),
+        ({"sources": None}, []),
+        ({"sources": ["ofac"]}, ["<malformed sources>"]),
+        ({"sources": {"ofac": "ok", "eu": {"fetched": True}}}, ["ofac"]),
+        ({"sources": {"b": {"error": "timeout"}, "a": {"fetched": False}}}, ["a", "b"]),
+    ],
+)
+def test_failed_sources_flags_errors_unfetched_and_malformed_metadata(provenance, expected):
+    assert builder.failed_sources(provenance) == expected
+
+
+@pytest.mark.parametrize("previous", [[], {"sorted_addresses": "0x1"}, {}])
+async def test_unusable_previous_artifact_refuses_instead_of_skipping_the_drop_check(tmp_path, capsys, previous):
+    output = tmp_path / "pilot.json"
+    output.write_text(json.dumps(previous))
+    source = legacy_artifact(tmp_path / "legacy.json", ["0x" + "1" * 40])
+    assert await builder.main(["--input", str(source), "--output", str(output)]) == 1
+    assert "no sorted_addresses list" in capsys.readouterr().err
+    assert json.loads(output.read_text()) == previous

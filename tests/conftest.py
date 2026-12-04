@@ -379,3 +379,17 @@ def wallet_enrollment():
         issuer_dids=(credential.issuer_did,),
     )
     return wallet, consent, principal
+
+
+# CI gate jobs set CLEARPROOF_FAIL_ON_SKIP=1. Their tests skip themselves when PostgreSQL,
+# circom or other real dependencies are missing, so without this a misconfigured gate job
+# would pass green having exercised nothing.
+def pytest_sessionfinish(session, exitstatus):
+    if os.environ.get("CLEARPROOF_FAIL_ON_SKIP") != "1" or exitstatus != 0:
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    skipped = len(reporter.stats.get("skipped", [])) if reporter is not None else 0
+    if skipped:
+        if reporter is not None:
+            reporter.write_line(f"CLEARPROOF_FAIL_ON_SKIP: {skipped} test(s) skipped in a gate job", red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

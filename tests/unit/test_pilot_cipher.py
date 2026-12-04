@@ -37,7 +37,8 @@ def test_random_nonce_tenant_tags_and_copied_key_material():
     second = cipher.seal("tenant-a", "credential", "record-1", 1, {"x": 1})
     other = cipher.seal("tenant-b", "credential", "record-1", 1, {"x": 1})
     assert first["nonce"] != second["nonce"] and first["ciphertext"] != second["ciphertext"]
-    assert first["content_tag"] == second["content_tag"] != other["content_tag"]
+    # Tags are nonce-bound: identical records must not be linkable through content_tag.
+    assert len({first["content_tag"], second["content_tag"], other["content_tag"]}) == 3
     key.key_bytes = b"b" * 32
     assert cipher.open("tenant-a", "credential", "record-1", {**first, "revision": 1}) == {"x": 1}
     with pytest.raises(ValueError):
@@ -81,6 +82,11 @@ def authenticated_row(plaintext, *, wrong_tag=False):
     aad = cipher._aad("tenant-a", "credential", "record-1", 1, kid, tag)
     ciphertext = AESGCM(cipher._derive(kid, "tenant-a", "encryption")).encrypt(nonce, plaintext, aad)
     return dict(key_id=kid, content_tag=tag, nonce=nonce, ciphertext=ciphertext, revision=1), cipher
+
+
+def test_rows_with_pre_nonce_binding_tags_still_open():
+    row, cipher = authenticated_row(b'{"x":1}')
+    assert cipher.open("tenant-a", "credential", "record-1", row) == {"x": 1}
 
 
 def test_content_tag_is_checked_even_for_authenticated_ciphertext():

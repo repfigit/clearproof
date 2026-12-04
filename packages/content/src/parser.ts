@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { resolve, join, sep } from 'node:path';
+import { resolve, join } from 'node:path';
 import { readdirSync } from 'node:fs';
 
 /** Base directory for all content files, resolved relative to this file's compiled location. */
@@ -92,13 +92,12 @@ export function readContentFile(relativePath: string): ParsedFile {
   // Slugs reach this function from HTTP route params (decoded, so `%2F` becomes `/`)
   // and CLI arguments. Only `<collection>/<slug>.md` inside CONTENT_DIR is readable;
   // anything else (`..`, nested paths, other extensions) is refused.
+  // The pattern admits only `<collection>/<slug>.md` (no separators, dots or `..` in the
+  // slug), so the joined path always stays inside CONTENT_DIR.
   if (!CONTENT_PATH_RE.test(relativePath)) {
     throw new Error('Invalid content path');
   }
   const fullPath = join(CONTENT_DIR, relativePath);
-  if (!fullPath.startsWith(CONTENT_DIR + sep)) {
-    throw new Error('Invalid content path');
-  }
   const raw = readFileSync(fullPath, 'utf-8');
   return parseFrontmatter(raw);
 }

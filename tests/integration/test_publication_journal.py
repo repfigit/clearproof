@@ -25,7 +25,7 @@ async def seed(database, tenant="tenant-a"):
     async with target.transaction() as tx:
         await tx.put("proof", proof, {"synthetic_storage_fixture": True})
         await tx.put("receipt", receipt_id, receipt)
-        await tx.consume(nullifier, proof)
+        await tx.consume(nullifier, proof, transfer_digest="03" * 32)
     account, transaction, binding = transaction_case()
     binding = binding.model_copy(update={"receipt_id": receipt_id})
     return PublicationJournal(database, cipher(), target._principal), account, transaction, binding
@@ -486,6 +486,7 @@ async def test_reservation_rejects_unavailable_consumed_authority(db, mutation):
         binding = binding.model_copy(update={"expires_at": 101})
     else:
         async with db.connection() as conn:
+            await conn.execute("DELETE FROM pilot_transfer_consumptions")
             await conn.execute("DELETE FROM pilot_consumptions")
     raw = bytes(account.sign_transaction(transaction).raw_transaction)
     with pytest.raises(ValueError, match="existing consumed receipt"):
