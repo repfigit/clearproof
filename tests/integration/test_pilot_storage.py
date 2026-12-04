@@ -4831,6 +4831,12 @@ async def check_authorization_mirror(
         assert await mirror_evm.check(current_plan, journal, revalidate) == receipt["receipt_id"]
     # A signed receipt is insufficient if its actual authoritative consumption is absent.
     async with db.connection() as conn:
+        claimed = await (
+            await conn.execute(
+                "DELETE FROM pilot_transfer_consumptions WHERE tenant_id=%s AND nullifier=%s RETURNING transfer_digest",
+                (principal.tenant_id, receipt["nullifier"]),
+            )
+        ).fetchone()
         await conn.execute(
             "DELETE FROM pilot_consumptions WHERE tenant_id=%s AND nullifier=%s",
             (principal.tenant_id, receipt["nullifier"]),
@@ -4843,6 +4849,10 @@ async def check_authorization_mirror(
             await conn.execute(
                 "INSERT INTO pilot_consumptions (tenant_id,nullifier,proof_id) VALUES (%s,%s,%s)",
                 (principal.tenant_id, receipt["nullifier"], receipt["proof_id"]),
+            )
+            await conn.execute(
+                "INSERT INTO pilot_transfer_consumptions (tenant_id,transfer_digest,nullifier) VALUES (%s,%s,%s)",
+                (principal.tenant_id, claimed[0], receipt["nullifier"]),
             )
     async with db.connection() as conn:
         assert (await (await conn.execute("SELECT count(*) FROM pilot_records")).fetchone())[0] == before
