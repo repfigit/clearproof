@@ -2371,8 +2371,8 @@ async def test_durable_current_inspection_real_pairing_and_revocation(db, monkey
                 await authorize(decision_signer=DecisionSigner(foreign_authority, decision_key))
             original_consume = PilotTransaction.consume
 
-            async def fail_after_consume(tx, *values):
-                await original_consume(tx, *values)
+            async def fail_after_consume(tx, *values, **options):
+                await original_consume(tx, *values, **options)
                 raise RuntimeError("synthetic failure after consumption")
 
             with monkeypatch.context() as patch:
@@ -2382,6 +2382,9 @@ async def test_durable_current_inspection_real_pairing_and_revocation(db, monkey
             async with db.connection() as conn:
                 assert (await (await conn.execute("SELECT count(*) FROM pilot_records")).fetchone())[0] == baseline
                 assert (await (await conn.execute("SELECT count(*) FROM pilot_consumptions")).fetchone())[0] == 0
+                assert (await (await conn.execute("SELECT count(*) FROM pilot_transfer_consumptions")).fetchone())[
+                    0
+                ] == 0
             (
                 invoke_authorization,
                 authorization_app,
