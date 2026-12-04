@@ -11,4 +11,12 @@ export default {
     title: 'Playground',
     type: 'page',
   },
+  explainers: {
+    title: 'Explainers',
+    type: 'page',
+  },
+  updates: {
+    title: 'Updates',
+    type: 'page',
+  },
 };

@@ -1,12 +1,38 @@
+import { DocsJsonLd } from "./components/json-ld";
 import { PROJECT_STATUS } from '@clearproof/content';
 
 export const metadata = {
-  "title": "clearproof",
+  "title": "clearproof docs — ZK Transfer Compliance Evidence",
   "description": "Development pilot for private transfer evidence: current release, documentation and assurance limits.",
   "alternates": {
     "canonical": "/"
+  },
+  "openGraph": {
+    "type": "website",
+    "siteName": "clearproof docs",
+    "title": "clearproof docs — ZK Transfer Compliance Evidence",
+    "description": "Development pilot for private transfer evidence: current release, documentation and assurance limits.",
+    "url": "https://docs.clearproof.world",
+    "images": [
+      {
+        "url": "/opengraph-image",
+        "width": 1200,
+        "height": 630,
+        "alt": "clearproof — privacy-focused evidence for regulated crypto transfers"
+      }
+    ]
+  },
+  "twitter": {
+    "card": "summary_large_image",
+    "title": "clearproof docs — ZK Transfer Compliance Evidence",
+    "description": "Development pilot for private transfer evidence: current release, documentation and assurance limits.",
+    "images": [
+      "/twitter-image"
+    ]
   }
 };
+
+<DocsJsonLd path="/" />
 
 # clearproof
 
@@ -44,7 +70,7 @@ Read-only inspection and observation never consume an authorization. See the [sy
 ## Documentation & deep dives
 
 - [Evaluate Clearproof](/docs/evaluate) — synthetic walkthroughs, expected outcomes and report template
-- [Explainers](/explainers) — 15 source-backed deep technical explainers on proof boundaries, public signals, trust and verification
+- [Explainers](/explainers) — Source-backed deep technical explainers on proof boundaries, public signals, trust and verification
 - [Updates](/updates) — source-backed project changelog and milestones
 - [Development status and next steps](/docs/status)
 - [Installation and artifact requirements](/docs/quickstart)

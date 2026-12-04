@@ -15,15 +15,9 @@ export const metadata = {
   openGraph: {
     type: 'website',
     siteName: 'clearproof docs',
-    title: 'clearproof — privacy-focused evidence for crypto transfers',
-    description:
-      'Apache-2.0 ZK transfer-compliance evidence (Groth16 + RFC 9180 HPKE + EVM checkpoints). Pre-audit pilot with live benchmarks and in-browser verification.',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'clearproof — privacy-focused evidence for crypto transfers',
-    description:
-      'Apache-2.0 ZK transfer-compliance evidence (Groth16 + RFC 9180 HPKE + EVM checkpoints). Pre-audit pilot with live benchmarks and in-browser verification.',
   },
 };
 
@@ -42,7 +36,7 @@ const navbar = (
       </span>
     }
   >
-    <a href="https://clearproof.world" style={{ fontSize: '0.875rem' }}>
+    <a href="https://www.clearproof.world/" style={{ fontSize: '0.875rem' }}>
       clearproof.world
     </a>
   </Navbar>
@@ -64,7 +58,14 @@ export default async function RootLayout({
 }) {
   return (
     <html lang="en" dir="ltr" suppressHydrationWarning>
-      <Head />
+      <Head>
+        <link
+          rel="alternate"
+          type="application/rss+xml"
+          title="Clearproof updates"
+          href="https://docs.clearproof.world/feed.xml"
+        />
+      </Head>
       <body>
         <Layout
           navbar={navbar}

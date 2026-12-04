@@ -38,7 +38,7 @@ it('composes the docs shell around page content and the loaded page map', async 
   expect(layout.props.pageMap).toBe(pageMap);
   expect(layout.props.editLink).toBeNull();
   expect(layout.props.feedback).toEqual({ content: null });
-  expect(layout.props.navbar.props.children.props.href).toBe('https://clearproof.world');
+  expect(layout.props.navbar.props.children.props.href).toBe('https://www.clearproof.world/');
   expect(layout.props.navbar.props.logo.props.children[0].props).toMatchObject({
     src: '/logo.png', alt: '', width: 28, height: 28,
   });
@@ -52,7 +52,16 @@ it('composes the docs shell around page content and the loaded page map', async 
   ]);
   expect(metadata.title).toEqual({ template: '%s | clearproof docs', default: 'clearproof docs' });
   expect(metadata.description).toContain('pilot-stage');
-  expect(dependencies.pageMap).toHaveBeenCalledExactlyOnceWith();
+  expect(metadata.openGraph).toEqual({ type: 'website', siteName: 'clearproof docs' });
+  expect(metadata.twitter).toEqual({ card: 'summary_large_image' });
+  const html = await RootLayout({ children: content });
+  const head = html.props.children.find((child: React.ReactNode) => (child as any)?.type === 'head');
+  expect(head.props.children.props).toMatchObject({
+    rel: 'alternate',
+    type: 'application/rss+xml',
+    href: 'https://docs.clearproof.world/feed.xml',
+  });
+  expect(dependencies.pageMap).toHaveBeenCalledTimes(2);
 });
 
 it('renders Analytics on Vercel deployments (VERCEL=1) and omits it elsewhere', async () => {

@@ -1,10 +1,37 @@
+import { DocsJsonLd } from "../../components/json-ld";
+
 export const metadata = {
   "title": "TypeScript SDK",
   "description": "Current pilot SDK generation and verification, API discovery, artifact requirements and privacy boundaries.",
   "alternates": {
     "canonical": "/docs/sdk"
+  },
+  "openGraph": {
+    "type": "website",
+    "siteName": "clearproof docs",
+    "title": "TypeScript SDK | clearproof docs",
+    "description": "Current pilot SDK generation and verification, API discovery, artifact requirements and privacy boundaries.",
+    "url": "https://docs.clearproof.world/docs/sdk",
+    "images": [
+      {
+        "url": "/opengraph-image",
+        "width": 1200,
+        "height": 630,
+        "alt": "clearproof — privacy-focused evidence for regulated crypto transfers"
+      }
+    ]
+  },
+  "twitter": {
+    "card": "summary_large_image",
+    "title": "TypeScript SDK | clearproof docs",
+    "description": "Current pilot SDK generation and verification, API discovery, artifact requirements and privacy boundaries.",
+    "images": [
+      "/twitter-image"
+    ]
   }
 };
+
+<DocsJsonLd path="/docs/sdk" />
 
 # TypeScript SDK
 

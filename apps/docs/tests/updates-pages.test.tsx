@@ -43,8 +43,12 @@ beforeEach(() => {
   notFound.mockClear();
 });
 
-it('exposes updates metadata', () => {
-  expect(indexMetadata).toMatchObject({ title: 'Updates — clearproof' });
+it('exposes updates metadata with canonical and Open Graph URL', () => {
+  expect(indexMetadata).toMatchObject({
+    title: 'Updates',
+    alternates: { canonical: '/updates' },
+    openGraph: { url: 'https://docs.clearproof.world/updates', type: 'website' },
+  });
 });
 
 describe('pause switch at page render time', () => {
@@ -79,16 +83,27 @@ describe('pause switch at page render time', () => {
   });
 });
 
-it('exposes a permissive robots policy pointing at the site sitemap', () => {
+it('exposes an AI-aware robots policy allowing search citations while opting out of model training', () => {
   const env = process.env;
+  const expectedRules = [
+    { userAgent: '*', allow: '/' },
+    {
+      userAgent: ['OAI-SearchBot', 'ChatGPT-User', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot'],
+      allow: '/',
+    },
+    {
+      userAgent: ['GPTBot', 'ClaudeBot', 'Google-Extended', 'Applebot-Extended', 'CCBot', 'meta-externalagent'],
+      disallow: '/',
+    },
+  ];
   expect(robots()).toEqual({
-    rules: [{ userAgent: '*', allow: '/' }],
+    rules: expectedRules,
     sitemap: 'https://docs.clearproof.world/sitemap.xml',
   });
   process.env = { ...env, NEXT_PUBLIC_SITE_URL: 'https://clearproof.world/' };
   try {
     expect(robots()).toEqual({
-      rules: [{ userAgent: '*', allow: '/' }],
+      rules: expectedRules,
       sitemap: 'https://clearproof.world/sitemap.xml',
     });
   } finally {
@@ -176,17 +191,27 @@ describe('update detail page', () => {
     }
   });
 
-  it('renders metadata for a visible update', async () => {
+  it('renders metadata with canonical and article Open Graph tags for a visible update', async () => {
     const slug = visibleSlugs()[0];
     const update = getUpdate(slug)!;
     const meta = await generateMetadata({ params: Promise.resolve({ slug }) });
-    expect(meta).toMatchObject({ title: `${update.title} — clearproof`, description: update.summary });
+    expect(meta).toMatchObject({
+      title: update.title,
+      alternates: { canonical: `/updates/${update.slug}` },
+      openGraph: {
+        type: 'article',
+        title: update.title,
+        url: `https://docs.clearproof.world/updates/${update.slug}`,
+        publishedTime: update.date,
+      },
+    });
+    expect(meta.description!.length).toBeLessThanOrEqual(155);
   });
 
   it('calls notFound for a hidden or unknown slug', async () => {
     await expect(UpdatePage({ params: Promise.resolve({ slug: 'unknown-hidden' }) })).rejects.toThrow('not-found');
     await expect(generateMetadata({ params: Promise.resolve({ slug: 'unknown' }) })).resolves.toMatchObject({
-      title: 'Update not found — clearproof',
+      title: 'Update not found',
     });
     expect(notFound).toHaveBeenCalledTimes(1);
   });

@@ -21,6 +21,17 @@ export default withNextra({
           { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains' },
         ],
       },
+      {
+        // Keep non-canonical Vercel preview/default hosts crawlable so search engines
+        // observe noindex and drop duplicate *.vercel.app URLs from the index.
+        source: '/:path*',
+        has: [{ type: 'host', value: '(.*)\\.vercel\\.app' }],
+        headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }],
+      },
+      {
+        source: '/api/:path*',
+        headers: [{ key: 'X-Robots-Tag', value: 'noindex' }],
+      },
     ];
   },
   webpack(config, { isServer }) {

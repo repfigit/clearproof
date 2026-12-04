@@ -38,8 +38,12 @@ beforeEach(() => {
   notFound.mockClear();
 });
 
-it('exposes explainers metadata', () => {
-  expect(indexMetadata).toMatchObject({ title: 'Explainers — clearproof' });
+it('exposes explainers metadata with canonical and Open Graph URL', () => {
+  expect(indexMetadata).toMatchObject({
+    title: 'Explainers',
+    alternates: { canonical: '/explainers' },
+    openGraph: { url: 'https://docs.clearproof.world/explainers', type: 'website' },
+  });
 });
 
 it('renders an index entry for every visible explainer and no hidden ones', async () => {
@@ -136,21 +140,27 @@ describe('explainer detail page', () => {
     }
   });
 
-  it('renders metadata with a canonical URL for a visible explainer', async () => {
+  it('renders metadata with a canonical URL and article Open Graph tags for a visible explainer', async () => {
     const slug = visibleSlugs()[0];
     const explainer = getExplainer(slug)!;
     const meta = await generateMetadata({ params: Promise.resolve({ slug }) });
     expect(meta).toMatchObject({
-      title: `${explainer.title} — clearproof`,
-      description: explainer.summary,
+      title: explainer.title,
       alternates: { canonical: explainer.canonical },
+      openGraph: {
+        type: 'article',
+        title: explainer.title,
+        url: `https://docs.clearproof.world${explainer.canonical}`,
+        publishedTime: explainer.date,
+      },
     });
+    expect(meta.description!.length).toBeLessThanOrEqual(155);
   });
 
   it('calls notFound for a hidden or unknown slug', async () => {
     await expect(ExplainerPage({ params: Promise.resolve({ slug: 'unknown-hidden' }) })).rejects.toThrow('not-found');
     await expect(generateMetadata({ params: Promise.resolve({ slug: 'unknown' }) })).resolves.toMatchObject({
-      title: 'Explainer not found — clearproof',
+      title: 'Explainer not found',
     });
     expect(notFound).toHaveBeenCalledTimes(1);
   });

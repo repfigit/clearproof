@@ -4,14 +4,37 @@ import {
   loadSyntheticQuorumFixture,
   loadSyntheticSupervisorPackFixture,
 } from '../../src/playground-fixture';
+import {
+  absoluteDocsUrl,
+  buildPlaygroundGraphJsonLd,
+  DEFAULT_OG_IMAGES,
+  DEFAULT_TWITTER_IMAGES,
+} from '../../src/seo';
+import { JsonLd } from '../components/json-ld';
 import { RegulatorWorkbench } from './regulator-workbench';
+
+const PLAYGROUND_DESCRIPTION =
+  'Run BN254 Groth16 pairing, inspect pilot-transfer-v3 signals, verify Ed25519 supervisor packs, and check N-of-M root quorums locally in your browser.';
 
 export const metadata = {
   title: 'Proof verification playground',
-  description:
-    'Run real BN254 Groth16 pairing, inspect pilot-transfer-v3 8-signal statements, verify Ed25519 FATF supervisor packs, and reconcile N-of-M root quorums locally in your browser.',
+  description: PLAYGROUND_DESCRIPTION,
   alternates: {
     canonical: '/playground',
+  },
+  openGraph: {
+    type: 'website',
+    siteName: 'clearproof docs',
+    title: 'Proof verification playground | clearproof docs',
+    description: PLAYGROUND_DESCRIPTION,
+    url: absoluteDocsUrl('/playground'),
+    images: DEFAULT_OG_IMAGES,
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Proof verification playground | clearproof docs',
+    description: PLAYGROUND_DESCRIPTION,
+    images: DEFAULT_TWITTER_IMAGES,
   },
 };
 
@@ -22,6 +45,7 @@ export default function PlaygroundPage() {
 
   return (
     <main className="x:mx-auto x:w-full x:max-w-(--nextra-content-width) x:px-4 x:py-12">
+      <JsonLd data={buildPlaygroundGraphJsonLd()} />
       <h1 className="x:text-3xl x:font-bold x:tracking-tight">In-browser proof verifier</h1>
       <p className="x:mt-3 x:text-gray-700 x:dark:text-gray-300">
         Inspect Clearproof&rsquo;s committed <strong>historical legacy 16-signal development fixture</strong> using real

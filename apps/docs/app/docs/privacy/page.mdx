@@ -1,10 +1,37 @@
+import { DocsJsonLd } from "../../components/json-ld";
+
 export const metadata = {
   "title": "Privacy Policy",
   "description": "How docs.clearproof.world and clearproof.world handle visitor data, cookieless analytics, GDPR/CCPA rights and self-hosted software boundaries.",
   "alternates": {
     "canonical": "/docs/privacy"
+  },
+  "openGraph": {
+    "type": "website",
+    "siteName": "clearproof docs",
+    "title": "Privacy Policy | clearproof docs",
+    "description": "How docs.clearproof.world and clearproof.world handle visitor data, cookieless analytics, GDPR/CCPA rights and self-hosted software boundaries.",
+    "url": "https://docs.clearproof.world/docs/privacy",
+    "images": [
+      {
+        "url": "/opengraph-image",
+        "width": 1200,
+        "height": 630,
+        "alt": "clearproof — privacy-focused evidence for regulated crypto transfers"
+      }
+    ]
+  },
+  "twitter": {
+    "card": "summary_large_image",
+    "title": "Privacy Policy | clearproof docs",
+    "description": "How docs.clearproof.world and clearproof.world handle visitor data, cookieless analytics, GDPR/CCPA rights and self-hosted software boundaries.",
+    "images": [
+      "/twitter-image"
+    ]
   }
 };
+
+<DocsJsonLd path="/docs/privacy" />
 
 # Privacy Policy
 

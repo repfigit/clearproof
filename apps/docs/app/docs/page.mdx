@@ -1,3 +1,4 @@
+import { DocsJsonLd } from "../components/json-ld";
 import { PROJECT_STATUS } from '@clearproof/content';
 
 export const metadata = {
@@ -5,8 +6,33 @@ export const metadata = {
   "description": "Clearproof components, intended evaluation workflows and current interoperability limits.",
   "alternates": {
     "canonical": "/docs"
+  },
+  "openGraph": {
+    "type": "website",
+    "siteName": "clearproof docs",
+    "title": "Introduction | clearproof docs",
+    "description": "Clearproof components, intended evaluation workflows and current interoperability limits.",
+    "url": "https://docs.clearproof.world/docs",
+    "images": [
+      {
+        "url": "/opengraph-image",
+        "width": 1200,
+        "height": 630,
+        "alt": "clearproof — privacy-focused evidence for regulated crypto transfers"
+      }
+    ]
+  },
+  "twitter": {
+    "card": "summary_large_image",
+    "title": "Introduction | clearproof docs",
+    "description": "Clearproof components, intended evaluation workflows and current interoperability limits.",
+    "images": [
+      "/twitter-image"
+    ]
   }
 };
+
+<DocsJsonLd path="/docs" />
 
 # Introduction
 

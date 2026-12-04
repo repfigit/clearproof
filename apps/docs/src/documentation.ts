@@ -1,3 +1,5 @@
+import { absoluteDocsUrl, DEFAULT_OG_IMAGES, DEFAULT_TWITTER_IMAGES } from './seo';
+
 /** Public documentation inventory: metadata and sitemap share the same routes. */
 export const DOCUMENTATION_PAGES = [
   { path: '/', title: 'clearproof', description: 'Development pilot for private transfer evidence: current release, documentation and assurance limits.' },
@@ -22,8 +24,31 @@ export const DOCUMENTATION_PAGES = [
   { path: '/docs/report-issues', title: 'Report an issue', description: 'Report reproducible defects safely, use the CLI report helper and handle security vulnerabilities privately.' },
 ] as const;
 
+export const HOMEPAGE_TITLE = 'clearproof docs — ZK Transfer Compliance Evidence';
+
 export function documentationMetadata(path: string) {
   const page = DOCUMENTATION_PAGES.find(page => page.path === path);
   if (!page) throw new Error(`Unknown documentation route: ${path}`);
-  return { title: page.title, description: page.description, alternates: { canonical: page.path } };
+  const isHome = page.path === '/';
+  const socialTitle = isHome ? HOMEPAGE_TITLE : `${page.title} | clearproof docs`;
+  const url = absoluteDocsUrl(page.path);
+  return {
+    title: isHome ? HOMEPAGE_TITLE : page.title,
+    description: page.description,
+    alternates: { canonical: page.path },
+    openGraph: {
+      type: 'website',
+      siteName: 'clearproof docs',
+      title: socialTitle,
+      description: page.description,
+      url,
+      images: DEFAULT_OG_IMAGES,
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: socialTitle,
+      description: page.description,
+      images: DEFAULT_TWITTER_IMAGES,
+    },
+  };
 }

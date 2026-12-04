@@ -1,10 +1,37 @@
+import { DocsJsonLd } from "../../components/json-ld";
+
 export const metadata = {
   "title": "CLI",
   "description": "Install the Clearproof CLI, inspect evidence and run pilot commands or the synthetic legacy demonstration.",
   "alternates": {
     "canonical": "/docs/cli"
+  },
+  "openGraph": {
+    "type": "website",
+    "siteName": "clearproof docs",
+    "title": "CLI | clearproof docs",
+    "description": "Install the Clearproof CLI, inspect evidence and run pilot commands or the synthetic legacy demonstration.",
+    "url": "https://docs.clearproof.world/docs/cli",
+    "images": [
+      {
+        "url": "/opengraph-image",
+        "width": 1200,
+        "height": 630,
+        "alt": "clearproof — privacy-focused evidence for regulated crypto transfers"
+      }
+    ]
+  },
+  "twitter": {
+    "card": "summary_large_image",
+    "title": "CLI | clearproof docs",
+    "description": "Install the Clearproof CLI, inspect evidence and run pilot commands or the synthetic legacy demonstration.",
+    "images": [
+      "/twitter-image"
+    ]
   }
 };
+
+<DocsJsonLd path="/docs/cli" />
 
 # CLI
 

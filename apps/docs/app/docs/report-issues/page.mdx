@@ -1,10 +1,37 @@
+import { DocsJsonLd } from "../../components/json-ld";
+
 export const metadata = {
   "title": "Report an issue",
   "description": "Report reproducible defects safely, use the CLI report helper and handle security vulnerabilities privately.",
   "alternates": {
     "canonical": "/docs/report-issues"
+  },
+  "openGraph": {
+    "type": "website",
+    "siteName": "clearproof docs",
+    "title": "Report an issue | clearproof docs",
+    "description": "Report reproducible defects safely, use the CLI report helper and handle security vulnerabilities privately.",
+    "url": "https://docs.clearproof.world/docs/report-issues",
+    "images": [
+      {
+        "url": "/opengraph-image",
+        "width": 1200,
+        "height": 630,
+        "alt": "clearproof — privacy-focused evidence for regulated crypto transfers"
+      }
+    ]
+  },
+  "twitter": {
+    "card": "summary_large_image",
+    "title": "Report an issue | clearproof docs",
+    "description": "Report reproducible defects safely, use the CLI report helper and handle security vulnerabilities privately.",
+    "images": [
+      "/twitter-image"
+    ]
   }
 };
+
+<DocsJsonLd path="/docs/report-issues" />
 
 # Report an issue
 

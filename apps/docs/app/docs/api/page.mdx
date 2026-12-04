@@ -1,10 +1,37 @@
+import { DocsJsonLd } from "../../components/json-ld";
+
 export const metadata = {
   "title": "API reference",
   "description": "Authenticated pilot API routes, wallet ownership extensions, shared services and operational limits.",
   "alternates": {
     "canonical": "/docs/api"
+  },
+  "openGraph": {
+    "type": "website",
+    "siteName": "clearproof docs",
+    "title": "API reference | clearproof docs",
+    "description": "Authenticated pilot API routes, wallet ownership extensions, shared services and operational limits.",
+    "url": "https://docs.clearproof.world/docs/api",
+    "images": [
+      {
+        "url": "/opengraph-image",
+        "width": 1200,
+        "height": 630,
+        "alt": "clearproof — privacy-focused evidence for regulated crypto transfers"
+      }
+    ]
+  },
+  "twitter": {
+    "card": "summary_large_image",
+    "title": "API reference | clearproof docs",
+    "description": "Authenticated pilot API routes, wallet ownership extensions, shared services and operational limits.",
+    "images": [
+      "/twitter-image"
+    ]
   }
 };
+
+<DocsJsonLd path="/docs/api" />
 
 # API reference
 

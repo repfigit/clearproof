@@ -1,3 +1,4 @@
+import { DocsJsonLd } from "../../components/json-ld";
 import { PROJECT_STATUS } from '@clearproof/content';
 
 export const metadata = {
@@ -5,8 +6,33 @@ export const metadata = {
   "description": "Published release, implemented pilot capabilities, software capacity and open adoption and assurance gates.",
   "alternates": {
     "canonical": "/docs/status"
+  },
+  "openGraph": {
+    "type": "website",
+    "siteName": "clearproof docs",
+    "title": "Project status | clearproof docs",
+    "description": "Published release, implemented pilot capabilities, software capacity and open adoption and assurance gates.",
+    "url": "https://docs.clearproof.world/docs/status",
+    "images": [
+      {
+        "url": "/opengraph-image",
+        "width": 1200,
+        "height": 630,
+        "alt": "clearproof — privacy-focused evidence for regulated crypto transfers"
+      }
+    ]
+  },
+  "twitter": {
+    "card": "summary_large_image",
+    "title": "Project status | clearproof docs",
+    "description": "Published release, implemented pilot capabilities, software capacity and open adoption and assurance gates.",
+    "images": [
+      "/twitter-image"
+    ]
   }
 };
+
+<DocsJsonLd path="/docs/status" />
 
 # Project status
 
