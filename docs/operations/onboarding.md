@@ -3,7 +3,7 @@
 Choose a path by what you need to inspect. Neither path establishes production
 assurance, real customer acceptance or legal compliance.
 
-## Quick real-proof inspection
+## Quick Node-only sandbox
 
 Install Git, Node 22.12+ and npm. From a fresh checkout:
 
@@ -11,33 +11,20 @@ Install Git, Node 22.12+ and npm. From a fresh checkout:
 git clone --branch main https://github.com/repfigit/clearproof.git
 cd clearproof
 npm exec --yes --package=npm@11.9.0 -- npm ci
-npm run build --workspace=@clearproof/proof
-node scripts/inspect_example.mjs
+npm run build
+node packages/cli/dist/index.js sandbox
 ```
 
-The source script reads only the existing public fixture under
-`tests/vectors/compliance/`, checks its verification-key hash, pairs the proof
-through the real SDK, and changes the registry-domain signal for a second
-pairing check. It generates no new proof or keys, reads no environment secrets,
-contacts no service and writes no files. This script is available in the source
-checkout; it is not a new command in the published 0.10.0 CLI.
+The sandbox runs a synthetic two-VASP exchange with zero real PII: it signs and
+verifies a TRP-v3 request and response, builds and verifies a supervisor pack,
+and confirms that a tampered pack is rejected. It needs no Circom, PostgreSQL,
+Python or proving key, and it generates no proof.
 
-Expected: `cryptographic_valid: true`, `policy_accepted: false`,
-`rejection_reasons: ["threshold_mismatch"]`, `tampered_pairing_rejected: true`,
-`authorization_consumed: false`, `production_eligible: false`, exit 0.
-Exit 1 means the fixture, pairing or expected rejection checks did not succeed.
-Restore the unchanged fixture and rebuild the SDK from the same checkout.
-
-For generation with separately supplied compatible artifacts, the legacy
-`clearproof demo` remains available. In this source checkout its export requires
-a new directory, records selected artifact hashes and marks compiler/setup
-provenance as not established. It makes no fixed runtime promise. This does not
-change the committed historical fixture or claim a new npm release.
-
-This is a historical **legacy 16-signal, single-party development fixture**. Its
-thresholds deliberately fail policy binding, chain ID is zero and timestamp is
-old. Preserve those negative cases. It illustrates the difference between a
-pairing-valid proof and an accepted statement; it is not a current pilot transfer.
+The former quick path (`scripts/inspect_example.mjs` over the committed
+`tests/vectors/compliance/` fixture, and `clearproof demo`) was removed when the
+legacy 16-signal profile was retired. That profile was unsound against an
+untrusted prover: the wallet hash and amount were free private inputs and the
+credential circuit had no issuance-tree check. Its proofs are not evidence.
 
 ## Complete current pilot
 

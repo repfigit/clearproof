@@ -647,7 +647,6 @@ async def test_main_lifespan_rejects_invalid_quorum_and_evidence_recipient_env(m
     from src.api.main import create_app, lifespan
 
     monkeypatch.setenv("PII_MASTER_KEY", "ab" * 32)
-    monkeypatch.setenv("ALLOW_INSECURE_HKDF_SALT", "1")
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("PILOT_ROOT_QUORUM_POLICIES", "{bad")
     with pytest.raises(RuntimeError, match="Invalid root quorum policy configuration"):

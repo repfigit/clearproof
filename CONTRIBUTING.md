@@ -55,20 +55,20 @@ uv run pytest tests/unit/test_circuits.py -v
 cd packages/proof && npx tsc --noEmit
 cd packages/cli && npx tsc --noEmit
 
-# Run Hardhat contract tests (including E2E; real-proof suites skip unless
-# CLEARPROOF_PILOT_TEST_ARTIFACTS or legacy test vectors are present)
+# Run Hardhat contract tests (real-proof suites skip unless
+# CLEARPROOF_PILOT_TEST_ARTIFACTS is set)
 cd packages/contracts && npx hardhat test
 ```
 
 ### Circuit Compilation
 
 ```bash
-# Full compile + trusted setup + verification key export
-bash scripts/compile_circuits.sh
+# Full pilot compile + UNAPPROVED development setup + real proofs (new output dir)
+uv run python scripts/test_development_circuits.py /absolute/new-dir --prepared-ptau /absolute/ppot_0080_17.ptau
 
 # Syntax check only (no trusted setup)
 mkdir -p /tmp/circuit-build
-circom circuits/compliance.circom --r1cs --sym -l node_modules -o /tmp/circuit-build
+circom circuits/pilot_compliance.circom --r1cs --sym -o /tmp/circuit-build
 ```
 
 ## Regenerating gRPC / Protobuf Stubs

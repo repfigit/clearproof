@@ -438,7 +438,6 @@ async def test_lifespan_wires_pg_rate_limit_and_cross_worker_siwe_http(monkeypat
     monkeypatch.setenv("DB_POOL_MIN", "1")
     monkeypatch.setenv("DB_POOL_MAX", "4")
     monkeypatch.setenv("PII_MASTER_KEY", "a" * 64)
-    monkeypatch.setenv("ALLOW_INSECURE_HKDF_SALT", "1")
     monkeypatch.setenv("AUTH_MODE", "siwe")
     monkeypatch.setenv("SIWE_DOMAIN", "wallet.example")
     # Default signer of tests.unit.test_siwe_auth.signed().

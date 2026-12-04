@@ -646,7 +646,6 @@ def test_quorum_root_route_and_loader(monkeypatch):
             }
         )
     monkeypatch.setenv("PII_MASTER_KEY", "a" * 64)
-    monkeypatch.setenv("HKDF_SALT", "sprint2-salt")
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("PILOT_ROOT_QUORUM_POLICIES", "{bad")
     with pytest.raises(RuntimeError, match="root quorum policy"):

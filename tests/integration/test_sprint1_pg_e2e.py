@@ -204,7 +204,6 @@ async def test_sprint1_pg_api_keys_auto_worm_and_kms(pg_db):
     )
     env_overrides = {
         "PII_MASTER_KEY": "a" * 64,
-        "HKDF_SALT": "sprint1-pg-salt",
         "AUTH_MODE": "api-key",
         "API_KEY": "",
         "CLEARPROOF_KMS_PROVIDER": "local",

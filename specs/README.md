@@ -47,15 +47,15 @@ candidate/stable status or third-party conformance. See the
 [pilot compatibility matrix](../docs/operations/pilot-compatibility.md) for
 software, discovery, proof, envelope, observation and storage boundaries.
 
-## Hybrid Payload Format
+## Recipient Envelope Format
 
-The hybrid payload (ZK proof + AES-256-GCM encrypted PII envelope) is
-currently specified by the reference implementation
-(`src/protocol/hybrid_payload.py`) and the data models in
-`src/protocol/`. Promoting it to a versioned spec document in this directory
-is a tracked roadmap item — it is the artifact other implementations need to
-interoperate, and the precursor to contributing the format into a Travel Rule
-standards body (TRP/TRISA extension or TAIP).
+The former hybrid payload (legacy 16-signal proof + AES-256-GCM v1 PII envelope,
+`src/protocol/hybrid_payload.py`) was removed. Transfer information now travels
+only in HPKE v2 recipient envelopes (`src/sar/hpke_envelope.py`,
+`src/sar/pilot_envelope.py`) bound to `pilot-transfer-v3` evidence; see
+[`transfer-evidence-v1.md`](transfer-evidence-v1.md) and
+[`well-known-clearproof.md`](well-known-clearproof.md). Promoting the envelope to
+a standalone versioned spec is a tracked roadmap item.
 
 ## Long-Term Home
 

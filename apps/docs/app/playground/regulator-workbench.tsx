@@ -12,11 +12,10 @@ import {
   type BrowserSupervisorVerifyResult,
   type PilotV3InspectionResult,
 } from '../../src/regulator-verifier';
-import { PlaygroundVerifier, type PlaygroundClientProps } from './verifier-client';
 
-export type WorkbenchTab = 'legacy' | 'pilot-v3' | 'supervisor-pack' | 'quorum';
+export type WorkbenchTab = 'pilot-v3' | 'supervisor-pack' | 'quorum';
 
-export interface RegulatorWorkbenchProps extends PlaygroundClientProps {
+export interface RegulatorWorkbenchProps {
   samplePackJson: string;
   samplePackPublicKeyHex: string;
   sampleQuorumPolicyJson: string;
@@ -26,11 +25,6 @@ export interface RegulatorWorkbenchProps extends PlaygroundClientProps {
 }
 
 export function RegulatorWorkbench({
-  proof,
-  baselineSignals,
-  vkey,
-  vkeySha256,
-  pairFn,
   samplePackJson,
   samplePackPublicKeyHex,
   sampleQuorumPolicyJson,
@@ -38,21 +32,21 @@ export function RegulatorWorkbench({
   sampleQuorumConflictBundlesJson,
   sampleQuorumReferenceNow,
 }: RegulatorWorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>('legacy');
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>('pilot-v3');
 
-  // Tab 2: pilot-transfer-v3 8-signal inspector state
+  // Tab 1: pilot-transfer-v3 8-signal inspector state
   const [pilotSignals, setPilotSignals] = useState<string[]>(() => [...PILOT_V3_BASELINE_SIGNALS]);
   const [pilotResult, setPilotResult] = useState<PilotV3InspectionResult>(() =>
     inspectPilotV3SignalsInBrowser(PILOT_V3_BASELINE_SIGNALS, 11155111),
   );
 
-  // Tab 3: FATF Supervisor Evidence Pack WebCrypto verifier state
+  // Tab 2: FATF Supervisor Evidence Pack WebCrypto verifier state
   const [packJson, setPackJson] = useState<string>(samplePackJson);
   const [pubKeyHex, setPubKeyHex] = useState<string>(samplePackPublicKeyHex);
   const [packRunning, setPackRunning] = useState<boolean>(false);
   const [packResult, setPackResult] = useState<BrowserSupervisorVerifyResult | null>(null);
 
-  // Tab 4: N-of-M Root Quorum WebCrypto verifier & disagreement halt state
+  // Tab 3: N-of-M Root Quorum WebCrypto verifier & disagreement halt state
   const [quorumPolicyJson, setQuorumPolicyJson] = useState<string>(sampleQuorumPolicyJson);
   const [quorumBundlesJson, setQuorumBundlesJson] = useState<string>(sampleQuorumValidBundlesJson);
   const [quorumRunning, setQuorumRunning] = useState<boolean>(false);
@@ -113,15 +107,6 @@ export function RegulatorWorkbench({
         <button
           type="button"
           role="tab"
-          aria-selected={activeTab === 'legacy'}
-          onClick={() => setActiveTab('legacy')}
-          className={tabButtonClass('legacy')}
-        >
-          Legacy 16-signal pairing
-        </button>
-        <button
-          type="button"
-          role="tab"
           aria-selected={activeTab === 'pilot-v3'}
           onClick={() => setActiveTab('pilot-v3')}
           className={tabButtonClass('pilot-v3')}
@@ -147,16 +132,6 @@ export function RegulatorWorkbench({
           N-of-M root quorum (WebCrypto)
         </button>
       </div>
-
-      {activeTab === 'legacy' && (
-        <PlaygroundVerifier
-          proof={proof}
-          baselineSignals={baselineSignals}
-          vkey={vkey}
-          vkeySha256={vkeySha256}
-          pairFn={pairFn}
-        />
-      )}
 
       {activeTab === 'pilot-v3' && (
         <div className="x:space-y-4">

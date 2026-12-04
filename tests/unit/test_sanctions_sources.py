@@ -125,18 +125,16 @@ def test_address_tokenizer_handles_punctuation_and_case_without_name_resolution(
 @pytest.fixture
 def outputs(tmp_path, monkeypatch):
     artifacts = tmp_path / "synthetic-artifacts"
-    tree = artifacts / "sanctions_tree.json"
-    vectors = artifacts / "sanctions_test_vectors.json"
+    listing = artifacts / "sanctions_tree.json"
     monkeypatch.setattr(builder, "ARTIFACTS_DIR", str(artifacts))
-    monkeypatch.setattr(builder, "OUTPUT_PATH", str(tree))
-    monkeypatch.setattr(builder, "TEST_VECTORS_PATH", str(vectors))
+    monkeypatch.setattr(builder, "OUTPUT_PATH", str(listing))
     monkeypatch.setattr(builder, "KNOWN_OFAC_ADDRESSES", [ADDRESS, ADDRESS.upper(), OTHER])
-    return tree, vectors
+    return listing
 
 
 @pytest.mark.parametrize("offline", [False, True])
 async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outputs, monkeypatch, offline):
-    tree, vectors = outputs
+    listing = outputs
     requests = []
 
     def serve(request):
@@ -149,11 +147,13 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
         "AsyncClient",
         lambda **kwargs: client_type(transport=httpx.MockTransport(serve), **kwargs),
     )
-    await builder.main(offline=offline, target_depth=3)
-    data = json.loads(tree.read_text())
-    assert data["depth"] == 3 and data["padded_size"] == 8
-    assert data["leaf_count"] == 2 and data["sentinel_count"] == 2
-    assert set(data["sorted_addresses"]) == {ADDRESS, OTHER}
+    await builder.main(offline=offline)
+    data = json.loads(listing.read_text())
+    assert data["schema_version"] == builder.ARTIFACT_SCHEMA
+    # Duplicate normalized inputs collapse; the list is lexicographic.
+    assert data["sorted_addresses"] == sorted({ADDRESS, OTHER}) and data["address_count"] == 2
+    assert data["address_list_digest"] == hashlib.sha256(f"{ADDRESS}\n{OTHER}".encode()).hexdigest()
+    assert "root" not in data and "depth" not in data
     manifest = data["source_manifest"]
     assert manifest["total_unique_addresses"] == 2
     assert manifest["normalization_spec"]["ens_resolution"] == "never"
@@ -164,62 +164,68 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
     else:
         assert requests == [url for _, url in FETCHERS]
         assert all(source["fetched"] and source["error"] is None for source in manifest["sources"].values())
-    before = (tree.read_bytes(), vectors.read_bytes())
-    assert await builder.verify_tree() is True
+    before = listing.read_bytes()
+    assert builder.verify_list() is True
     with pytest.raises(SystemExit) as result:
         await builder.main(verify=True)
     assert result.value.code == 0
-    assert (tree.read_bytes(), vectors.read_bytes()) == before
-    # Duplicate normalized inputs must not affect the actual root.
-    reference = await builder.build_merkle_tree([OTHER, ADDRESS, ADDRESS.upper()], target_depth=3)
-    assert reference["root"] == data["root"]
+    assert listing.read_bytes() == before
 
 
-async def test_missing_and_altered_vectors_fail_verification_without_writes(outputs):
-    tree, vectors = outputs
-    assert await builder.verify_tree() is False
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        lambda d: d.update(sorted_addresses=list(reversed(d["sorted_addresses"]))),
+        lambda d: d.update(address_count=99),
+        lambda d: d.update(address_list_digest="0"),
+        lambda d: d.update(schema_version="other"),
+        lambda d: d.update(sorted_addresses="not-a-list"),
+        lambda d: d.update(sorted_addresses=["synthetic.eth"]),
+        lambda d: d.pop("sorted_addresses"),
+    ],
+)
+async def test_missing_and_altered_lists_fail_verification_without_writes(outputs, tamper):
+    listing = outputs
+    assert builder.verify_list() is False
     with pytest.raises(SystemExit) as result:
         await builder.main(verify=True)
     assert result.value.code == 1
-    assert not tree.exists() and not vectors.exists()
+    assert not listing.exists()
     await builder.main(offline=True)
-    data = json.loads(vectors.read_text())
-    data["vectors"][0]["expected_leaf_hash"] = "0"
-    vectors.write_text(json.dumps(data))
-    before = (tree.read_bytes(), vectors.read_bytes())
-    assert await builder.verify_tree() is False
-    assert (tree.read_bytes(), vectors.read_bytes()) == before
+    data = json.loads(listing.read_text())
+    tamper(data)
+    listing.write_text(json.dumps(data))
+    before = listing.read_bytes()
+    assert builder.verify_list() is False
+    assert listing.read_bytes() == before
 
 
-def test_cli_verify_entry_uses_isolated_existing_vectors(tmp_path, monkeypatch):
+def test_cli_verify_entry_uses_isolated_existing_list(tmp_path, monkeypatch):
     root = tmp_path / "isolated"
     scripts = root / "scripts"
     scripts.mkdir(parents=True)
     script = scripts / "build_sanctions_tree.py"
     script.symlink_to(Path(builder.__file__).resolve())
-    (root / "src").symlink_to(Path(builder.PROJECT_ROOT) / "src", target_is_directory=True)
     artifacts = root / "artifacts"
     artifacts.mkdir()
-    vectors = artifacts / "sanctions_test_vectors.json"
-    vectors.write_text(
+    listing = artifacts / "sanctions_tree.json"
+    listing.write_text(
         json.dumps(
             {
-                "vectors": [
-                    {
-                        "address_int": str(int(ADDRESS, 16)),
-                        "normalized": ADDRESS,
-                        "expected_leaf_hash": str(
-                            builder._native_poseidon_hash([builder.SANCTIONS_DOMAIN_TAG, int(ADDRESS, 16)])
-                        ),
-                    }
-                ]
+                "schema_version": builder.ARTIFACT_SCHEMA,
+                "sorted_addresses": [ADDRESS],
+                "address_count": 1,
+                "address_list_digest": builder.address_list_digest([ADDRESS]),
             }
         )
     )
-    before = vectors.read_bytes()
+    before = listing.read_bytes()
     monkeypatch.setattr(sys, "argv", [str(script), "--verify"])
     with pytest.raises(SystemExit) as result:
         runpy.run_path(str(script), run_name="__main__")
     assert result.value.code == 0
-    assert vectors.read_bytes() == before
-    assert not (artifacts / "sanctions_tree.json").exists()
+    assert listing.read_bytes() == before
+
+
+def test_committed_address_list_is_canonical():
+    assert builder.verify_list(builder.OUTPUT_PATH) is True

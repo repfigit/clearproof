@@ -91,7 +91,7 @@ This repo already has the technical spine for a pilot:
 - [x] FastAPI proof gateway
 - [x] Groth16 compliance circuit with 16 public signals
 - [x] TypeScript proof SDK and CLI demo
-- [x] EVM `ComplianceRegistry`, `VASPRegistry`, `SanctionsOracle`, and `SanctionsRootRelay`
+- [x] EVM `ComplianceRegistry`, `VASPRegistry`, `SanctionsOracle`, and `SanctionsRootRelay` (retired and removed with the legacy 16-signal profile, December 2026)
 - [x] Deterministic sanctions tree builder with persisted witnesses
 - [x] Hybrid payload model with encrypted PII
 - [x] TRP/TRISA bridge models and integration tests
@@ -263,7 +263,7 @@ The previous roadmap focused on chain support and sanctions root propagation. Th
 
 Protocol fee decision:
 
-- [x] No protocol-level verification fee in `ComplianceRegistry`
+- [x] No protocol-level verification fee in `ComplianceRegistry` (retired December 2026)
 - [ ] Cover operating costs through managed platform subscriptions, enterprise support, onboarding, and SLA-backed services
 
 Supported EVM networks:

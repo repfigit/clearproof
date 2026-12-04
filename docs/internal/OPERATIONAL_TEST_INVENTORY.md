@@ -1,5 +1,11 @@
 # Operational test inventory
 
+> **Retired (December 2026):** the legacy 16-signal profile described here was
+> retired and removed (circuit, contracts, scripts, routes, SDK/CLI paths and
+> vectors). It was unsound against an untrusted prover: the wallet hash and amount
+> were free private inputs, and the credential circuit had no issuance-tree check.
+> Entries for legacy scripts and tests below are historical; those files no longer exist.
+
 This inventory complements application coverage. The ten Python files in
 `scripts/` contain 1045 executable statements and 238 branches at checkpoint 136.
 All 1045 statements and 238 branches are covered in the local incremental

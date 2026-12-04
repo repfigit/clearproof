@@ -140,7 +140,7 @@ def test_lock_timeout_never_appends_without_ownership(tmp_path):
     assert mirror.verify_integrity()
 
 
-def test_legacy_crlf_records_remain_valid_after_append(tmp_path):
+def test_crlf_records_remain_valid_after_append(tmp_path):
     path = tmp_path / "mirror.jsonl"
     mirror = AuditMirror(str(path))
     mirror.record("first", {})

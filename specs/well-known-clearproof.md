@@ -62,11 +62,9 @@ Retain retiring private keys for the agreed envelope retention and in-flight win
 
 ## Migration and API encryption
 
-The old `publicKey` field mixed age and X25519 key representations. It is now optional informational legacy metadata and is **never** used as an HPKE key. Upgrade a publisher to the complete 0.4.0 fields before upgrading counterparties. There is no automatic interpretation of 0.2.0/0.3.0 documents as this profile.
+The old `publicKey` field mixed age and X25519 key representations. It is no longer part of the profile and is **never** used as an HPKE key. Upgrade a publisher to the complete 0.4.0 fields before upgrading counterparties. There is no automatic interpretation of 0.2.0/0.3.0 documents as this profile.
 
-The proof API defaults to `PII_ENVELOPE_MODE=hpke-v2`. Resolution uses a supplied HPKE key, then operator `BENEFICIARY_HPKE_PUBLIC_KEY`, then enabled DID discovery. All explicit keys use strict X25519 validation. Invalid/unsupported discovery rejects the request with HTTP 422; unavailable discovery returns HTTP 503. These checks run before proving or encrypting. No error or missing key selects legacy encryption.
-
-For a deliberately configured legacy integration, the operator can select `PII_ENVELOPE_MODE=legacy-v1`. It does not attempt discovery, requires the existing master-key configuration and rejects supplied HPKE keys as a mode conflict. It does not make a counterparty able to decrypt without separate shared-key provisioning. Remove that mode after migration. `HPKE_DISCOVERY_ENABLED=0` disables lookup but does not permit fallback.
+HPKE v2 is the only recipient envelope. The AES-256-GCM v1 envelope, its `PII_ENVELOPE_MODE=legacy-v1` selector and the legacy proof API that used them were removed. No error or missing key selects any other encryption.
 
 The publisher requires a configured HPKE key, validates its own document, derives its DID from `VASP_DOMAIN` when no DID is supplied, and rejects an inconsistent public/private keypair. Invalid server configuration returns HTTP 503 without exposing key values.
 

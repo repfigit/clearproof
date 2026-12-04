@@ -153,11 +153,11 @@ production assurance remain F1–F5 follow-ons.
 
 `npm run test:ts` executes test tasks every time. Test-result caching is disabled
 because untracked external artifact files and live test services are outside the
-usual source cache. The task explicitly passes pilot/legacy artifact directories,
+usual source cache. The task explicitly passes the pilot artifact directory,
 the selected test Python executable and the temporary directory to its children.
 Build results can still be cached. For the complete contract gate, set
-`CLEARPROOF_PILOT_TEST_ARTIFACTS`, `CLEARPROOF_LEGACY_TEST_ARTIFACTS` and
-`CLEARPROOF_TEST_PYTHON` to the generated profiles and installed Python environment
+`CLEARPROOF_PILOT_TEST_ARTIFACTS` and
+`CLEARPROOF_TEST_PYTHON` to the generated pilot profile and installed Python environment
 before running the command. Without the artifact inputs, the separately marked
 real-artifact cases remain pending; that is not the full contract acceptance gate.
 

@@ -5,8 +5,7 @@
 # FastLZ port: op-geth 647c346e2bef36219cc7b47d76b1cb87e7ca29e4/core/types/rollup_cost.go
 """
 Price a compliance-proof verification on L2: execution gas *plus* the L1
-data-availability charge (AIF-99; updated with measured `pilot-transfer-v3`
-constants alongside the historical 16-signal profile).
+data-availability charge (AIF-99; measured `pilot-transfer-v3` constants).
 
 This model uses dated mainnet fee snapshots and assumed blob/L1 coupling.
 It does not fetch current network fees.
@@ -35,12 +34,9 @@ Two rollup fee models are implemented, both from the sequencer's own source:
 Usage:
     uv run python scripts/l2_cost_model.py                              # pilot-transfer-v3 defaults
     uv run python scripts/l2_cost_model.py --profile pilot-hardcoded    # pilot-transfer-v3 hardcoded-VK Groth16
-    uv run python scripts/l2_cost_model.py --profile legacy             # historical 16-signal profile
     uv run python scripts/l2_cost_model.py --inputs /tmp/l2-cost-inputs.json
     uv run python scripts/l2_cost_model.py --format json
 
-Regenerate the legacy measured inputs with:
-    cd packages/contracts && npx hardhat test test/L2Cost.bench.ts
 For pilot-transfer-v3 reproduction steps, see docs/internal/FFLONK_BENCHMARK.md.
 """
 
@@ -398,8 +394,6 @@ def markdown(systems: list[ProofSystem], chains: list[Chain], regimes: list[FeeR
 #   * "pilot-hardcoded" compares an Apache-2.0 hardcoded-VK Groth16 verifier
 #     (generated via scripts/generate_verifier.mjs) against the same
 #     FflonkVerifier for an apples-to-apples VK-storage comparison.
-# - "legacy" retains the historical 16-signal compliance.circom profile
-#   (30,164 constraints, AIF-86 / AIF-99).
 PROFILE_INPUTS = {
     "pilot": {
         "groth16": {"execution_gas": 362_824, "signed_tx_bytes": 630},
@@ -408,10 +402,6 @@ PROFILE_INPUTS = {
     "pilot-hardcoded": {
         "groth16": {"execution_gas": 282_218, "signed_tx_bytes": 630},
         "fflonk": {"execution_gas": 225_642, "signed_tx_bytes": 1_142},
-    },
-    "legacy": {
-        "groth16": {"execution_gas": 341_504, "signed_tx_bytes": 886},
-        "fflonk": {"execution_gas": 232_646, "signed_tx_bytes": 1_398},
     },
 }
 DEFAULT_PROFILE = "pilot"

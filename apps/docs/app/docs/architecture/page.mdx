@@ -69,9 +69,9 @@ Read-only inspection and observation never consume an authorization.
 - **Historical evidence:** recipient-encrypted exports that an independent reviewer can check offline after the proof expires, using separately configured trust.
 - **Observation mode:** runs alongside an existing workflow and records explained outcomes without authorizing anything.
 
-## Legacy path
+## Retired legacy profile
 
-The original `compliance.circom` profile, `/proof/generate`, `/proof/verify`, the `ComplianceRegistry` contract and the hybrid payload remain as a separate demo and parity path. Their proofs are not current pilot authorization.
+The original 16-signal `compliance.circom` profile, its `/proof/generate` and `/proof/verify` routes and its `ComplianceRegistry` contracts were retired and removed. The legacy circuit was unsound against an untrusted prover: the wallet hash and the transfer amount were free private inputs, so the sanctions check and the amount tier were prover-chosen, and the credential circuit had no issuance-tree check.
 
 ## Not yet done
 

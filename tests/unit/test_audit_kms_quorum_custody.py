@@ -8,7 +8,6 @@ import hashlib
 import hmac
 import json
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,7 +22,6 @@ from src.adapters.custody_webhook import (
     CustodyWebhookVerifier,
 )
 from src.api.routes import audit as audit_route
-from src.api.routes.proof import _transfers_last_24h
 from src.auth.principal import Principal, TenantPrincipalDependency
 from src.protocol.root_quorum import (
     QuorumAttestedRoot,
@@ -682,40 +680,3 @@ def test_custody_webhook_verifier_ed25519_and_hmac():
     wrong_binding = binding.model_copy(update={"provider_transfer_id": "other-tx"})
     with pytest.raises(CustodyWebhookError, match="does not match configured transfer binding"):
         v_ed.verify(raw, signature_hex=sig_ed, timestamp=now, binding=wrong_binding, now=now)
-
-
-async def test_transfers_last_24h_velocity_helper():
-    assert await _transfers_last_24h(None, "0xabc") == 0
-    assert await _transfers_last_24h(SimpleNamespace(is_ready=False), "0xabc") == 0
-
-    def _db_returning(row, *, fail=False):
-        class _Cur:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                return False
-
-            async def execute(self, sql, params):
-                if fail:
-                    raise RuntimeError("db err")
-
-            async def fetchone(self):
-                return row
-
-        class _Conn:
-            def cursor(self):
-                return _Cur()
-
-        class _DB:
-            is_ready = True
-
-            @asynccontextmanager
-            async def connection(self):
-                yield _Conn()
-
-        return _DB()
-
-    assert await _transfers_last_24h(_db_returning((7,)), "0xabc") == 7
-    assert await _transfers_last_24h(_db_returning(None), "0xabc") == 0
-    assert await _transfers_last_24h(_db_returning((1,), fail=True), "0xabc") == 0

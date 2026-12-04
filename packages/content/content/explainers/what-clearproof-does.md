@@ -15,6 +15,8 @@ canonical: /explainers/what-clearproof-does
 templateVersion: explainer-v1
 ---
 
+> **Update (December 2026):** the legacy 16-signal profile has since been retired and removed, including `verifyProof`, `ComplianceRegistry` and the legacy circuit. It was unsound against an untrusted prover: the wallet hash and the amount were free private inputs, and the credential circuit had no issuance-tree check. The text below is kept as written for its source commit.
+
 Clearproof is an open-source project for privacy-preserving crypto transfer
 evidence. Its [README](https://github.com/repfigit/clearproof/blob/main/README.md)
 states the scope plainly: scoped zero-knowledge statements, encrypted transfer
@@ -49,8 +51,8 @@ same checkout and are not published to PyPI.
 
 The current pilot proof profile, `pilot-transfer-v3`, has eight public signals
 with no public amount tier or SAR advisory flag. The older 16-signal
-`compliance.circom` profile remains a separate legacy demo path — the README
-warns never to select artifacts by signal count alone.
+`compliance.circom` profile has been retired and removed; never select
+artifacts by signal count alone.
 
 ## What a valid proof establishes — and what it does not
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -19,15 +18,7 @@ from src.api.main import create_app  # noqa: E402
 
 def render_openapi() -> str:
     """Render deterministic, sorted OpenAPI JSON for the current Clearproof FastAPI routes."""
-    prev_legacy = os.environ.get("ENABLE_LEGACY_API")
-    os.environ["ENABLE_LEGACY_API"] = "0"
-    try:
-        schema = create_app().openapi()
-    finally:
-        if prev_legacy is None:
-            os.environ.pop("ENABLE_LEGACY_API", None)
-        else:
-            os.environ["ENABLE_LEGACY_API"] = prev_legacy
+    schema = create_app().openapi()
     return json.dumps(schema, indent=2, sort_keys=True) + "\n"
 
 

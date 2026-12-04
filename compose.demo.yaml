@@ -68,7 +68,6 @@ services:
     environment:
       DATABASE_URL: postgresql://clearproof:dev-only-password@postgres:5432/clearproof
       PII_MASTER_KEY: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      ALLOW_INSECURE_HKDF_SALT: "1"
       CLEARPROOF_KMS_PROVIDER: vault-transit
       CLEARPROOF_VAULT_ADDR: http://vault:8200
       CLEARPROOF_VAULT_TOKEN: dev-only-vault-token
@@ -98,7 +97,6 @@ services:
     environment:
       DATABASE_URL: postgresql://clearproof:dev-only-password@postgres:5432/clearproof
       PII_MASTER_KEY: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-      ALLOW_INSECURE_HKDF_SALT: "1"
       CLEARPROOF_KMS_PROVIDER: vault-transit
       CLEARPROOF_VAULT_ADDR: http://vault:8200
       CLEARPROOF_VAULT_TOKEN: dev-only-vault-token

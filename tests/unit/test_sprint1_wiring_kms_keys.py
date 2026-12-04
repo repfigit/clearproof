@@ -1072,7 +1072,6 @@ async def test_declarative_bootstrap_loaders(tmp_path: Path):
 def test_main_lifespan_wires_sprint1_bootstrap_and_fail_closed(monkeypatch):
     base_env = {
         "PII_MASTER_KEY": "a" * 64,
-        "HKDF_SALT": "sprint1-test-salt",
         "CLEARPROOF_KMS_PROVIDER": "local",
         "PILOT_AUDIT_SIGNERS": json.dumps({"signers": [{"tenant_id": "t1", "ed25519_private_key_hex": ("11" * 32)}]}),
     }

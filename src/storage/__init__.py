@@ -1,11 +1,10 @@
 """
 Durable storage layer for the ZK Travel Rule Compliance Bridge.
 
-Provides PostgreSQL-backed persistence for:
-- zkKYC credentials (commitments, revocation status)
-- Proofs (nullifiers, proof records, idempotency keys)
-- Sanctions roots (root history, leaf count, update metadata)
-- Audit entries (hash-chained, encrypted)
+PostgreSQL-backed persistence for the current pilot profile. The tables
+created by the retired legacy 16-signal profile (``credentials``, ``proofs``,
+``nullifiers``, sanctions roots, legacy audit entries) stay in the migration
+history so existing databases keep their positional migration record.
 
 All operations are async. Connection pooling via psycopg.
 
@@ -17,30 +16,6 @@ Configuration via environment variables:
 
 from __future__ import annotations
 
-from src.storage.audit import PersistentAuditLog
-from src.storage.credentials import CredentialStore
 from src.storage.database import Database
-from src.storage.models import (
-    StoredAuditEntry,
-    StoredCredential,
-    StoredIdempotencyKey,
-    StoredNullifier,
-    StoredProof,
-    StoredSanctionsRoot,
-)
-from src.storage.proofs import ProofStore
-from src.storage.sanctions import SanctionsStore
 
-__all__ = [
-    "Database",
-    "StoredCredential",
-    "StoredProof",
-    "StoredNullifier",
-    "StoredSanctionsRoot",
-    "StoredAuditEntry",
-    "StoredIdempotencyKey",
-    "CredentialStore",
-    "ProofStore",
-    "SanctionsStore",
-    "PersistentAuditLog",
-]
+__all__ = ["Database"]

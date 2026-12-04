@@ -45,7 +45,6 @@ from src.protocol.bridges.trp_pilot import (
     verify_and_open_bilateral_request,
 )
 from src.protocol.canonical import record_digest
-from src.protocol.compliance_proof import ComplianceProof
 from src.protocol.decision_attestation import DecisionAuthority, DecisionSigner, DecisionTrustStore
 from src.protocol.discovery import DiscoveryClient, DiscoveryUnavailable
 from src.protocol.information_approval import InformationTrustStore
@@ -763,25 +762,15 @@ def test_taip10_bridge_ed25519_signing_and_pilot_vp():
     signing_key = Ed25519PrivateKey.from_private_bytes(bytes([51]) * 32)
     wrong_key = Ed25519PrivateKey.from_private_bytes(bytes([52]) * 32)
 
-    proof = ComplianceProof(
-        proof_id="p-taip-1",
-        transfer_id="t-taip-1",
-        groth16_proof='{"pi_a":["1","2","1"]}',
-        public_signals=["1"] * 16,
-        verification_key='{"protocol":"groth16"}',
-        originator_vasp_did=b["sender_did"],
-        beneficiary_vasp_did=b["recipient_did"],
-        jurisdiction="US",
-        amount_tier=2,
-        proof_generated_at=b["now"],
-        proof_expires_at=b["now"] + 300,
-    )
-    unsigned_vp = bridge.build_verifiable_presentation(proof, b["sender_did"])
+    unsigned_vp = bridge.build_pilot_verifiable_presentation(b["receipt"], b["record"], b["sender_did"])
     assert unsigned_vp["proof"]["proofValue"] == ""
     assert TAIP10Bridge.verify_verifiable_presentation(unsigned_vp, signing_key.public_key()) is False
 
-    signed_vp = bridge.build_verifiable_presentation(proof, b["sender_did"], signing_key=signing_key)
+    signed_vp = bridge.build_pilot_verifiable_presentation(
+        b["receipt"], b["record"], b["sender_did"], signing_key=signing_key
+    )
     assert len(signed_vp["proof"]["proofValue"]) == 128
+    assert signed_vp["verifiableCredential"][0]["credentialSubject"]["proof_profile"] == "pilot-transfer-v3"
     assert TAIP10Bridge.verify_verifiable_presentation(signed_vp, signing_key.public_key()) is True
     assert TAIP10Bridge.verify_verifiable_presentation(signed_vp, wrong_key.public_key()) is False
 
@@ -796,12 +785,3 @@ def test_taip10_bridge_ed25519_signing_and_pilot_vp():
     assert TAIP10Bridge.verify_verifiable_presentation(bad_hex, signing_key.public_key()) is False
     with pytest.raises(ValueError, match="missing proof block"):
         TAIP10Bridge._signing_bytes({"holder": b["sender_did"]})
-
-    # Pilot-transfer-v3 VP unsigned and signed
-    pilot_vp_unsigned = bridge.build_pilot_verifiable_presentation(b["receipt"], b["record"], b["sender_did"])
-    assert pilot_vp_unsigned["proof"]["proofValue"] == ""
-    pilot_vp = bridge.build_pilot_verifiable_presentation(
-        b["receipt"], b["record"], b["sender_did"], signing_key=signing_key
-    )
-    assert pilot_vp["verifiableCredential"][0]["credentialSubject"]["proof_profile"] == "pilot-transfer-v3"
-    assert TAIP10Bridge.verify_verifiable_presentation(pilot_vp, signing_key.public_key()) is True

@@ -3,7 +3,7 @@
 **Status:** Planned — prerequisite for any production deployment (see ROADMAP "Security assurance").
 **Curve:** BLS12-381 (ADR 0002, DECIDED 2026-10-07). The ceremony is not run on BN254. Every key, verifier and test vector it produces is BLS12-381, and the verifier runs on the EIP-2537 precompiles (Prague or later).
 **Scheduling:** Do **not** announce or run this ceremony until the sequenced gates in ADR 0004's **Panel path note (2026-10-08)** are met (circuit freeze including Poseidon-for-BLS and wallet-ownership batch; product choice of Groth16 ceremony vs fflonk). AIF-99 closed the L2 gas objection at floor fees; it did not authorize a ceremony date.
-**Scope:** Phase 2 (circuit-specific) MPC ceremony for the `compliance` circuit. Phase 1 must be a multi-party BLS12-381 powers-of-tau. The Hermez/iden3 file pinned in `scripts/compile_circuits.sh` (`powersOfTau28_hez_final_18.ptau`) is BN254 and cannot be used. No BLS12-381 phase-1 file is pinned yet; choosing one is a pre-ceremony gate (§3).
+**Scope:** Phase 2 (circuit-specific) MPC ceremony for the current `pilot_compliance` circuit (the legacy `compliance` circuit this runbook originally targeted was retired and removed in December 2026). Phase 1 must be a multi-party BLS12-381 powers-of-tau. BN254 files such as the Hermez/iden3 `powersOfTau28_hez_final_18.ptau` or the PSE `ppot_0080_17.ptau` cannot be used. No BLS12-381 phase-1 file is pinned yet; choosing one is a pre-ceremony gate (§3).
 **Companion docs:** `CIRCUIT_TRUSTED_SETUP.md` (background, BN254 dev commands), `../adr/0001-groth16-verifier-licensing.md` (resolved: clearproof-owned verifier generators, never the snarkjs exporter), `../adr/0002-bls12381-migration.md` (curve decision and its open tasks).
 
 ---
@@ -42,8 +42,8 @@ Groth16 requires a circuit-specific structured reference string. If **all** cere
 Coordinator starts with:
 
 ```bash
-circom circuits/compliance.circom --prime bls12381 --r1cs --wasm --sym -l node_modules -o build
-snarkjs groth16 setup build/compliance.r1cs artifacts/pot_bls12381_final.ptau compliance_0000.zkey
+circom circuits/pilot_compliance.circom --prime bls12381 --r1cs --wasm --sym -o build
+snarkjs groth16 setup build/pilot_compliance.r1cs artifacts/pot_bls12381_final.ptau compliance_0000.zkey
 sha256sum compliance_0000.zkey   # recorded in transcript
 ```
 
