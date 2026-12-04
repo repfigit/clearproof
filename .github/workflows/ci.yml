@@ -90,9 +90,8 @@ jobs:
           CLEARPROOF_FAIL_ON_SKIP: "1"
         run: >-
           uv run python -m pytest -q
-          tests/unit/test_discovery.py tests/unit/test_recipient_encryption_policy.py
+          tests/unit/test_discovery.py
           tests/unit/test_siwe_compatibility.py tests/integration/test_discovery_transport.py
-          tests/integration/test_api_endpoints.py
 
   proof-storage:
     runs-on: ubuntu-latest
@@ -134,7 +133,7 @@ jobs:
           CLEARPROOF_POLICY_CLI_TEST: "1"
           # Real-artifact tests here skip by design (the circuits job owns them); no test may skip for PostgreSQL.
           CLEARPROOF_FAIL_ON_SKIP_REASON: PostgreSQL
-        run: uv run python -m pytest tests/integration/test_storage.py tests/integration/test_proof_persistence.py tests/integration/test_proof_storage.py tests/integration/test_pilot_storage.py tests/integration/test_pilot_readiness.py tests/integration/test_enrollment_inventory.py tests/integration/test_publication_journal.py tests/integration/test_wallet_ownership.py tests/integration/test_pg_api_state.py tests/unit/test_stored_signals.py tests/unit/test_pilot_cipher.py -q
+        run: uv run python -m pytest tests/integration/test_pilot_storage.py tests/integration/test_pilot_readiness.py tests/integration/test_enrollment_inventory.py tests/integration/test_publication_journal.py tests/integration/test_wallet_ownership.py tests/integration/test_pg_api_state.py tests/integration/test_schema_migrations.py tests/unit/test_stored_signals.py tests/unit/test_pilot_cipher.py -q
 
   # Required check. Fast full-suite run without coverage on the minimum supported Python (3.11,
   # pyproject requires-python). The `circuits` job runs the same suite on the default runner Python
@@ -221,7 +220,6 @@ jobs:
           tests/unit/test_hpke_keygen_script.py tests/unit/test_poseidon_script.py
           tests/unit/test_poseidon_generator.py
           tests/unit/test_signal_generator.py
-          tests/unit/test_bls_input_script.py
           tests/unit/test_sanctions_sources.py
           tests/unit/test_checkpoint_runner.py
           tests/unit/test_pilot_local_runner.py
@@ -231,7 +229,6 @@ jobs:
           tests/unit/test_development_setup.py
           tests/unit/test_circuit_lint_script.py
           tests/unit/test_regen_protobufs_script.py
-          tests/unit/test_compile_circuits_script.py
           tests/unit/test_build_pilot_sanctions_tree_script.py
           tests/unit/test_publish_pilot_sanctions_head_script.py
           tests/unit/test_cycle2_sprint2_quorum_writer.py
@@ -243,7 +240,7 @@ jobs:
       - name: Preserve completed operational script coverage
         run: >-
           uv run python -m coverage report
-          --include="scripts/hpke_keygen.py,scripts/l2_cost_model.py,scripts/generate_poseidon_constants.py,scripts/generate_signal_constants.py,scripts/make_bls_input.py,scripts/build_sanctions_tree.py,scripts/test_checkpoint_evm.py,scripts/test_pilot_local.py,scripts/test_pilot_mirror.py,scripts/build_pilot_sanctions_tree.py,scripts/publish_pilot_sanctions_head.py,scripts/export_openapi.py,scripts/check_licenses.py"
+          --include="scripts/hpke_keygen.py,scripts/l2_cost_model.py,scripts/generate_poseidon_constants.py,scripts/generate_signal_constants.py,scripts/build_sanctions_tree.py,scripts/test_checkpoint_evm.py,scripts/test_pilot_local.py,scripts/test_pilot_mirror.py,scripts/build_pilot_sanctions_tree.py,scripts/publish_pilot_sanctions_head.py,scripts/export_openapi.py,scripts/check_licenses.py"
           --fail-under=100
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -266,8 +263,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build --workspace=@clearproof/proof
-      - name: Inspect the real historical proof and reject a tampered statement
-        run: node scripts/inspect_example.mjs
       - run: npm run test:scripts:coverage
       - run: npm run test:contract-scripts:coverage
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -319,7 +314,7 @@ jobs:
           retention-days: 7
 
   # Required check. Full Hardhat suite without real circuit artifacts (fixture-gated tests skip);
-  # the circuits job re-runs it with fresh legacy and pilot artifacts.
+  # the circuits job re-runs it with fresh pilot artifacts.
   hardhat-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -384,7 +379,7 @@ jobs:
           curl --fail --location --max-time 600 https://pse-trusted-setup-ppot.s3.eu-central-1.amazonaws.com/pot28_0080/ppot_0080_17.ptau -o "$RUNNER_TEMP/ppot_0080_17.ptau"
       - name: Verify phase-1 parameters (cached or downloaded)
         run: echo "f807e065fde53f72f4bf4d57140fab85b26daa6cc95bdfec7cce93622b3a367c  $RUNNER_TEMP/ppot_0080_17.ptau" | sha256sum --check
-      - name: UNAPPROVED development setup, input-derived parity and real proofs for both profiles
+      - name: UNAPPROVED development setup and real pilot-transfer-v3 proofs
         env:
           COVERAGE_FILE: ${{ runner.temp }}/python-coverage-development.data
         run: uv run python -m coverage run --parallel-mode --branch --source=scripts scripts/test_development_circuits.py "$RUNNER_TEMP/clearproof-development-circuits" --prepared-ptau "$RUNNER_TEMP/ppot_0080_17.ptau"
@@ -430,11 +425,10 @@ jobs:
           native_sha=$(sha256sum "$native_binary")
           native_sha="${native_sha%% *}"
           printf 'binary=%s\nsha256=%s\n' "$native_binary" "$native_sha" >> "$GITHUB_OUTPUT"
-      - name: Full Python coverage with PostgreSQL and both proof profiles
+      - name: Full Python coverage with PostgreSQL and the pilot proof profile
         env:
           DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/clearproof_test
           CLEARPROOF_PILOT_TEST_ARTIFACTS: ${{ runner.temp }}/clearproof-development-circuits/pilot
-          CLEARPROOF_LEGACY_TEST_ARTIFACTS: ${{ runner.temp }}/clearproof-development-circuits/legacy
           CLEARPROOF_POLICY_CLI_TEST: "1"
           CLEARPROOF_RAPIDSNARK_TEST_BIN: ${{ steps.native-prover.outputs.binary }}
           CLEARPROOF_RAPIDSNARK_TEST_SHA256: ${{ steps.native-prover.outputs.sha256 }}
@@ -460,10 +454,9 @@ jobs:
           path: ${{ runner.temp }}/python-coverage-*
           if-no-files-found: error
           retention-days: 7
-      - name: Full Solidity coverage with fresh legacy and pilot proofs
+      - name: Full Solidity coverage with fresh pilot proofs
         env:
           CLEARPROOF_PILOT_TEST_ARTIFACTS: ${{ runner.temp }}/clearproof-development-circuits/pilot
-          CLEARPROOF_LEGACY_TEST_ARTIFACTS: ${{ runner.temp }}/clearproof-development-circuits/legacy
         run: npm run test:coverage --workspace=@clearproof/contracts
       - name: Restore normal contract bytecode
         if: always()
@@ -471,7 +464,6 @@ jobs:
       - name: Full normal-bytecode contract verification
         env:
           CLEARPROOF_PILOT_TEST_ARTIFACTS: ${{ runner.temp }}/clearproof-development-circuits/pilot
-          CLEARPROOF_LEGACY_TEST_ARTIFACTS: ${{ runner.temp }}/clearproof-development-circuits/legacy
         run: npm exec --workspace=@clearproof/contracts -- hardhat test --no-compile
       - name: Retain Solidity coverage evidence
         if: always()
@@ -500,7 +492,6 @@ jobs:
             ${{ runner.temp }}/clearproof-development-circuits/DEVELOPMENT-ONLY.txt
             ${{ runner.temp }}/clearproof-development-circuits/ptau-sha256.txt
             ${{ runner.temp }}/clearproof-development-circuits/source-inventory.json
-            ${{ runner.temp }}/clearproof-development-circuits/legacy/
             ${{ runner.temp }}/clearproof-development-circuits/pilot/
           retention-days: 7
 

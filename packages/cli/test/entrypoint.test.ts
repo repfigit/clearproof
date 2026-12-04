@@ -18,9 +18,9 @@ it('registers the supported command set and dispatches real documentation help',
   const program = parse.mock.contexts[0];
   expect(program.commands.map(command => command.name()).sort()).toEqual([
     'api-keys', 'audit', 'authorize-current', 'bilateral', 'counterparty', 'custody-sign',
-    'demo', 'doctor', 'explain', 'help', 'inspect-current', 'investigation', 'observation',
-    'policy', 'prove', 'quorum', 'recipes', 'report', 'rescreen', 'sandbox',
-    'verify', 'verify-history', 'verify-pack',
+    'doctor', 'explain', 'help', 'inspect-current', 'investigation', 'observation',
+    'policy', 'quorum', 'recipes', 'report', 'rescreen', 'sandbox',
+    'verify-history', 'verify-pack',
   ]);
   expect(output.mock.calls.flat().join('\n')).toContain('/wallet/ownership/verify');
 });
@@ -32,7 +32,7 @@ it.each([[new Error('synthetic failure'), 'synthetic failure'], ['plain failure'
     const { Command } = await import('commander');
     vi.spyOn(Command.prototype, 'parseAsync').mockRejectedValue(failure);
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    process.argv = [process.execPath, 'clearproof', 'verify'];
+    process.argv = [process.execPath, 'clearproof', 'verify-pack'];
     await import('../src/index.js');
     await vi.waitFor(() => expect(process.exitCode).toBe(1));
     expect(errors).toHaveBeenCalledWith(message);

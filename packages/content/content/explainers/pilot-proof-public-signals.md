@@ -15,6 +15,8 @@ canonical: /explainers/pilot-proof-public-signals
 templateVersion: explainer-v1
 ---
 
+> **Update (December 2026):** the legacy 16-signal profile has since been retired and removed, including `verifyProof`, `ComplianceRegistry` and the legacy circuit. It was unsound against an untrusted prover: the wallet hash and the amount were free private inputs, and the credential circuit had no issuance-tree check. The text below is kept as written for its source commit.
+
 Every Groth16 proof publishes a fixed array of public signals. In a Travel Rule
 system those signals are metadata that any verifier — and anyone who sees the
 proof — can read. So before evaluating any privacy claim, it is worth reading
@@ -56,8 +58,8 @@ without identifying the holder.
 
 The v3 profile carries **no public amount tier and no SAR advisory flag**. The
 [README](https://github.com/repfigit/clearproof/blob/main/README.md) is
-explicit about this, and about the contrast: the older 16-signal
-`compliance.circom` demo profile publishes amount-tier and SAR metadata among
+explicit about this, and about the contrast: the older (now retired and removed) 16-signal
+`compliance.circom` demo profile published amount-tier and SAR metadata among
 its sixteen values. The README warns never to select artifacts by signal count
 alone and never to reinterpret legacy proofs as current pilot authorization —
 a real risk, because both profiles have passing tests and committed manifests.

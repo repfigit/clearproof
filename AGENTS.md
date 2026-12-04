@@ -5,17 +5,19 @@
 **Branch:** main
 
 ## OVERVIEW
-ZK infrastructure for FATF Travel Rule compliance. Generates Groth16 proofs (Circom) attesting sanctions/credential/amount checks; hybrid payload bundles proof + AES-256-GCM encrypted PII for regulatory transmission without raw data exposure.
+ZK infrastructure for FATF Travel Rule compliance. Generates transfer-bound `pilot-transfer-v3` Groth16 proofs (Circom: credential, authorized issuer, sanctions non-membership, private valuation tier); PostgreSQL consumes authorizations; transfer information travels in HPKE v2 recipient envelopes without raw data exposure.
+
+The legacy 16-signal profile (`circuits/compliance.circom`, `ComplianceRegistry`, `SanctionsOracle`, `/proof/*` and `/credential/*` routes, `HybridPayload`) is **retired and removed**: it was unsound against an untrusted prover (free wallet-hash and amount inputs; no issuance-tree check on credentials).
 
 ## STRUCTURE
 ```
 clearproof/
 ├── src/                    # Python SDK (FastAPI, protocol, storage, chain, sar, registry)
-├── packages/contracts/     # Solidity (Hardhat) — pilot: PilotGroth16Verifier, PilotCurrentRegistry, PilotRootCheckpoint; legacy: ComplianceRegistry, SanctionsOracle, …
-├── packages/proof/         # TypeScript SDK (snarkjs) — generateProof/verifyProof
+├── packages/contracts/     # Solidity (Hardhat) — PilotGroth16Verifier, PilotCurrentRegistry, PilotRootCheckpoint, …
+├── packages/proof/         # TypeScript SDK (snarkjs) — pilot authorization and verification helpers
 ├── packages/cli/           # CLI (demo, proof generation)
 ├── packages/content/       # Marketing/content package
-├── circuits/               # Circom sources (compliance.circom + test vectors)
+├── circuits/               # Circom sources (pilot_compliance.circom and subcircuits)
 ├── tests/                  # pytest: unit/, integration/, compliance/
 ├── scripts/                # sanctions tree, circuit compile, deploy
 ├── apps/docs/              # Next.js documentation site
@@ -26,23 +28,22 @@ clearproof/
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
-| Add compliance check | `src/protocol/compliance_proof.py` + `circuits/` | Keep Python model + circuit in sync |
+| Change the proof profile | `circuits/pilot_*.circom` + `src/prover/pilot_compliance.py` | New profile name, keys and fixtures; see `circuits/AGENTS.md` |
 | New protocol bridge | `src/protocol/bridges/` | Follow TRISA (gRPC), TRP (REST), TAIP-10 (VP) patterns |
-| On-chain change | `packages/contracts/contracts/` | Hardhat test + multi-chain deploy |
-| Sanctions update | `scripts/build_sanctions_tree.py` | Merkle root → oracle relay |
+| On-chain change | `packages/contracts/contracts/` | Hardhat test + `make deploy-pilot` (testnets/local only) |
+| Sanctions update | `scripts/build_sanctions_tree.py` → `scripts/build_pilot_sanctions_tree.py` | Address list → pilot tree → `Kind.Sanctions` head publication |
 | Proof generation | `packages/proof/src/` or `src/prover/` | TS (snarkjs) vs Python paths |
 | API route | `src/api/routes/` | JWT + SIWE auth required |
-| Storage layer | `src/storage/` | psycopg 3 async pools, sanctions Merkle |
-| Chain interaction | `src/chain/` | web3.py reader/writer + audit mirror |
+| Storage layer | `src/storage/` | psycopg 3 async pools, pilot records, issuance Merkle |
+| Chain interaction | `src/chain/` | pilot checkpoint / sanctions head / quorum publishers, wallet probes |
 
 ## CODE MAP
 | Symbol | Type | Location | Role |
 |--------|------|----------|------|
-| ComplianceProof | class | src/protocol/compliance_proof.py | Core proof builder (inputs → witness) |
-| HybridPayload | class | src/protocol/hybrid_payload.py | ZK proof + encrypted PII envelope |
+| PilotCompliance witness | module | src/prover/pilot_compliance.py | `PUBLIC_SIGNALS` / `PROFILE`, witness builder |
+| Pilot envelopes | module | src/sar/pilot_envelope.py | HPKE v2 recipient envelopes |
 | Database | class | src/storage/database.py | Connection pool, migrations |
-| SanctionsOracle | contract | packages/contracts/contracts/ | On-chain Merkle root storage |
-| generateProof | fn | packages/proof/src/prover.ts | snarkjs fullProve wrapper |
+| PilotCurrentRegistry | contract | packages/contracts/contracts/ | Mirrors consumed authorizations; root heads |
 | SIWEAuth | middleware | src/api/middleware/ | Sign-In with Ethereum + JWT |
 
 ## CONVENTIONS
@@ -50,16 +51,16 @@ clearproof/
 - TypeScript: strict, vitest, noEmit for typecheck in CI
 - Solidity: 0.8.24, optimizer runs=200
 - Commits: conventional (feat/fix/docs/chore)
-- Multi-chain: `make deploy NETWORK=<name>` then `make relay-sanctions`
 - Circuit artifacts: committed only from audited trusted setup; dev builds are local-only
 - PII_MASTER_KEY: required at API startup (64 hex chars or ≥32 UTF-8 bytes)
-- HKDF_SALT: required stable deployment salt at API startup; only explicit `ALLOW_INSECURE_HKDF_SALT=1` enables the historical default for disposable tests/demos
+- HKDF_SALT / ALLOW_INSECURE_HKDF_SALT: removed with the AES-256-GCM v1 envelope; HPKE v2 is the only PII envelope
 
 ## ANTI-PATTERNS (THIS PROJECT)
 - NEVER log or store raw PII outside encrypted envelope
 - ENS names are NEVER resolved for sanctions — raw hex addresses only
 - Do not edit generated pb2/pb2_grpc files in `src/protocol/bridges/`
-- Never skip sanctions oracle relay after root update — all chains must be consistent
+- Never skip pilot `Kind.Sanctions` head publication after a pilot sanctions tree rebuild
+- Never reintroduce or accept the retired legacy 16-signal profile
 - Production proving keys must come from documented multi-party ceremony
 - Release versions must match until 1.0.0: workspace packages, the Python project, lockfiles, direct `@clearproof/*` ranges, and `PROJECT_STATUS.npmVersion` and `sourceVersion` are one version. Publish that version in the package. `tests/unit/test_release_versions.py` enforces it. Do not record a corrected `npmVersion` only after the tarball is immutable.
 
@@ -71,8 +72,8 @@ npm install && uv sync --all-extras
 # Build all workspaces
 npm run build
 
-# Compile circuits (requires circom + ptau)
-bash scripts/compile_circuits.sh
+# Compile circuits and prove with UNAPPROVED dev keys (requires circom + node)
+uv run python scripts/test_development_circuits.py /absolute/new-dir --prepared-ptau <ptau>
 
 # Test layers
 npm run test:ts             # turbo (TypeScript + Hardhat workspace tests)
@@ -83,16 +84,14 @@ make test-integration
 make test-compliance
 
 # Sanctions
-make build-sanctions-tree
-make update-sanctions-oracle NETWORK=ethereum
-make relay-sanctions        # relay the committed root to all deployed chains (no rebuild)
-make refresh-and-relay-sanctions  # rebuild the tree from live feeds, then relay
+make build-sanctions-tree             # normalized address list from live feeds
+make build-pilot-sanctions-tree       # pilot raw-address tree
+make publish-pilot-sanctions-head ... # human-confirmed, once per pilot deployment
 
 # Dev API
 make dev                    # uvicorn src.api.main:app --reload
 
 # Deploy
-make deploy NETWORK=arbitrum-sepolia        # legacy 16-signal stack
 make deploy-pilot NETWORK=sepolia           # pilot contracts; testnets/local only, no mainnet override
 ```
 
@@ -109,10 +108,10 @@ If you find a defect while using or working on clearproof and you are not fixing
 7. Prefer having a person review before submitting. Do not file duplicates, and do not open issues as a side effect of unrelated tasks unless asked.
 
 ## NOTES
-- API refuses to start without valid PII_MASTER_KEY and configured HKDF_SALT (unless the explicit local-demo salt opt-in is set)
-- Circuit compilation (~5 min first run). `scripts/compile_circuits.sh` (legacy circuit only) downloads the Hermez ptau18; CI instead caches the pinned PSE `ppot_0080_17.ptau` and runs `scripts/test_development_circuits.py` for both profiles
+- API refuses to start without valid PII_MASTER_KEY
+- Circuit compilation (~5 min first run). CI caches the pinned PSE `ppot_0080_17.ptau` and runs `scripts/test_development_circuits.py` for the pilot profile
 - TRISA bridge depends on generated protobufs — regenerate via protoc if protos/ changes
-- Multi-chain deployment uses Hardhat scripts in `packages/contracts/scripts/`
+- Pilot deployment uses Hardhat scripts in `packages/contracts/scripts/` (`deploy-pilot.ts`)
 
 ## LAYOUT NOTES
 - Python package installs as `clearproof` (pyproject.toml) but source lives at `src/` with internal imports `from src.api...`, `from src.protocol...`.

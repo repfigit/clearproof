@@ -14,7 +14,7 @@ src/registry/_poseidon_native.dll
 venv/
 env/
 
-# ZK artifacts (generated — reproduce via scripts/compile_circuits.sh)
+# ZK artifacts (generated — reproduce via scripts/test_development_circuits.py)
 artifacts/
 *.ptau
 *.zkey

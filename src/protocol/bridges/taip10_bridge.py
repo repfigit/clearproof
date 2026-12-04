@@ -1,7 +1,10 @@
 """
-TAIP-10 selective disclosure bridge — maps a compliance proof to a W3C
-Verifiable Presentation containing ZK compliance proof credentials, with
+TAIP-10 selective disclosure bridge — maps an authorized pilot-transfer-v3
+receipt to a W3C Verifiable Presentation carrying non-PII proof evidence, with
 optional Ed25519 presentation signing and verification.
+
+The legacy 16-signal ComplianceProof presentation was removed with the
+retired legacy profile.
 """
 
 from __future__ import annotations
@@ -14,7 +17,6 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from src.protocol.canonical import canonical_bytes
-from src.protocol.compliance_proof import ComplianceProof
 
 __all__ = ["TAIP10Bridge"]
 
@@ -22,7 +24,7 @@ _VP_SIGNING_DOMAIN = b"clearproof/taip10-vp/v1\0"
 
 
 class TAIP10Bridge:
-    """Builds, signs and verifies TAIP-10 Verifiable Presentations for ZK compliance proofs."""
+    """Builds, signs and verifies TAIP-10 Verifiable Presentations for pilot-transfer-v3 evidence."""
 
     @staticmethod
     def _signing_bytes(presentation: dict[str, Any]) -> bytes:
@@ -62,59 +64,6 @@ class TAIP10Bridge:
             return True
         except (ValueError, TypeError, InvalidSignature):
             return False
-
-    def build_verifiable_presentation(
-        self,
-        compliance_proof: ComplianceProof,
-        originator_vasp_did: str,
-        *,
-        signing_key: Ed25519PrivateKey | None = None,
-    ) -> dict[str, Any]:
-        """Build a TAIP-10 Verifiable Presentation for a legacy 16-signal ComplianceProof."""
-        issuance_date: str = datetime.fromtimestamp(compliance_proof.proof_generated_at, tz=timezone.utc).isoformat()
-        expiration_date: str = datetime.fromtimestamp(compliance_proof.proof_expires_at, tz=timezone.utc).isoformat()
-
-        verifiable_credential: dict[str, Any] = {
-            "@context": [
-                "https://www.w3.org/2018/credentials/v1",
-                "https://tap.rsvp/taip-10/v1",
-            ],
-            "type": ["VerifiableCredential", "ZKComplianceProof"],
-            "issuer": originator_vasp_did,
-            "issuanceDate": issuance_date,
-            "expirationDate": expiration_date,
-            "credentialSubject": {
-                "proof_id": compliance_proof.proof_id,
-                "transfer_id": compliance_proof.transfer_id,
-                "groth16_proof": compliance_proof.groth16_proof,
-                "public_signals": compliance_proof.public_signals,
-                "verification_key": compliance_proof.verification_key,
-                "jurisdiction": compliance_proof.jurisdiction,
-                "amount_tier": compliance_proof.amount_tier,
-                # NOTE: sar_review_flag intentionally excluded from external VC
-                # to comply with BSA § 5318(g)(2) anti-tipping-off provisions.
-            },
-        }
-
-        presentation: dict[str, Any] = {
-            "@context": [
-                "https://www.w3.org/2018/credentials/v1",
-                "https://tap.rsvp/taip-10/v1",
-            ],
-            "type": ["VerifiablePresentation", "TravelRuleCompliance"],
-            "holder": originator_vasp_did,
-            "verifiableCredential": [verifiable_credential],
-            "proof": {
-                "type": "Ed25519Signature2020",
-                "created": issuance_date,
-                "verificationMethod": f"{originator_vasp_did}#key-1",
-                "proofPurpose": "authentication",
-                "proofValue": "",
-            },
-        }
-        if signing_key is not None:
-            return self.sign_verifiable_presentation(presentation, signing_key)
-        return presentation
 
     def build_pilot_verifiable_presentation(
         self,

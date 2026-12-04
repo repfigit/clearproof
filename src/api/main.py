@@ -21,7 +21,6 @@ from src.api.config import (
     WalletOwnershipConfig,
     build_wallet_web3,
     close_wallet_web3,
-    legacy_api_enabled,
 )
 from src.api.middleware.body_limit import RequestBodyLimitMiddleware
 from src.api.routes.admin_api_keys import router as admin_api_keys_router
@@ -30,17 +29,15 @@ from src.api.routes.audit import router as audit_router
 from src.api.routes.auth import router as auth_router
 from src.api.routes.authorization import router as authorization_router
 from src.api.routes.bilateral import router as bilateral_router
-from src.api.routes.credential import router as credential_router
 from src.api.routes.custody import router as custody_router
 from src.api.routes.discovery import HpkePublicKeyCache
 from src.api.routes.discovery import router as discovery_router
 from src.api.routes.enrollment import router as enrollment_router
 from src.api.routes.events import router as events_router
 from src.api.routes.fireblocks import router as fireblocks_router
-from src.api.routes.health import health_only_router, metrics_router
+from src.api.routes.health import router as health_router
 from src.api.routes.pilot_proof import router as pilot_proof_router
 from src.api.routes.policy import router as policy_router
-from src.api.routes.proof import router as proof_router
 from src.api.routes.proof_jobs import router as proof_jobs_router
 from src.api.routes.readiness import router as readiness_router
 from src.api.routes.roots_quorum import router as roots_quorum_router
@@ -63,7 +60,6 @@ from src.api.target_configuration import (
     load_operator_runtimes,
 )
 from src.auth.siwe_auth import SIWEAuth
-from src.sar.encryption import hkdf_salt
 from src.services.proving_configuration import load_proving_targets
 from src.storage.api_state import PostgresRateLimitStore
 from src.storage.database import Database
@@ -102,10 +98,6 @@ async def lifespan(app: FastAPI):
             "Provide either exactly 64 hex characters (32 bytes decoded) "
             "or a value that is at least 32 bytes when UTF-8 encoded."
         )
-
-    # Validate before connecting storage or entering serving state, even when
-    # the preferred envelope path is HPKE: legacy derivation remains available.
-    hkdf_salt()
 
     # Derive the advertised HPKE key once here; requests only read the cache.
     # Unset keys are allowed (discovery answers 503), invalid keys stop startup.
@@ -305,11 +297,7 @@ def create_app() -> FastAPI:
     # Added last so it is outermost: oversized bodies are refused before anything reads them.
     app.add_middleware(RequestBodyLimitMiddleware)
 
-    app.include_router(health_only_router)
-    if legacy_api_enabled():
-        app.include_router(proof_router)
-        app.include_router(credential_router)
-        app.include_router(metrics_router)
+    app.include_router(health_router)
     app.include_router(readiness_router)
     app.include_router(auth_router)
     app.include_router(discovery_router)

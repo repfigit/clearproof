@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Build the pilot-transfer-v3 raw-address sanctions tree (``PilotSanctionsTree``).
 
-The legacy ``build_sanctions_tree.py`` feeds only the 16-signal ``SanctionsOracle``
-path. This script derives the pilot tree (depth 20, key-sorted raw EVM addresses
+``build_sanctions_tree.py`` fetches and normalizes the feeds into an address list.
+This script derives the pilot tree (depth 20, key-sorted raw EVM addresses
 between the ``0`` and ``2^160`` sentinels) from the same normalized feed output,
 reusing that script's fetchers and ``normalize_address``. ENS names are never
 resolved: only raw hex addresses become leaves.
 
 Inputs (choose one):
     default            ``artifacts/sanctions_tree.json`` written by build_sanctions_tree.py
-    --input PATH       another legacy tree artifact (uses its ``sorted_addresses``)
-    --fetch            fetch OFAC/EU feeds directly with the legacy fetchers
-    --fetch --offline  only the legacy hardcoded OFAC addresses (development)
+    --input PATH       another address-list artifact (uses its ``sorted_addresses``)
+    --fetch            fetch OFAC/EU feeds directly with the build_sanctions_tree.py fetchers
+    --fetch --offline  only the hardcoded OFAC addresses (development)
 
 Output: ``artifacts/pilot_sanctions_tree.json`` with the root, source digest and the
 full sorted address list, so an auditor can rebuild the tree and check ordering:
@@ -37,58 +37,58 @@ import httpx
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from scripts import build_sanctions_tree as legacy  # noqa: E402
+from scripts import build_sanctions_tree as feeds  # noqa: E402
 from src.registry.pilot_sanctions import PilotSanctionsTree  # noqa: E402
 
 # Increment on any change to input selection, normalization or artifact layout.
-BUILD_SCRIPT_VERSION = "1.1.0"  # 1.1.0: feed-failure abort and address-count floor
-DEFAULT_INPUT = legacy.OUTPUT_PATH
-DEFAULT_OUTPUT = os.path.join(legacy.ARTIFACTS_DIR, "pilot_sanctions_tree.json")
+BUILD_SCRIPT_VERSION = "1.2.0"  # 1.2.0: reads the address-list artifact (old tree removed)
+DEFAULT_INPUT = feeds.OUTPUT_PATH
+DEFAULT_OUTPUT = os.path.join(feeds.ARTIFACTS_DIR, "pilot_sanctions_tree.json")
 
 
 def canonical_addresses(raw: list[str]) -> list[str]:
-    """Normalize with the legacy rules, dedupe and reject anything not a nonzero raw address."""
+    """Normalize with the feed rules, dedupe and reject anything not a nonzero raw address."""
     if type(raw) is not list or any(type(address) is not str for address in raw):
         raise ValueError("Expected a list of address strings")
-    normalized = sorted({legacy.normalize_address(address) for address in raw})
+    normalized = sorted({feeds.normalize_address(address) for address in raw})
     for address in normalized:
         # Raises for non-hex or zero addresses; the pilot tree has no name resolution path.
         PilotSanctionsTree.address_key(address)
     return normalized
 
 
-def load_legacy_artifact(path: str) -> tuple[list[str], dict[str, Any]]:
+def load_address_list(path: str) -> tuple[list[str], dict[str, Any]]:
     with open(path, "rb") as handle:
         raw = handle.read()
     data = json.loads(raw)
     addresses = data.get("sorted_addresses") if type(data) is dict else None
     if type(addresses) is not list:
-        raise ValueError("Legacy sanctions artifact has no sorted_addresses list")
+        raise ValueError("Sanctions address list has no sorted_addresses list")
     manifest = data.get("source_manifest") or {}
     if manifest.get("normalization_spec", {}).get("ens_resolution", "never") != "never":
-        raise ValueError("Legacy sanctions artifact was not built from raw addresses only")
+        raise ValueError("Sanctions address list was not built from raw addresses only")
     return addresses, {
-        "kind": "legacy-sanctions-tree",
-        "path": os.path.relpath(path, legacy.PROJECT_ROOT),
+        "kind": "sanctions-address-list",
+        "path": os.path.relpath(path, feeds.PROJECT_ROOT),
         "sha256": hashlib.sha256(raw).hexdigest(),
-        "legacy_root": data.get("root"),
-        "legacy_build_script_version": manifest.get("build_script_version"),
+        "address_list_digest": data.get("address_list_digest"),
+        "feed_build_script_version": manifest.get("build_script_version"),
         "fetch_timestamp": manifest.get("fetch_timestamp"),
         "sources": manifest.get("sources"),
     }
 
 
 async def fetch_addresses(offline: bool) -> tuple[list[str], dict[str, Any]]:
-    addresses = list(legacy.KNOWN_OFAC_ADDRESSES)
+    addresses = list(feeds.KNOWN_OFAC_ADDRESSES)
     sources: dict[str, Any] = {"hardcoded_ofac": {"addresses_found": len(addresses)}}
     if not offline:
         async with httpx.AsyncClient(
             headers={"User-Agent": "clearproof-sanctions-fetcher/1.0"}, follow_redirects=True
         ) as client:
             for name, fetcher in (
-                ("ofac_sdn_xml", legacy.fetch_ofac_sdn_xml),
-                ("ofac_consolidated_xml", legacy.fetch_ofac_consolidated_xml),
-                ("eu_sanctions_xml", legacy.fetch_eu_sanctions_xml),
+                ("ofac_sdn_xml", feeds.fetch_ofac_sdn_xml),
+                ("ofac_consolidated_xml", feeds.fetch_ofac_consolidated_xml),
+                ("eu_sanctions_xml", feeds.fetch_eu_sanctions_xml),
             ):
                 found, metadata = await fetcher(client)
                 addresses.extend(found)
@@ -100,14 +100,14 @@ async def fetch_addresses(offline: bool) -> tuple[list[str], dict[str, Any]]:
     }
 
 
-# Same floor as scripts/sanctions_tree_diff.py applies to the legacy tree.
+# Same floor as scripts/sanctions_tree_diff.py applies to the feed address list.
 MAX_ADDRESS_DROP_FRACTION = 0.5
 
 
 def failed_sources(provenance: dict[str, Any]) -> list[str]:
     """Names of feed sources that did not fetch cleanly.
 
-    The legacy fetchers record failures in metadata instead of raising, so a feed
+    The feed fetchers record failures in metadata instead of raising, so a feed
     outage would otherwise yield a silently smaller tree.
     """
     sources = provenance.get("sources") or {}
@@ -148,7 +148,7 @@ def build_artifact(raw: list[str], provenance: dict[str, Any]) -> dict[str, Any]
         "ens_resolution": "never",
         "build": {
             "script_version": BUILD_SCRIPT_VERSION,
-            "script_sha256": legacy.sha256_file(os.path.abspath(__file__)),
+            "script_sha256": feeds.sha256_file(os.path.abspath(__file__)),
             "built_at": datetime.now(timezone.utc).isoformat(),
         },
         "input": provenance,
@@ -162,8 +162,10 @@ def verify_artifact(path: str) -> PilotSanctionsTree:
 
 async def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the pilot raw-address sanctions tree")
-    parser.add_argument("--input", default=DEFAULT_INPUT, help="Legacy sanctions tree artifact to derive from")
-    parser.add_argument("--fetch", action="store_true", help="Fetch feeds directly with the legacy fetchers")
+    parser.add_argument("--input", default=DEFAULT_INPUT, help="Sanctions address-list artifact to derive from")
+    parser.add_argument(
+        "--fetch", action="store_true", help="Fetch feeds directly with the build_sanctions_tree.py fetchers"
+    )
     parser.add_argument("--offline", action="store_true", help="With --fetch: hardcoded addresses only")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="Pilot artifact path to write or verify")
     parser.add_argument("--verify", action="store_true", help="Rebuild the output artifact and check it")
@@ -186,7 +188,7 @@ async def main(argv: list[str] | None = None) -> int:
     if args.fetch:
         raw, provenance = await fetch_addresses(args.offline)
     else:
-        raw, provenance = load_legacy_artifact(args.input)
+        raw, provenance = load_address_list(args.input)
     failed = failed_sources(provenance)
     if failed:
         print(f"FAIL: sanctions feed(s) did not fetch cleanly: {', '.join(failed)}; nothing written", file=sys.stderr)

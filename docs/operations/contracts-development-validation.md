@@ -1,5 +1,11 @@
 # Contract development validation and legacy deployment preparation
 
+> **Retired (December 2026):** the legacy 16-signal profile described here was
+> retired and removed (circuit, contracts, scripts, routes, SDK/CLI paths and
+> vectors). It was unsound against an untrusted prover: the wallet hash and amount
+> were free private inputs, and the credential circuit had no issuance-tree check.
+> This document is kept as a historical record only; its commands no longer exist.
+
 The pilot eight-signal verifier and legacy sixteen-signal registry flow use
 separate artifacts. Select complete, matching bundles explicitly:
 

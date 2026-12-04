@@ -34,9 +34,8 @@ gates. Local simulation is not evidence of customer adoption or live interoperab
 ## Start from a source checkout
 
 Start with [the two onboarding paths](docs/operations/onboarding.md): a Node-only
-real-proof inspection with a tamper case, or the complete current pilot with
-preflight and recovery. The quick example uses a historical legacy development
-fixture whose threshold policy deliberately rejects it.
+synthetic sandbox with a tamper case, or the complete current pilot with
+preflight and recovery.
 
 With Docker, one command builds development keys and runs the complete pilot
 acceptance without installing the prerequisites on the host; see the
@@ -101,32 +100,37 @@ mirror already-consumed receipts under source-validated publisher checkpoints.
 Read-only inspection and observation cannot consume an authorization. See the
 [current registry boundary](docs/internal/PILOT_CURRENT_REGISTRY.md).
 
-The older `compliance.circom` **16-signal** profile remains a separate legacy demo
-and parity path. Its public outputs include amount-tier/SAR metadata. Never select
-artifacts by signal count alone or reinterpret legacy proofs as current pilot
-authorization. All current artifact manifests retain development assurance;
-production configuration rejects unapproved keys.
+The older `compliance.circom` **16-signal** legacy profile has been **retired and
+removed** from source, together with its contracts (`ComplianceRegistry`, legacy
+`Groth16Verifier`, `SanctionsOracle` and relay), the `/proof/*`, `/credential/*`
+and `/metrics` API routes, and its SDK and CLI paths. It was unsound against an
+untrusted prover: `wallet_address_hash` and `actual_amount` were free private
+inputs, so the sanctions check and the amount tier / SAR flag were prover-chosen,
+and its credential circuit had no issuance-tree check, so anyone could mint a
+credential. Never accept a legacy proof as evidence. All current artifact
+manifests retain development assurance; production configuration rejects
+unapproved keys.
 
 ## Packages and deployments
 
 | Public npm package | Checked version | Availability |
 | --- | --- | --- |
-| [@clearproof/proof](https://www.npmjs.com/package/@clearproof/proof) | 0.10.0 | Pure-TS `pilot-transfer-v3` & offline evidence verifiers, pilot API clients and legacy SDK; signed provenance. Proving still requires matching artifacts |
+| [@clearproof/proof](https://www.npmjs.com/package/@clearproof/proof) | 0.10.0 | Pure-TS `pilot-transfer-v3` & offline evidence verifiers, pilot API clients (the published 0.10.0 tarball still contains the retired legacy SDK; source no longer does); signed provenance. Proving still requires matching artifacts |
 | [@clearproof/cli](https://www.npmjs.com/package/@clearproof/cli) | 0.10.0 | `npm install @clearproof/cli`; includes `sandbox`, `verify-pack` and `report`; signed provenance |
 | [@clearproof/content](https://www.npmjs.com/package/@clearproof/content) | 0.10.0 | Documentation used by the CLI |
 | [@clearproof/contracts](https://www.npmjs.com/package/@clearproof/contracts) | 0.10.0 | Solidity sources and ABIs, including the pilot contracts; signed provenance. Not a deployment |
-| [@clearproof/circuits](https://www.npmjs.com/package/@clearproof/circuits) | 0.10.0 | Circom sources for `pilot-transfer-v3` and the legacy circuit; source only, no artifacts or keys; signed provenance |
+| [@clearproof/circuits](https://www.npmjs.com/package/@clearproof/circuits) | 0.10.0 | Circom sources for `pilot-transfer-v3` (the published 0.10.0 tarball still contains the retired legacy circuit; source no longer does); source only, no artifacts or keys; signed provenance |
 
 Recorded Sepolia addresses are in the [deployment manifest](packages/contracts/deployments/sepolia.json)
 and [public contract documentation](apps/docs/app/docs/contracts/page.mdx).
-They are historical test deployments, not evidence that the current profile is
+They are historical test deployments of the retired legacy contracts, not evidence that the current profile is
 deployed or independently reviewed. Local acceptance makes no shared-network
 transaction or production fund movement.
 
 ## Development and next steps
 
 `make test` runs Python tests. `npm run test:ts` runs uncached workspace tests;
-provide both development artifact directories and the selected Python executable
+provide the pilot development artifact directory and the selected Python executable
 as documented to include all contract cases. `npm run build` builds the workspaces.
 CI commands are maintained in [.github/workflows/ci.yml](.github/workflows/ci.yml);
 local results do not assert remote CI success.

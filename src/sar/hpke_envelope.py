@@ -1,8 +1,8 @@
 """
 HPKE (RFC 9180) envelope encryption for counterparty PII payloads — v2 format.
 
-Replaces the shared-master-key AES-256-GCM model (``src/sar/encryption.py``,
-v1) for counterparty-decryptable PII: each VASP holds an X25519 keypair and
+This is the only envelope for counterparty-decryptable PII (the shared-master-key
+AES-256-GCM v1 model was removed): each VASP holds an X25519 keypair and
 publishes the public key; the originator seals envelopes to the beneficiary's
 public key. Compromise of one VASP's key exposes only that VASP's envelopes,
 and envelope key rotation is per-VASP rather than global.

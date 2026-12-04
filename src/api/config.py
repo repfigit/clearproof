@@ -133,7 +133,7 @@ def get_auth_config(request: Optional[Request] = None) -> AuthConfig:
 
     During normal serving, lifespan populates ``app.state.auth_config``. When a
     bare ``FastAPI()`` or synthetic ``Request`` is used without lifespan, this
-    falls back to the legacy module-level settings in ``src.api.middleware.auth``
+    falls back to the module-level settings in ``src.api.middleware.auth``
     and static API-key scope env vars (never raising ``AttributeError``).
     """
     state = _request_app_state(request)
@@ -458,34 +458,6 @@ def get_fireblocks_config(request: Request) -> Optional[FireblocksConfig]:
     config = FireblocksConfig.from_env()
     state.fireblocks_config = config
     return config
-
-
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
-_FALSY = frozenset({"0", "false", "no", "off"})
-
-
-def legacy_api_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Return whether legacy routers (``/proof/*``, ``/credential/*``, ``/metrics``) are mounted.
-
-    Reads ``CLEARPROOF_ENABLE_LEGACY_API``:
-    - Explicit truthy (``1``/``true``/``yes``/``on``) enables legacy routers.
-    - Explicit falsy (``0``/``false``/``no``/``off``) disables legacy routers.
-    - Unset (or blank) defaults to disabled in every profile. The legacy
-      16-signal routes do not enforce tenant-scoped authorization the way the
-      pilot routes do, and legacy proofs carry no sanctions or amount-tier
-      guarantee against an untrusted prover, so they must be opted into.
-    - Any other value raises ``ValueError`` (fail closed).
-    """
-    source = os.environ if env is None else env
-    raw = source.get("CLEARPROOF_ENABLE_LEGACY_API")
-    if raw is None or not raw.strip():
-        return False
-    normalized = raw.strip().lower()
-    if normalized in _TRUTHY:
-        return True
-    if normalized in _FALSY:
-        return False
-    raise ValueError("CLEARPROOF_ENABLE_LEGACY_API must be a boolean flag (0/1/false/true)")
 
 
 DEFAULT_WALLET_RPC_TIMEOUT_SECONDS = 10.0

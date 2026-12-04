@@ -40,25 +40,10 @@ async def test_valid_keys_support_in_memory_lifecycle(module, monkeypatch, key, 
     assert key not in caplog.text
 
 
-@pytest.mark.parametrize("salt", [None, "", "  "])
-async def test_missing_salt_blocks_startup_before_database_connection(module, monkeypatch, salt):
-    if salt is None:
-        monkeypatch.delenv("HKDF_SALT", raising=False)
-    else:
-        monkeypatch.setenv("HKDF_SALT", salt)
-    monkeypatch.delenv("ALLOW_INSECURE_HKDF_SALT", raising=False)
-    monkeypatch.setenv("DATABASE_URL", "configured")
-    factory = Mock()
-    monkeypatch.setattr(module, "Database", factory)
-    with pytest.raises(RuntimeError, match="HKDF_SALT is required"):
-        async with module.lifespan(module.create_app()):
-            pytest.fail("missing salt reached serving state")
-    factory.assert_not_called()
-
-
-async def test_explicit_local_demo_opt_in_allows_startup_without_salt(module, monkeypatch):
+async def test_removed_hkdf_salt_is_not_required_for_startup(module, monkeypatch):
+    """HKDF_SALT only salted the removed AES-256-GCM v1 envelope; startup no longer reads it."""
     monkeypatch.delenv("HKDF_SALT", raising=False)
-    monkeypatch.setenv("ALLOW_INSECURE_HKDF_SALT", "1")
+    monkeypatch.delenv("ALLOW_INSECURE_HKDF_SALT", raising=False)
     app = module.create_app()
     async with module.lifespan(app):
         assert app.state.db is None

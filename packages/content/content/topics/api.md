@@ -68,18 +68,15 @@ Current pilot pairing is capped at two active Node processes per Python process,
 
 The extension circuit is staged; no deployed verifier accepts it. See the [wallet ownership guide](https://github.com/repfigit/clearproof/blob/main/docs/internal/WALLET_OWNERSHIP.md).
 
-## Shared and legacy routes
+## Shared routes
 
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | Process liveness, not pilot readiness |
-| `GET /metrics` | Operational counters |
 | `GET /.well-known/clearproof.json` | Discovery metadata: exact `did:web` identity and HPKE key |
 | `GET /auth/nonce`, `POST /auth/verify` | SIWE challenge and verification |
-| `POST /credential/issue`, `POST /credential/revoke` | Legacy development credentials |
-| `POST /proof/generate`, `POST /proof/verify` | Legacy 16-signal demo proof generation and verification |
 
-The legacy routes serve the demo profile. A legacy proof is never current pilot authorization.
+The legacy 16-signal routes (`/proof/generate`, `/proof/verify`, `/credential/*`, `/metrics`) were removed when the legacy profile was retired as unsound against an untrusted prover.
 
 ## Limits
 

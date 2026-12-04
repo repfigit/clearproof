@@ -65,9 +65,9 @@ describe('packaged documentation commands', () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
   it.each([
-    ['is_compliant', 'yes (public output)'],
-    ['credential_nullifier', 'no (public input)'],
-  ])('explains %s using the packaged signal definition', async (name, expectedOutput) => {
+    ['authorization_nullifier', '#3'],
+    ['domain_registry', '#7'],
+  ])('explains %s using the packaged pilot-transfer-v3 signal definition', async (name, expectedOutput) => {
     const { explainCommand } = await import('../src/commands/explain.js');
     await explainCommand.parseAsync([name], { from: 'user' });
     expect(printed()).toContain(name);
@@ -82,7 +82,8 @@ describe('packaged documentation commands', () => {
       .rejects.toThrow('synthetic process exit');
     expect(rejected()).toContain('Unknown signal: unknown-synthetic-signal');
     expect(rejected()).toContain('Available signals:');
-    expect(rejected()).toContain('credential_nullifier');
+    expect(rejected()).toContain('authorization_nullifier');
+    expect(rejected()).not.toContain('is_compliant');
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 });

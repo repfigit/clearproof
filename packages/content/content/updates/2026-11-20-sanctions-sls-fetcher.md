@@ -13,6 +13,8 @@ status: approved
 summary: OFAC's retired consolidated CSV is replaced by the Sanctions List Service CONS_ADVANCED.XML fetcher, and the legacy sanctions tree is now built at the depth the legacy circuit actually pins (20, not the auto-sized 8).
 ---
 
+> **Update (December 2026):** the legacy 16-signal profile has since been retired and removed, including `ComplianceRegistry`, `SanctionsOracle` and the legacy circuit. The legacy tree and its `--depth 20` option were removed with it; the build script now writes only a normalized address list. The text below is kept as written for its source commit.
+
 Two fixes landed this week in the sanctions data pipeline that feeds the
 Merkle root behind proof checks.
 

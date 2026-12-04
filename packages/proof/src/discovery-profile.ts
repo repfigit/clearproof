@@ -18,8 +18,6 @@ export interface ClearproofDiscoveryInfo {
   vasp: { did: string; name?: string; jurisdiction?: string };
   clearproof: {
     endpoint: string;
-    /** Legacy field is informational only; never used as an HPKE key. */
-    publicKey?: string;
     hpkePublicKey: string;
     hpkeKeyId: string;
     hpkeKeyPurpose: 'pii-envelope-v2';
