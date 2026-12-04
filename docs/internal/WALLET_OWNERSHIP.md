@@ -51,12 +51,18 @@ const message = walletOwnershipSigningMessage(response.challenge, {
   credential: expectedEnrollment.credential,
   chainId,
   registryAddress,
+  siweDomain, // required for v2 challenges: the operator's PILOT_SIWE_DOMAIN, from your own config
+  // siweResource defaults to `urn:clearproof:credential:<credential_nonce>`
 });
 const signature = await signer.signMessage(message); // signer supplied by the wallet
 ```
 
 Never populate the expected context by copying fields from an untrusted challenge.
-The helper returns text; it never receives a private key or submits a transaction.
+For v2 challenges the helper refuses to render unless the server's `siwe_domain`
+equals `expected.siweDomain` and `siwe_resource` equals `expected.siweResource`
+(default `urn:clearproof:credential:<credential_nonce>`), and it rejects any C0/C1
+control character or U+2028/U+2029 in either field, so a server cannot inject
+extra lines into the EIP-4361 text. The helper returns text; it never receives a private key or submits a transaction.
 Its message matches the Python server byte for byte through shared test vectors
 (`tests/vectors/wallet-ownership/challenge.json` and `challenge-v2.json`).
 Message preparation tolerates 30 seconds of client clock skew in either direction;

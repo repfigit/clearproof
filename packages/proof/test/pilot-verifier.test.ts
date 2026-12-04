@@ -12,6 +12,7 @@ import {
   computeWormEntryHash,
   containsForbiddenSupervisorKeys,
   parsePilotPublicSignals,
+  pilotVerificationKeySha256,
   recordDigest,
   verifyBilateralRequestOffline,
   verifyBilateralResponseOffline,
@@ -19,6 +20,7 @@ import {
   verifySupervisorPackOffline,
   verifyWormCheckpointOffline,
   wormCheckpointKeyId,
+  type PilotVerifyOptions,
 } from '../src/index.js';
 
 function newEd25519Key() {
@@ -43,6 +45,24 @@ const VALID_SIGNALS = [
   '11155111', // domain_chain_id
   String(BigInt('0x1111111111111111111111111111111111111111')), // domain_registry
 ];
+
+// snarkjs-shaped Groth16/BN254 verification key for 8 public inputs (values are placeholders; pairing is mocked).
+const VKEY = {
+  protocol: 'groth16',
+  curve: 'bn128',
+  nPublic: 8,
+  vk_alpha_1: ['1', '2', '1'],
+  vk_beta_2: [['1', '2'], ['3', '4'], ['1', '0']],
+  vk_gamma_2: [['5', '6'], ['7', '8'], ['1', '0']],
+  vk_delta_2: [['9', '10'], ['11', '12'], ['1', '0']],
+  IC: Array.from({ length: 9 }, (_, i) => [String(i + 1), String(i + 2), '1']),
+};
+
+const CONTEXT: PilotVerifyOptions = {
+  now: 1760000100,
+  expectedChainId: 11155111,
+  expectedRegistry: '0x1111111111111111111111111111111111111111',
+};
 
 describe('pure-TS pilot-transfer-v3 proof verifier', () => {
   afterEach(() => {
@@ -82,39 +102,146 @@ describe('pure-TS pilot-transfer-v3 proof verifier', () => {
   });
 
   it('rejects malformed proof inputs before invoking snarkjs', async () => {
-    expect((await verifyPilotProof({}, ['1'], {})).rejectionReasons).toEqual(['invalid_signal_count']);
-    expect((await verifyPilotProof({}, 'not-array', {})).rejectionReasons).toEqual(['invalid_signal_count']);
-    expect((await verifyPilotProof({}, ['01', ...VALID_SIGNALS.slice(1)], {})).rejectionReasons).toEqual([
+    expect((await verifyPilotProof({}, ['1'], VKEY, CONTEXT)).rejectionReasons).toEqual(['invalid_signal_count']);
+    expect((await verifyPilotProof({}, 'not-array', VKEY, CONTEXT)).rejectionReasons).toEqual(['invalid_signal_count']);
+    expect((await verifyPilotProof({}, ['01', ...VALID_SIGNALS.slice(1)], VKEY, CONTEXT)).rejectionReasons).toEqual([
       'malformed_public_signals',
     ]);
     const badBound = [...VALID_SIGNALS];
     badBound[7] = String(1n << 160n);
-    expect((await verifyPilotProof({}, badBound, {})).rejectionReasons).toEqual(['invalid_signal_bounds']);
-    expect((await verifyPilotProof(null, VALID_SIGNALS, {})).rejectionReasons).toEqual(['invalid_proof_or_vkey']);
-    expect((await verifyPilotProof({}, VALID_SIGNALS, null)).rejectionReasons).toEqual(['invalid_proof_or_vkey']);
+    expect((await verifyPilotProof({}, badBound, VKEY, CONTEXT)).rejectionReasons).toEqual(['invalid_signal_bounds']);
+    expect((await verifyPilotProof(null, VALID_SIGNALS, VKEY, CONTEXT)).rejectionReasons).toEqual(['invalid_proof_or_vkey']);
+    expect((await verifyPilotProof({}, VALID_SIGNALS, null, CONTEXT)).rejectionReasons).toEqual(['invalid_proof_or_vkey']);
     expect(groth16Verify).not.toHaveBeenCalled();
+  });
+
+  it('rejects verification keys that are not a Groth16/BN254 key with 8 public inputs', async () => {
+    groth16Verify.mockResolvedValue(true);
+    const badKeys: Record<string, unknown>[] = [
+      {},
+      { protocol: 'groth16' },
+      { ...VKEY, protocol: 'plonk' },
+      { ...VKEY, curve: 'bls12381' },
+      { ...VKEY, nPublic: 16 },
+      { ...VKEY, nPublic: '8' },
+      { ...VKEY, IC: VKEY.IC.slice(0, 8) },
+      { ...VKEY, IC: 'not-an-array' },
+    ];
+    for (const key of badKeys) {
+      const result = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, key, CONTEXT);
+      expect(result.valid).toBe(false);
+      expect(result.proofValid).toBe(false);
+      expect(result.rejectionReasons).toEqual(['invalid_vkey_shape']);
+    }
+    expect(groth16Verify).not.toHaveBeenCalled();
+  });
+
+  it('pins the verification key by canonical JSON SHA-256 when expectedVkeySha256 is supplied', async () => {
+    groth16Verify.mockResolvedValue(true);
+    const pin = pilotVerificationKeySha256(VKEY);
+    expect(pin).toBe(createHash('sha256').update(canonicalBytes(VKEY)).digest('hex'));
+    expect(pin).toMatch(/^[0-9a-f]{64}$/);
+
+    const pinned = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, expectedVkeySha256: pin });
+    expect(pinned.valid).toBe(true);
+    const upper = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+      ...CONTEXT,
+      expectedVkeySha256: pin.toUpperCase(),
+    });
+    expect(upper.valid).toBe(true);
+    expect(groth16Verify).toHaveBeenCalledTimes(2);
+
+    const otherKey = { ...VKEY, IC: [...VKEY.IC.slice(0, 8), ['9', '9', '1']] };
+    const swapped = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, otherKey, { ...CONTEXT, expectedVkeySha256: pin });
+    expect(swapped).toMatchObject({ valid: false, proofValid: false, rejectionReasons: ['vkey_mismatch'] });
+
+    const notString = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+      ...CONTEXT,
+      expectedVkeySha256: 42 as unknown as string,
+    });
+    expect(notString.rejectionReasons).toEqual(['vkey_mismatch']);
+
+    // A key that cannot be canonically encoded (non-ASCII string) can never match a pin.
+    const unencodable = { ...VKEY, note: 'café' };
+    const unencodableResult = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, unencodable, {
+      ...CONTEXT,
+      expectedVkeySha256: pin,
+    });
+    expect(unencodableResult.rejectionReasons).toEqual(['vkey_mismatch']);
+    expect(groth16Verify).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed when the clock, expected chain id, or expected registry is missing or malformed', async () => {
+    groth16Verify.mockResolvedValue(true);
+    const missingAll = await verifyPilotProof(
+      { pi_a: [] },
+      VALID_SIGNALS,
+      VKEY,
+      {} as unknown as PilotVerifyOptions,
+    );
+    expect(missingAll.valid).toBe(false);
+    expect(missingAll.proofValid).toBe(true);
+    expect(missingAll.rejectionReasons).toEqual(['missing_now', 'missing_expected_chain_id', 'missing_expected_registry']);
+
+    const noOptions = await (verifyPilotProof as (...args: unknown[]) => ReturnType<typeof verifyPilotProof>)(
+      { pi_a: [] },
+      VALID_SIGNALS,
+      VKEY,
+    );
+    expect(noOptions.rejectionReasons).toEqual(['missing_now', 'missing_expected_chain_id', 'missing_expected_registry']);
+
+    const { now: _now, ...withoutNow } = CONTEXT;
+    expect((await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, withoutNow as PilotVerifyOptions)).rejectionReasons)
+      .toEqual(['missing_now']);
+    const { expectedChainId: _chain, ...withoutChain } = CONTEXT;
+    expect((await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, withoutChain as PilotVerifyOptions)).rejectionReasons)
+      .toEqual(['missing_expected_chain_id']);
+    const { expectedRegistry: _registry, ...withoutRegistry } = CONTEXT;
+    expect((await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, withoutRegistry as PilotVerifyOptions)).rejectionReasons)
+      .toEqual(['missing_expected_registry']);
+
+    for (const expectedChainId of [0, -1, 1.5, Number.NaN, '11155111']) {
+      const r = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+        ...CONTEXT,
+        expectedChainId: expectedChainId as number,
+      });
+      expect(r.rejectionReasons).toEqual(['invalid_expected_chain_id']);
+    }
+    for (const expectedRegistry of ['', '0x1111', '1111111111111111111111111111111111111111', 7]) {
+      const r = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+        ...CONTEXT,
+        expectedRegistry: expectedRegistry as string,
+      });
+      expect(r.rejectionReasons).toEqual(['invalid_expected_registry']);
+    }
+    // Mixed-case (EIP-55) registry addresses are accepted.
+    const lettered = [...VALID_SIGNALS];
+    lettered[7] = String(BigInt('0xabcdefabcdefabcdefabcdefabcdefabcdefabcd'));
+    const checksummed = await verifyPilotProof({ pi_a: [] }, lettered, VKEY, {
+      ...CONTEXT,
+      expectedRegistry: '0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD',
+    });
+    expect(checksummed.valid).toBe(true);
   });
 
   it('verifies valid proofs and enforces every domain, lifetime, root, and nullifier check', async () => {
     groth16Verify.mockResolvedValue(true);
 
-    const ok = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, {
-      expectedChainId: 11155111,
-      expectedRegistry: '0x1111111111111111111111111111111111111111',
+    const ok = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+      ...CONTEXT,
       expectedSanctionsRoot: '888888888',
       expectedAuthorizedIssuerRoot: '999999999',
       expectedProjectionCommitment: '12345678901234567890',
-      now: 1760000100,
     });
     expect(ok.valid).toBe(true);
     expect(ok.proofValid).toBe(true);
     expect(ok.rejectionReasons).toEqual([]);
 
-    const nanClock = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, { now: Number.NaN });
+    const nanClock = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: Number.NaN });
     expect(nanClock.valid).toBe(false);
-    expect(nanClock.rejectionReasons).toContain('invalid_now');
+    expect(nanClock.rejectionReasons).toEqual(['invalid_now']);
 
-    const mismatch = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, {
+    const mismatch = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
       expectedChainId: 1,
       expectedRegistry: '0x2222222222222222222222222222222222222222',
       expectedSanctionsRoot: '1',
@@ -132,14 +259,14 @@ describe('pure-TS pilot-transfer-v3 proof verifier', () => {
       'projection_commitment_mismatch',
     ]);
 
-    const early = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, { now: 1759999999 });
-    expect(early.rejectionReasons).toContain('proof_not_yet_valid');
+    const early = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: 1759999999 });
+    expect(early.rejectionReasons).toEqual(['proof_not_yet_valid']);
 
     const badWindowSignals = [...VALID_SIGNALS];
     badWindowSignals[3] = '0';
     badWindowSignals[5] = '1760000999';
     groth16Verify.mockResolvedValue(false);
-    const badAll = await verifyPilotProof({ pi_a: [] }, badWindowSignals, { protocol: 'groth16' });
+    const badAll = await verifyPilotProof({ pi_a: [] }, badWindowSignals, VKEY, CONTEXT);
     expect(badAll.valid).toBe(false);
     expect(badAll.rejectionReasons).toEqual(['groth16_invalid', 'zero_nullifier', 'invalid_proof_window']);
 
@@ -147,11 +274,11 @@ describe('pure-TS pilot-transfer-v3 proof verifier', () => {
     zeroEval[4] = '0';
     zeroEval[5] = '100';
     groth16Verify.mockResolvedValue(true);
-    expect((await verifyPilotProof({}, zeroEval, {})).rejectionReasons).toContain('invalid_proof_window');
+    expect((await verifyPilotProof({}, zeroEval, VKEY, CONTEXT)).rejectionReasons).toContain('invalid_proof_window');
 
     const invertedWindow = [...VALID_SIGNALS];
     invertedWindow[5] = '1760000000';
-    expect((await verifyPilotProof({}, invertedWindow, {})).rejectionReasons).toContain('invalid_proof_window');
+    expect((await verifyPilotProof({}, invertedWindow, VKEY, CONTEXT)).rejectionReasons).toContain('invalid_proof_window');
   });
 });
 

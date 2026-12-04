@@ -466,6 +466,27 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
         .reasons,
     ).toEqual(['insufficient_quorum']);
 
+    // signed_at is outside the signature: authority validity uses the signed snapshot issued_at.
+    const issuedAt = (bundles[0].snapshot as { issued_at: number }).issued_at;
+    const lateAuthPolicy = structuredClone(basePolicy) as { authorities: Array<Record<string, unknown>> };
+    lateAuthPolicy.authorities[1].not_before = issuedAt + 5; // op2 activated after the snapshot was issued
+    const forgedSignedAt = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
+    forgedSignedAt.attestations[1].signed_at = issuedAt + 50; // forged into op2's window
+    const lateRes = await verifyRootQuorumInBrowser(
+      JSON.stringify(forgedSignedAt),
+      JSON.stringify(lateAuthPolicy),
+      q.referenceNow,
+    );
+    expect(lateRes.reasons).toEqual(['insufficient_quorum']);
+    expect(lateRes.valid_signers).toBe(1);
+    for (const signedAt of [0, q.referenceNow + 999_999]) {
+      const rewritten = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
+      for (const att of rewritten.attestations) att.signed_at = signedAt;
+      const res = await verifyRootQuorumInBrowser(JSON.stringify(rewritten), q.policyJson, q.referenceNow);
+      expect(res.valid).toBe(true);
+      expect(res.valid_signers).toBe(2);
+    }
+
     // Root kinds must match the Python RootKind literal: 'issuer-root' is a valid policy kind,
     // and the old browser-only 'authorized-issuer-root' spelling is refused.
     for (const [kind, isPolicyValid] of [

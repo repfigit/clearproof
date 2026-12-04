@@ -25,6 +25,12 @@ class QuorumDisagreementError(QuorumError):
 
 
 class OperatorRootAttestation(Record):
+    """One operator's Ed25519 signature over a root snapshot.
+
+    ``signed_at`` is not covered by the signature. Verifiers treat it as informational only
+    and never use it for authority-validity or freshness decisions.
+    """
+
     key_id: Hex32
     signature: str = Field(pattern=r"^[0-9a-f]{128}$", min_length=128, max_length=128)
     signed_at: Epoch
@@ -112,8 +118,11 @@ def verify_root_quorum(
         auth = auth_by_key.get(att.key_id)
         if auth is None:
             continue
+        # ``signed_at`` is outside the Ed25519 signature (anyone can rewrite it), so it is
+        # informational only. Authority validity is judged against the signed snapshot's
+        # ``issued_at`` and the verifier clock.
         if (
-            not auth.not_before <= att.signed_at <= now < auth.not_after
+            not (auth.not_before <= snap.issued_at and now < auth.not_after)
             or (auth.compromised_at is not None and auth.compromised_at <= now)
             or (snap.kind == "issuance-root" and snap.issuer_did not in auth.issuer_dids)
         ):

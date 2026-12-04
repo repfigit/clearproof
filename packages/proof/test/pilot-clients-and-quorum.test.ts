@@ -447,4 +447,27 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
     expect(verifyRootQuorumOffline(issuanceOk, issuancePolicy, 2100).valid).toBe(true);
     expect(verifyRootQuorumOffline(issuanceBad, issuancePolicy, 2100).reasons).toEqual(['insufficient_quorum']);
   });
+
+  it('judges authority validity by the signed snapshot issued_at, never by the unsigned signed_at', () => {
+    // op2 only became an authority at t=2010, after the snapshot was issued (t=2000).
+    const lateAuthPolicy = makePolicy({
+      authorities: makePolicy().authorities.map((a, i) => (i === 1 ? { ...a, not_before: 2010 } : a)),
+    });
+    const snap = makeSnapshot();
+    // A forged signed_at inside op2's window must not rescue the attestation.
+    const forged = signBundle(snap, [op1, op2], 2050);
+    expect(verifyRootQuorumOffline(forged, lateAuthPolicy, 2100)).toMatchObject({
+      valid: false,
+      validSigners: 1,
+      reasons: ['insufficient_quorum'],
+    });
+
+    // Rewriting signed_at to any value (past, before not_before, or in the future) does not change the result.
+    for (const signedAt of [0, 999, 2050, 999_999]) {
+      expect(verifyRootQuorumOffline(signBundle(snap, [op1, op2], signedAt), makePolicy(), 2100)).toMatchObject({
+        valid: true,
+        validSigners: 2,
+      });
+    }
+  });
 });

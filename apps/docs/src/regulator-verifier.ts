@@ -530,9 +530,11 @@ async function verifyParsedQuorumBundle(
     }
     seenKeys.add(att.key_id);
     const auth = parsedPolicy.authByKey.get(att.key_id);
+    // `signed_at` is outside the Ed25519 signature (anyone can rewrite it), so it is informational
+    // only. Authority validity is judged against the signed snapshot's `issued_at` and the verifier clock.
     if (
       !auth ||
-      !(auth.notBefore <= att.signed_at && att.signed_at <= now && now < auth.notAfter) ||
+      !(auth.notBefore <= snap.issued_at && now < auth.notAfter) ||
       (auth.compromisedAt !== null && auth.compromisedAt <= now) ||
       (snap.kind === 'issuance-root' &&
         (typeof snap.issuer_did !== 'string' || !auth.issuerDids.includes(snap.issuer_did)))

@@ -94,6 +94,7 @@ export {
   FORBIDDEN_SUPERVISOR_KEYS,
   parsePilotPublicSignals,
   verifyPilotProof,
+  pilotVerificationKeySha256,
   wormCheckpointKeyId,
   bilateralKeyId,
   rootKeyId,

@@ -120,6 +120,33 @@ test('in-browser playground runs real BN254 Groth16 pairing and rejects tampered
   expect(errors).toEqual([]);
 });
 
+test('Content-Security-Policy is served and JSON-LD still renders without CSP violations', async ({ page }) => {
+  const violations: string[] = [];
+  // Only CSP reports: navigating between routes here aborts in-flight RSC prefetches, which log unrelated errors.
+  page.on('console', message => {
+    if (/Content[- ]Security[- ]Policy|Refused to/i.test(message.text())) violations.push(message.text());
+  });
+  await page.exposeFunction('reportCspViolation', (detail: string) => violations.push(detail));
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', event => {
+      (window as unknown as { reportCspViolation: (d: string) => void })
+        .reportCspViolation(`${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+  for (const route of ['/', '/docs/sdk']) {
+    const response = await page.goto(route);
+    const csp = response?.headers()['content-security-policy'] ?? '';
+    expect(csp).toContain("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    const jsonLd = await page.locator('script[type="application/ld+json"]').first().textContent();
+    expect(JSON.parse(jsonLd ?? '')).toHaveProperty('@context');
+    // Client hydration ran (framework inline scripts were allowed).
+    await expect(page.getByRole('navigation').first()).toBeVisible();
+  }
+  expect(violations).toEqual([]);
+});
+
 test('built server resolves every content asset and bounded missing-entry errors', async ({ request }) => {
   const response = await request.get('/api/content/manifest');
   expect(response.status()).toBe(200);

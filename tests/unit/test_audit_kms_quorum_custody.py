@@ -576,6 +576,28 @@ def test_root_quorum_policy_verification_and_disagreement():
         reconcile_quorum_candidates([bundle_ok, bundle_conflict], policy, now=now)
     assert exc.value.conflicting_roots == ("12345", "99999")
 
+    # signed_at is outside the signature: authority validity uses the signed snapshot's issued_at.
+    # keys[1] only became an authority after snap1 was issued; a forged signed_at must not rescue it.
+    late_policy = RootQuorumPolicy(
+        **{
+            **policy.model_dump(),
+            "authorities": (auths[0], auths[1].model_copy(update={"not_before": now - 30}), auths[2]),
+        }
+    )
+    forged = QuorumAttestedRoot(
+        snapshot=snap1,
+        attestations=(att0, sign_operator_attestation(snap1, keys[1], signed_at=now - 10)),
+    )
+    with pytest.raises(QuorumError, match=r"Insufficient valid operator attestations \(1 < 2\)"):
+        verify_root_quorum(forged, late_policy, now=now)
+    # Rewriting signed_at (before not_before, or in the future) does not change the outcome.
+    for signed_at in (0, now + 999_999):
+        rewritten = QuorumAttestedRoot(
+            snapshot=snap1,
+            attestations=tuple(a.model_copy(update={"signed_at": signed_at}) for a in (att0, att1)),
+        )
+        assert verify_root_quorum(rewritten, policy, now=now).root == "12345"
+
 
 # ---------------------------------------------------------------------------
 # Custody webhook adapter & live 24h velocity SAR tests
