@@ -217,6 +217,8 @@ def test_real_chain_pilot_sanctions_head_publication(tmp_path):
             "--target", target,
             "--contract", contract.address.lower(),
             "--chain-id", "31337",
+            # The approval names the registry; publishing it to the checkpoint states that audience.
+            "--registry-address", audience,
             "--runtime-sha256", pins[target],
         ]  # fmt: skip
         assert publisher_cli.main(argv, web3=web3, environ=environ) == 0

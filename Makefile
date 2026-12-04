@@ -53,10 +53,12 @@ verify-pilot-sanctions-tree:
 
 # Human-confirmed Kind.Sanctions head publication, once per pilot deployment.
 # Usage: make publish-pilot-sanctions-head APPROVAL=<snapshot.json> TRUST=<trust.json> CONTRACT=0x.. \
-#          CHAIN_ID=<id> RUNTIME_SHA256=<reviewed pin> [TARGET=registry|checkpoint]  (needs PILOT_RPC_URL)
+#          CHAIN_ID=<id> RUNTIME_SHA256=<reviewed pin> [TARGET=registry|checkpoint] \
+#          [REGISTRY_ADDRESS=0x..]  (the approval's registry; required for checkpoint targets) (needs PILOT_RPC_URL)
 publish-pilot-sanctions-head:
 	uv run python scripts/publish_pilot_sanctions_head.py --approval $(APPROVAL) --trust $(TRUST) \
-	  --contract $(CONTRACT) --chain-id $(CHAIN_ID) --runtime-sha256 $(RUNTIME_SHA256) --target $(or $(TARGET),registry)
+	  --contract $(CONTRACT) --chain-id $(CHAIN_ID) --runtime-sha256 $(RUNTIME_SHA256) --target $(or $(TARGET),registry) \
+	  --registry-address $(or $(REGISTRY_ADDRESS),$(CONTRACT))
 
 # Regenerate gRPC stubs from protos/ (pinned grpcio-tools, documented post-processing)
 regen-protobufs:
