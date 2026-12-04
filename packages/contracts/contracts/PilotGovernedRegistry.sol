@@ -14,6 +14,9 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 /// `PilotVerifierRouter` (supporting BN254 Groth16 and curve-agnostic bytes verifiers such
 /// as EIP-2537 BLS12-381) and reading current N-of-M root heads directly from
 /// `PilotQuorumCheckpoint` (halting automatically on operator disagreement).
+/// `MIRROR_ROLE` does not choose which quorum scopes back a tenant or which verifier
+/// selector is acceptable: `DEFAULT_ADMIN_ROLE` pins each tenant's issuer and sanctions
+/// root scopes and allowlists selectors, and every mirror must use exactly those.
 contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
     bytes32 public constant MIRROR_ROLE = keccak256("MIRROR_ROLE");
@@ -30,6 +33,9 @@ contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
     error ProofInvalid();
     error ReceiptAlreadyMirrored();
     error NullifierAlreadyUsed();
+    error ScopesNotPinned();
+    error ScopeMismatch();
+    error SelectorNotAllowed();
 
     struct MirrorInput {
         bytes32 tenantHash;
@@ -42,6 +48,8 @@ contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
     struct MirroredReceipt {
         bytes32 receiptId;
         bytes32 selector;
+        bytes32 issuerRootScope;
+        bytes32 sanctionsRootScope;
         uint256 projectionCommitment;
         uint256 authorizationNullifier;
         uint64 evaluatedAt;
@@ -58,6 +66,15 @@ contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
 
     mapping(bytes32 key => MirroredReceipt) private _receipts;
     mapping(bytes32 tenantHash => mapping(uint256 nullifier => bool)) public usedNullifiers;
+    /// @notice Admin-pinned canonical issuer-root quorum scope per tenant (zero = unpinned).
+    mapping(bytes32 tenantHash => bytes32) public issuerRootScopes;
+    /// @notice Admin-pinned canonical sanctions-root quorum scope per tenant (zero = unpinned).
+    mapping(bytes32 tenantHash => bytes32) public sanctionsRootScopes;
+    /// @notice Router selectors the admin accepts for mirroring.
+    mapping(bytes32 selector => bool) public allowedSelectors;
+
+    event TenantScopesPinned(bytes32 indexed tenantHash, bytes32 issuerRootScope, bytes32 sanctionsRootScope);
+    event SelectorAllowed(bytes32 indexed selector, bool allowed);
 
     event GovernedReceiptMirrored(
         bytes32 indexed tenantHash,
@@ -93,6 +110,29 @@ contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
         _unpause();
     }
 
+    /// @notice Pin the canonical quorum scopes for a tenant. Repinning replaces both scopes.
+    function setTenantScopes(bytes32 tenantHash, bytes32 issuerRootScope, bytes32 sanctionsRootScope)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        if (
+            tenantHash == bytes32(0) || issuerRootScope == bytes32(0) || sanctionsRootScope == bytes32(0)
+                || issuerRootScope == sanctionsRootScope
+        ) {
+            revert InvalidInput();
+        }
+        issuerRootScopes[tenantHash] = issuerRootScope;
+        sanctionsRootScopes[tenantHash] = sanctionsRootScope;
+        emit TenantScopesPinned(tenantHash, issuerRootScope, sanctionsRootScope);
+    }
+
+    /// @notice Allow or disallow a router selector for mirroring.
+    function setSelectorAllowed(bytes32 selector, bool allowed) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (selector == bytes32(0)) revert InvalidInput();
+        allowedSelectors[selector] = allowed;
+        emit SelectorAllowed(selector, allowed);
+    }
+
     function receiptKey(bytes32 tenantHash, bytes32 receiptId) public pure returns (bytes32) {
         return keccak256(abi.encode(tenantHash, receiptId));
     }
@@ -116,6 +156,15 @@ contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
         ) {
             revert InvalidInput();
         }
+        bytes32 pinnedIssuerScope = issuerRootScopes[input.tenantHash];
+        if (pinnedIssuerScope == bytes32(0)) revert ScopesNotPinned();
+        if (
+            input.issuerRootScope != pinnedIssuerScope
+                || input.sanctionsRootScope != sanctionsRootScopes[input.tenantHash]
+        ) {
+            revert ScopeMismatch();
+        }
+        if (!allowedSelectors[input.selector]) revert SelectorNotAllowed();
         if (signals[6] != block.chainid || signals[7] != uint256(uint160(address(this)))) {
             revert DomainMismatch();
         }
@@ -168,6 +217,8 @@ contract PilotGovernedRegistry is AccessControlDefaultAdminRules, Pausable {
         _receipts[rKey] = MirroredReceipt({
             receiptId: input.receiptId,
             selector: input.selector,
+            issuerRootScope: input.issuerRootScope,
+            sanctionsRootScope: input.sanctionsRootScope,
             projectionCommitment: signals[0],
             authorizationNullifier: signals[3],
             evaluatedAt: uint64(signals[4]),

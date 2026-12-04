@@ -9,6 +9,9 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 /// @dev Mirrors `src/protocol/root_quorum.py`: when independent operators attest conflicting
 /// roots for the same `(tenantHash, rootScope, configEpoch, approvalRevision)`, the tenant
 /// enters a halted state until `DEFAULT_ADMIN_ROLE` clears the halt or reconfigures quorum.
+/// That includes a conflicting attestation that arrives after revision N was finalized: a
+/// configured operator of the same config epoch that disagrees with the just-published head
+/// halts the tenant instead of being rejected as stale. Thresholds must be a strict majority.
 contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
     uint256 private constant SCALAR_FIELD =
         21888242871839275222246405745257275088548364400416034343698204186575808495617;
@@ -113,7 +116,11 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
     {
         if (tenantHash == bytes32(0)) revert InvalidScope();
         uint256 len = operators.length;
-        if (len == 0 || len > MAX_OPERATORS || threshold == 0 || threshold > len) revert InvalidQuorumConfig();
+        // Strict majority (owner decision): two disjoint operator sets can never both reach
+        // the threshold for different roots of the same revision.
+        if (len == 0 || len > MAX_OPERATORS || threshold > len || uint256(threshold) * 2 <= len) {
+            revert InvalidQuorumConfig();
+        }
         uint64 nextEpoch = configEpochs[tenantHash] + 1;
         configEpochs[tenantHash] = nextEpoch;
         thresholds[tenantHash] = threshold;
@@ -149,6 +156,9 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
 
         bytes32 headKey = keccak256(abi.encode(input.tenantHash, input.rootScope));
         Checkpoint storage previous = _heads[headKey];
+        if (previous.revision != 0 && input.approvalRevision == previous.revision && previous.configEpoch == epoch) {
+            return _lateAttestation(input, previous, epoch);
+        }
         if (input.expectedRevision != previous.revision || input.approvalRevision <= previous.revision) {
             revert StaleRevision();
         }
@@ -216,6 +226,27 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
             );
             return true;
         }
+        return false;
+    }
+
+    /// @dev A configured operator attesting the revision that is already the published head of
+    /// this config epoch. A matching attestation is rejected as stale (no state change); a
+    /// conflicting one (different digest, root or validity window) halts the tenant, so a
+    /// disagreeing operator that was simply slower than the threshold is still heard.
+    function _lateAttestation(AttestationInput calldata input, Checkpoint storage published, uint64 epoch)
+        private
+        returns (bool)
+    {
+        bytes32 proposalKey = keccak256(abi.encode(input.tenantHash, input.rootScope, epoch, input.approvalRevision));
+        if (hasAttested[proposalKey][msg.sender]) revert AlreadyAttested();
+        if (
+            published.snapshotDigest == input.snapshotDigest && published.root == input.root
+                && published.validFrom == input.validFrom && published.validUntil == input.validUntil
+        ) revert StaleRevision();
+        halted[input.tenantHash] = true;
+        emit QuorumDisagreementHalted(
+            input.tenantHash, input.rootScope, input.approvalRevision, published.root, input.root, msg.sender
+        );
         return false;
     }
 }

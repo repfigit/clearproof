@@ -23,6 +23,8 @@ from src.protocol.root_snapshot import (
 from src.registry.pilot_sanctions import ARTIFACT_SCHEMA, PilotSanctionsTree
 
 ADDRESSES = ["0x" + "ab" * 20, "0x" + "12" * 20, "0x" + "03" * 20]
+REGISTRY = "0x" + "34" * 20
+AUDIENCE = {"chain_id": 31337, "registry_address": REGISTRY}
 
 
 def sanctions_case(tree=None, **changes):
@@ -32,7 +34,7 @@ def sanctions_case(tree=None, **changes):
         public_key=private.public_key().public_bytes_raw().hex(),
         tenant_id="tenant-a",
         chain_id=31337,
-        registry_address="0x" + "34" * 20,
+        registry_address=REGISTRY,
         kinds=("sanctions-root", "issuer-root"),
         not_before=0,
         not_after=10_000,
@@ -97,7 +99,7 @@ def test_artifact_requires_a_mapping():
 def test_registry_arguments_match_mirror_plan_head_and_kind():
     tree, signed, trust = sanctions_case()
     snapshot = signed.snapshot
-    arguments = registry_head_arguments(signed, trust, tree, now=150, expected_revision=4)
+    arguments = registry_head_arguments(signed, trust, tree, now=150, expected_revision=4, **AUDIENCE)
     assert arguments == (
         bytes.fromhex(record_digest("clearproof/tenant-checkpoint/v1", {"tenant_id": "tenant-a"})),
         SANCTIONS_KIND,
@@ -114,18 +116,18 @@ def test_registry_arguments_match_mirror_plan_head_and_kind():
 
 def test_checkpoint_arguments_follow_existing_publication_flow():
     tree, signed, trust = sanctions_case()
-    arguments = checkpoint_arguments(signed, trust, tree, now=150, expected_revision=0)
+    arguments = checkpoint_arguments(signed, trust, tree, now=150, expected_revision=0, **AUDIENCE)
     assert arguments[0] == tenant_checkpoint_hash("tenant-a")
     assert arguments[3:6] == (int(tree.root), 0, 1)
     with pytest.raises(ValueError, match="preceding checkpoint revision"):
-        checkpoint_arguments(signed, trust, tree, now=150, expected_revision=1)
+        checkpoint_arguments(signed, trust, tree, now=150, expected_revision=1, **AUDIENCE)
 
 
 @pytest.mark.parametrize("revision", [True, "0", -1, 2**53 - 1])
 def test_registry_arguments_require_current_revision(revision):
     tree, signed, trust = sanctions_case()
     with pytest.raises(ValueError, match="current registry head revision"):
-        registry_head_arguments(signed, trust, tree, now=150, expected_revision=revision)
+        registry_head_arguments(signed, trust, tree, now=150, expected_revision=revision, **AUDIENCE)
 
 
 @pytest.mark.parametrize(
@@ -140,20 +142,40 @@ def test_registry_arguments_require_current_revision(revision):
 def test_approval_must_cover_exactly_the_rebuilt_tree(changes):
     tree, signed, trust = sanctions_case(**changes)
     with pytest.raises(RootTrustError, match="rebuilt pilot tree"):
-        authenticate_sanctions_root(signed, trust, tree, now=150)
+        authenticate_sanctions_root(signed, trust, tree, now=150, **AUDIENCE)
 
 
 def test_tree_at_another_depth_is_rejected_even_with_matching_approval():
     tree = PilotSanctionsTree(list(ADDRESSES), depth=8)
     _, signed, trust = sanctions_case(tree=tree)
     with pytest.raises(RootTrustError, match="rebuilt pilot tree"):
-        authenticate_sanctions_root(signed, trust, tree, now=150)
+        authenticate_sanctions_root(signed, trust, tree, now=150, **AUDIENCE)
 
 
 def test_untrusted_or_expired_approval_is_rejected():
     tree, signed, trust = sanctions_case()
     _, _, other_trust = sanctions_case()
     with pytest.raises(RootTrustError):
-        authenticate_sanctions_root(signed, other_trust, tree, now=150)
+        authenticate_sanctions_root(signed, other_trust, tree, now=150, **AUDIENCE)
     with pytest.raises(RootTrustError, match="validity interval"):
-        authenticate_sanctions_root(signed, trust, tree, now=200)
+        authenticate_sanctions_root(signed, trust, tree, now=200, **AUDIENCE)
+
+
+@pytest.mark.parametrize(
+    "audience",
+    [
+        {"chain_id": 1, "registry_address": REGISTRY},
+        {"chain_id": 11155111, "registry_address": REGISTRY},
+        {"chain_id": 31337, "registry_address": "0x" + "56" * 20},
+    ],
+)
+def test_approval_for_another_chain_or_registry_is_rejected(audience):
+    """A trusted approval of the right tree is still refused for a different audience."""
+    tree, signed, trust = sanctions_case()
+    assert authenticate_sanctions_root(signed, trust, tree, now=150, **AUDIENCE) == signed.snapshot
+    with pytest.raises(RootTrustError, match="another chain or registry"):
+        authenticate_sanctions_root(signed, trust, tree, now=150, **audience)
+    with pytest.raises(RootTrustError, match="another chain or registry"):
+        registry_head_arguments(signed, trust, tree, now=150, expected_revision=0, **audience)
+    with pytest.raises(RootTrustError, match="another chain or registry"):
+        checkpoint_arguments(signed, trust, tree, now=150, expected_revision=0, **audience)

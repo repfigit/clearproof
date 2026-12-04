@@ -36,6 +36,9 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
 
     await registry.grantRole(await registry.PAUSER_ROLE(), pauser.address);
     await registry.grantRole(await registry.MIRROR_ROLE(), mirrorer.address);
+    await registry.setTenantScopes(TENANT, ISSUER_SCOPE, SANCTIONS_SCOPE);
+    await registry.setSelectorAllowed(SELECTOR_BN254, true);
+    await registry.setSelectorAllowed(SELECTOR_BLS, true);
 
     // Register & activate BN254 mock verifier + REAL 8-signal EIP-2537 BLS12-381 verifier!
     const Mock = await ethers.getContractFactory("MockPilotVerifier");
@@ -142,6 +145,8 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
     expect(storedBn.authorizationNullifier).to.equal(10001n);
     expect(storedBn.issuerRevision).to.equal(1n);
     expect(storedBn.sanctionsRevision).to.equal(1n);
+    expect(storedBn.issuerRootScope).to.equal(ISSUER_SCOPE);
+    expect(storedBn.sanctionsRootScope).to.equal(SANCTIONS_SCOPE);
 
     // 2. REAL EIP-2537 BLS12-381 path through PilotVerifierRouter.verifyProofBytes -> PilotGroth16VerifierBLS!
     const sigBls = await makeSignals(regAddr, 20002n);
@@ -243,25 +248,29 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
       ).to.be.revertedWithCustomError(registry, "InvalidProofWindow");
     }
 
-    // Root not current (unknown scope) & root mismatch
+    // Root not current (pinned scope with no quorum head) & root mismatch
+    const MISSING = ethers.keccak256(ethers.toUtf8Bytes("missing"));
+    await registry.setTenantScopes(TENANT, MISSING, SANCTIONS_SCOPE);
     await expect(
       registry.connect(mirrorer).verifyAndMirrorBN254(
-        { ...baseInput, issuerRootScope: ethers.keccak256(ethers.toUtf8Bytes("missing")) },
+        { ...baseInput, issuerRootScope: MISSING },
         PROOF_A,
         PROOF_B,
         PROOF_C,
         goodSig
       )
     ).to.be.revertedWithCustomError(registry, "RootNotCurrent");
+    await registry.setTenantScopes(TENANT, ISSUER_SCOPE, MISSING);
     await expect(
       registry.connect(mirrorer).verifyAndMirrorBN254(
-        { ...baseInput, sanctionsRootScope: ethers.keccak256(ethers.toUtf8Bytes("missing")) },
+        { ...baseInput, sanctionsRootScope: MISSING },
         PROOF_A,
         PROOF_B,
         PROOF_C,
         goodSig
       )
     ).to.be.revertedWithCustomError(registry, "RootNotCurrent");
+    await registry.setTenantScopes(TENANT, ISSUER_SCOPE, SANCTIONS_SCOPE);
     await expect(
       registry.connect(mirrorer).verifyAndMirrorBN254(baseInput, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 50001n, { 1: 99999n }))
     ).to.be.revertedWithCustomError(registry, "RootMismatch");
@@ -335,6 +344,148 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
     ).to.be.revertedWithCustomError(fresh.registry, "DependencyCodeChanged");
   });
 
+  it("binds mirrors to admin-pinned tenant scopes and allowlisted selectors", async () => {
+    const { registry, quorum, mirrorer, op1, op2 } = await deployStack();
+    const regAddr = await registry.getAddress();
+    const OTHER_TENANT = ethers.keccak256(ethers.toUtf8Bytes("vasp-other"));
+    const ROGUE_SCOPE = ethers.keccak256(ethers.toUtf8Bytes("rogue-scope"));
+    const baseInput = {
+      tenantHash: TENANT,
+      issuerRootScope: ISSUER_SCOPE,
+      sanctionsRootScope: SANCTIONS_SCOPE,
+      receiptId: RECEIPT_1,
+      selector: SELECTOR_BN254,
+    };
+
+    // Setters: admin only, zero and identical scopes rejected, events emitted.
+    expect(await registry.hasRole(await registry.MIRROR_ROLE(), mirrorer.address)).to.equal(true);
+    await expect(
+      registry.connect(mirrorer).setTenantScopes(OTHER_TENANT, ISSUER_SCOPE, SANCTIONS_SCOPE)
+    ).to.be.revertedWithCustomError(registry, "AccessControlUnauthorizedAccount");
+    await expect(registry.connect(mirrorer).setSelectorAllowed(SELECTOR_BN254, false)).to.be.revertedWithCustomError(
+      registry,
+      "AccessControlUnauthorizedAccount"
+    );
+    for (const [t, i, sc] of [
+      [ethers.ZeroHash, ISSUER_SCOPE, SANCTIONS_SCOPE],
+      [OTHER_TENANT, ethers.ZeroHash, SANCTIONS_SCOPE],
+      [OTHER_TENANT, ISSUER_SCOPE, ethers.ZeroHash],
+      [OTHER_TENANT, ISSUER_SCOPE, ISSUER_SCOPE],
+    ]) {
+      await expect(registry.setTenantScopes(t, i, sc)).to.be.revertedWithCustomError(registry, "InvalidInput");
+    }
+    await expect(registry.setSelectorAllowed(ethers.ZeroHash, true)).to.be.revertedWithCustomError(
+      registry,
+      "InvalidInput"
+    );
+    expect(await registry.issuerRootScopes(TENANT)).to.equal(ISSUER_SCOPE);
+    expect(await registry.sanctionsRootScopes(TENANT)).to.equal(SANCTIONS_SCOPE);
+    expect(await registry.allowedSelectors(SELECTOR_BN254)).to.equal(true);
+
+    // A tenant with no pinned scopes cannot be mirrored, even with live quorum heads.
+    const t = BigInt(await time.latest());
+    await quorum.configureQuorum(OTHER_TENANT, [op1.address, op2.address], 2);
+    for (const [scope, root] of [
+      [ISSUER_SCOPE, ISSUER_ROOT],
+      [SANCTIONS_SCOPE, SANCTIONS_ROOT],
+    ] as const) {
+      const attestation = {
+        tenantHash: OTHER_TENANT,
+        rootScope: scope,
+        snapshotDigest: ethers.keccak256(ethers.toUtf8Bytes(`other-${scope}`)),
+        root,
+        expectedRevision: 0n,
+        approvalRevision: 1n,
+        validFrom: t - 10n,
+        validUntil: t + 3600n,
+      };
+      await quorum.connect(op1).attest(attestation);
+      await quorum.connect(op2).attest(attestation);
+    }
+    expect(await quorum.isCurrent(OTHER_TENANT, ISSUER_SCOPE)).to.equal(true);
+    await expect(
+      registry
+        .connect(mirrorer)
+        .verifyAndMirrorBN254({ ...baseInput, tenantHash: OTHER_TENANT }, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 70001n))
+    ).to.be.revertedWithCustomError(registry, "ScopesNotPinned");
+
+    // A mirrorer cannot substitute another quorum scope for a pinned one.
+    await expect(
+      registry
+        .connect(mirrorer)
+        .verifyAndMirrorBN254({ ...baseInput, issuerRootScope: ROGUE_SCOPE }, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 70002n))
+    ).to.be.revertedWithCustomError(registry, "ScopeMismatch");
+    await expect(
+      registry
+        .connect(mirrorer)
+        .verifyAndMirrorBN254({ ...baseInput, sanctionsRootScope: ROGUE_SCOPE }, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 70003n))
+    ).to.be.revertedWithCustomError(registry, "ScopeMismatch");
+    // Swapping the two pinned scopes is a mismatch too.
+    await expect(
+      registry
+        .connect(mirrorer)
+        .verifyAndMirrorBN254(
+          { ...baseInput, issuerRootScope: SANCTIONS_SCOPE, sanctionsRootScope: ISSUER_SCOPE },
+          PROOF_A,
+          PROOF_B,
+          PROOF_C,
+          await makeSignals(regAddr, 70004n)
+        )
+    ).to.be.revertedWithCustomError(registry, "ScopeMismatch");
+
+    // Selectors not on the admin allowlist are refused.
+    await expect(registry.setSelectorAllowed(SELECTOR_BN254, false))
+      .to.emit(registry, "SelectorAllowed")
+      .withArgs(SELECTOR_BN254, false);
+    await expect(
+      registry.connect(mirrorer).verifyAndMirrorBN254(baseInput, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 70005n))
+    ).to.be.revertedWithCustomError(registry, "SelectorNotAllowed");
+    await registry.setSelectorAllowed(SELECTOR_BN254, true);
+
+    // Pinning the other tenant enables it, and the receipt records the pinned scopes.
+    await expect(registry.setTenantScopes(OTHER_TENANT, ISSUER_SCOPE, SANCTIONS_SCOPE))
+      .to.emit(registry, "TenantScopesPinned")
+      .withArgs(OTHER_TENANT, ISSUER_SCOPE, SANCTIONS_SCOPE);
+    await expect(
+      registry
+        .connect(mirrorer)
+        .verifyAndMirrorBN254({ ...baseInput, tenantHash: OTHER_TENANT }, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 70006n))
+    ).to.emit(registry, "GovernedReceiptMirrored");
+    const stored = await registry.getReceipt(OTHER_TENANT, RECEIPT_1);
+    expect(stored.issuerRootScope).to.equal(ISSUER_SCOPE);
+    expect(stored.sanctionsRootScope).to.equal(SANCTIONS_SCOPE);
+  });
+
+  it("refuses a proof evaluated before the sanctions head became valid even if the issuer head was", async () => {
+    const { registry, quorum, mirrorer, op1, op2 } = await deployStack();
+    const regAddr = await registry.getAddress();
+    const now = BigInt(await time.latest());
+    const next = {
+      tenantHash: TENANT,
+      rootScope: SANCTIONS_SCOPE,
+      snapshotDigest: ethers.keccak256(ethers.toUtf8Bytes("sanctions-snap-2")),
+      root: SANCTIONS_ROOT,
+      expectedRevision: 1n,
+      approvalRevision: 2n,
+      validFrom: now,
+      validUntil: now + 3600n,
+    };
+    await quorum.connect(op1).attest(next);
+    await quorum.connect(op2).attest(next);
+    const input = {
+      tenantHash: TENANT,
+      issuerRootScope: ISSUER_SCOPE,
+      sanctionsRootScope: SANCTIONS_SCOPE,
+      receiptId: RECEIPT_1,
+      selector: SELECTOR_BN254,
+    };
+    await expect(
+      registry
+        .connect(mirrorer)
+        .verifyAndMirrorBN254(input, PROOF_A, PROOF_B, PROOF_C, await makeSignals(regAddr, 80001n, { 4: now - 30n, 5: now + 200n }))
+    ).to.be.revertedWithCustomError(registry, "RootNotCurrent");
+  });
+
   it("refuses quorum root heads after their validUntil even if nobody re-attests", async () => {
     const { registry, mirrorer } = await deployStack();
     const regAddr = await registry.getAddress();
@@ -360,6 +511,7 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
         networkName: "hardhat",
         minTimelockSeconds: 3600,
         manifestOutPath: manifestPath,
+        skipConfirm: true,
       });
       expect(manifest.schema).to.equal(PILOT_GOVERNED_MANIFEST_SCHEMA);
       expect(fs.existsSync(manifestPath)).to.equal(true);
@@ -367,8 +519,8 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
       expect(await reg.router()).to.equal(manifest.contracts.PilotVerifierRouter);
       expect(await reg.quorumCheckpoint()).to.equal(manifest.contracts.PilotQuorumCheckpoint);
 
-      await expect(deployPilotGoverned(ethers, { networkName: "ethereum-mainnet" })).to.be.rejectedWith(/mainnet/i);
-      await expect(deployPilotGoverned(ethers, { networkName: "hardhat", minTimelockSeconds: 0 })).to.be.rejectedWith(
+      await expect(deployPilotGoverned(ethers, { networkName: "ethereum-mainnet", skipConfirm: true })).to.be.rejectedWith(/mainnet/i);
+      await expect(deployPilotGoverned(ethers, { networkName: "hardhat", minTimelockSeconds: 0, skipConfirm: true })).to.be.rejectedWith(
         /positive integer/i
       );
     } finally {

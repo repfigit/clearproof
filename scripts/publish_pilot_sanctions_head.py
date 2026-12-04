@@ -6,7 +6,9 @@ Pilot counterpart of the legacy ``update-sanctions-root.ts`` oracle update. Step
 1. Rebuild the tree from ``artifacts/pilot_sanctions_tree.json`` and reject any
    ordering, count, root or source-digest mismatch (``PilotSanctionsTree.from_artifact``).
 2. Authenticate the registrar-signed ``sanctions-root`` approval against the pinned
-   trust store and require it to approve exactly that root, depth and source digest.
+   trust store and require it to approve exactly that root, depth and source digest,
+   for ``--chain-id`` and the intended registry (``--registry-address``, default
+   ``--contract``). An approval addressed to another chain or registry is refused.
 3. Check the RPC chain ID, the pinned runtime-bytecode SHA-256, pause state and the
    current head at one block; skip if that exact approval is already current.
 4. Print the plan. Stop for ``--dry-run``. Otherwise require the configured tenant
@@ -20,7 +22,8 @@ Targets: ``registry`` (default) publishes ``PilotCurrentRegistry.publishHead`` w
 Usage:
     uv run python scripts/publish_pilot_sanctions_head.py --approval approval.json \\
         --trust authorities.json --rpc-url $PILOT_RPC_URL --contract 0x... \\
-        --chain-id 11155111 --runtime-sha256 <hex> [--target checkpoint] [--dry-run]
+        --chain-id 11155111 --runtime-sha256 <hex> [--target checkpoint] \\
+        [--registry-address 0x...] [--dry-run]
 
 Environment: ``PILOT_PUBLISHER_PRIVATE_KEY`` (broadcast only), ``SKIP_CONFIRM=1``.
 """
@@ -74,6 +77,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--rpc-url", default=os.environ.get("PILOT_RPC_URL"))
     parser.add_argument("--contract", required=True, help="Canonical lowercase contract address")
     parser.add_argument("--chain-id", required=True, type=int)
+    parser.add_argument(
+        "--registry-address",
+        help="Canonical lowercase registry the approval must be addressed to (default: --contract). "
+        "Only differs from --contract for --target checkpoint or quorum.",
+    )
     parser.add_argument("--runtime-sha256", required=True, help="Pinned SHA-256 of the approved runtime bytecode")
     parser.add_argument("--dry-run", action="store_true", help="Print the plan without sending")
     return parser
@@ -92,6 +100,11 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
     """Read-only checks at one block; returns the transaction function and a printable plan."""
     if not re.fullmatch(r"0x[0-9a-f]{40}", args.contract) or int(args.contract, 16) == 0:
         raise PublishError("Expected a canonical nonzero lowercase contract address")
+    audience = args.contract if args.registry_address is None else args.registry_address
+    if not re.fullmatch(r"0x[0-9a-f]{40}", audience) or int(audience, 16) == 0:
+        raise PublishError("Expected a canonical nonzero lowercase registry address")
+    if args.target == "registry" and audience != args.contract:
+        raise PublishError("--registry-address must equal --contract for --target registry")
     if not re.fullmatch(r"[0-9a-f]{64}", args.runtime_sha256):
         raise PublishError("Expected a pinned lowercase runtime SHA-256")
     if web3.eth.chain_id != args.chain_id:
@@ -104,7 +117,9 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
     code = web3.eth.get_code(address, block_identifier=number)
     if not code or hashlib.sha256(bytes(code)).hexdigest() != args.runtime_sha256:
         raise PublishError("Contract runtime does not match the pinned bytecode")
-    snapshot = authenticate_sanctions_root(signed, trust, tree, now=now)
+    snapshot = authenticate_sanctions_root(
+        signed, trust, tree, now=now, chain_id=args.chain_id, registry_address=audience
+    )
     scope = bytes.fromhex(root_scope_id(snapshot))
     if args.target == "registry":
         contract = web3.eth.contract(address=address, abi=REGISTRY_ABI)
@@ -149,6 +164,9 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
         "target": args.target,
         "contract": args.contract,
         "chain_id": args.chain_id,
+        "registry_address": audience,
+        "approval_chain_id": snapshot.chain_id,
+        "approval_registry_address": snapshot.registry_address,
         "block": number,
         "tenant_id": snapshot.tenant_id,
         "publisher": publisher.lower(),
@@ -167,7 +185,16 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
         if args.target == "quorum":
             call = functions.attest(quorum_attestation_input(snapshot, expected_revision=revision))
         else:
-            call = getattr(functions, function_name)(*build(signed, trust, tree, now=now, expected_revision=revision))
+            arguments = build(
+                signed,
+                trust,
+                tree,
+                now=now,
+                expected_revision=revision,
+                chain_id=args.chain_id,
+                registry_address=audience,
+            )
+            call = getattr(functions, function_name)(*arguments)
     return {"plan": plan, "call": call, "verify": (contract, tenant, scope)}
 
 
