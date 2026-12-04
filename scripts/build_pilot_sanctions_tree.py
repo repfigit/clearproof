@@ -115,6 +115,8 @@ def failed_sources(provenance: dict[str, Any]) -> list[str]:
         return ["<malformed sources>"]
     failed = []
     for name, meta in sources.items():
+        if name == "mode" and meta == "offline":
+            continue
         if type(meta) is not dict:
             failed.append(name)
         elif meta.get("error") or meta.get("fetched") is False:
