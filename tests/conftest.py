@@ -381,15 +381,26 @@ def wallet_enrollment():
     return wallet, consent, principal
 
 
-# CI gate jobs set CLEARPROOF_FAIL_ON_SKIP=1. Their tests skip themselves when PostgreSQL,
-# circom or other real dependencies are missing, so without this a misconfigured gate job
-# would pass green having exercised nothing.
+# CI gate jobs: their tests skip themselves when PostgreSQL, circom or other real dependencies
+# are missing, so a misconfigured gate job would otherwise pass green having exercised nothing.
+#   CLEARPROOF_FAIL_ON_SKIP=1              fail if any test skipped
+#   CLEARPROOF_FAIL_ON_SKIP_REASON=<text>  fail if a skip reason contains <text> (case-insensitive),
+#                                          for gates that legitimately skip tests owned by other jobs
+def _skip_reason(report) -> str:
+    longrepr = report.longrepr
+    return str(longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else longrepr)
+
+
 def pytest_sessionfinish(session, exitstatus):
-    if os.environ.get("CLEARPROOF_FAIL_ON_SKIP") != "1" or exitstatus != 0:
-        return
+    fail_all = os.environ.get("CLEARPROOF_FAIL_ON_SKIP") == "1"
+    needle = os.environ.get("CLEARPROOF_FAIL_ON_SKIP_REASON", "").strip().lower()
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-    skipped = len(reporter.stats.get("skipped", [])) if reporter is not None else 0
-    if skipped:
-        if reporter is not None:
-            reporter.write_line(f"CLEARPROOF_FAIL_ON_SKIP: {skipped} test(s) skipped in a gate job", red=True)
+    if exitstatus != 0 or not (fail_all or needle) or reporter is None:
+        return
+    skipped = reporter.stats.get("skipped", [])
+    offending = skipped if fail_all else [r for r in skipped if needle in _skip_reason(r).lower()]
+    if offending:
+        reporter.write_line(f"CLEARPROOF gate: {len(offending)} test(s) skipped for a required dependency", red=True)
+        for report in offending[:20]:
+            reporter.write_line(f"  {report.nodeid}: {_skip_reason(report)}", red=True)
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
