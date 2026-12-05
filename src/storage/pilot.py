@@ -288,6 +288,8 @@ class PilotTransaction:
             "issuance-root",
             "issuer-root",
             "sanctions-root",
+            "root-quorum",
+            "root-quorum-halt",
             "policy-activation",
             "wallet-quota",
             "enrollment-inventory",

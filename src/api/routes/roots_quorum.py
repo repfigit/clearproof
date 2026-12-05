@@ -119,15 +119,18 @@ async def quorum_status(
     async with store.transaction() as tx:
         quorum_ids = await tx.record_ids(QUORUM_HEAD_KIND, limit=64)
         for policy in tenant_policies:
-            prefix = f"{policy.kind}:"
             heads = []
             for record_id in quorum_ids:
-                if not record_id.startswith(prefix):
-                    continue
                 row = await tx.read(QUORUM_HEAD_KIND, record_id)
                 if row is None:  # pragma: no cover
                     continue
                 snap = row.value.get("snapshot", {})
+                if (
+                    snap.get("kind") != policy.kind
+                    or snap.get("chain_id") != policy.chain_id
+                    or str(snap.get("registry_address", "")).lower() != policy.registry_address.lower()
+                ):
+                    continue
                 heads.append(
                     {
                         "record_id": record_id,
