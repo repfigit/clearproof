@@ -19,11 +19,10 @@ python scripts/build_sanctions_tree.py
 
 Expected: address count and list digest printed, `artifacts/sanctions_tree.json` written from the live OFAC and EU feeds.
 
-Do not pass `--offline` with the default artifact path when updating a reviewed repository checkout: `--offline` writes only the hardcoded seed addresses and causes Step 2 to abort on the >50% address-drop guard while leaving `artifacts/sanctions_tree.json` out of sync. For an offline smoke test, write to disposable paths instead:
+Do not pass `--offline` with the default artifact path when updating a reviewed repository checkout: `--offline` writes only the hardcoded seed addresses and causes Step 2 to abort on the >50% address-drop guard while leaving `artifacts/sanctions_tree.json` out of sync. For an isolated offline smoke test, write directly to a disposable path instead:
 
 ```bash
-python scripts/build_sanctions_tree.py --offline --output /tmp/sanctions_tree.json
-python scripts/build_pilot_sanctions_tree.py --input /tmp/sanctions_tree.json --output /tmp/pilot_sanctions_tree.json
+python scripts/build_pilot_sanctions_tree.py --fetch --offline --output /tmp/pilot_sanctions_tree.json
 ```
 
 ## 2. Derive the pilot tree
