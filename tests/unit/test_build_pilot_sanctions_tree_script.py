@@ -240,11 +240,22 @@ async def test_large_drop_is_refused_unless_explicitly_allowed(tmp_path, capsys)
         ("not-a-dict", ["<malformed sources>"]),
         ({"a": "not-a-dict", "b": {"fetched": True}}, ["a"]),
         ({"b": {"error": "boom"}, "a": {"fetched": False}, "c": {}}, ["a", "b"]),
+        ({"mode": "offline"}, []),
+        ({"mode": "offline", "ofac_sdn_xml": {"fetched": False}}, ["mode", "ofac_sdn_xml"]),
         (None, []),
     ],
 )
 def test_failed_sources_flags_malformed_or_failed_metadata(sources, failed):
     assert builder.failed_sources({"sources": sources}) == failed
+
+
+async def test_offline_address_list_builds_pilot_tree(tmp_path):
+    source = address_list(tmp_path / "offline.json", [A, B], sources={"mode": "offline"})
+    output = tmp_path / "pilot.json"
+    assert await builder.main(["--input", str(source), "--output", str(output)]) == 0
+    artifact = json.loads(output.read_text())
+    assert artifact["sorted_addresses"] == sorted([A, B])
+    assert artifact["input"]["sources"] == {"mode": "offline"}
 
 
 @pytest.mark.parametrize("previous", ["[]", '{"sorted_addresses": "x"}', "not json"])
