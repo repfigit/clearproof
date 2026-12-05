@@ -113,6 +113,9 @@ def failed_sources(provenance: dict[str, Any]) -> list[str]:
     sources = provenance.get("sources") or {}
     if type(sources) is not dict:
         return ["<malformed sources>"]
+    # build_sanctions_tree.py --offline records sources={"mode": "offline"} instead of per-feed dicts.
+    if sources == {"mode": "offline"}:
+        return []
     failed = []
     for name, meta in sources.items():
         if type(meta) is not dict:
