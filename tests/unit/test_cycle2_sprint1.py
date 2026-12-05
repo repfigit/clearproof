@@ -507,13 +507,18 @@ def test_roots_quorum_status_route():
 
     # Success with retained head + durable halt flag (and ignores other root kinds)
     fake_tx = MagicMock()
-    fake_tx.record_ids = AsyncMock(return_value=["sanctions-root:scope-1", "issuer-root:other"])
+    fake_tx.record_ids = AsyncMock(return_value=["a" * 64, "b" * 64])
 
     async def fake_read(kind, record_id):
-        if kind == "root-quorum":
+        if kind == "root-quorum" and record_id == "a" * 64:
             return SimpleNamespace(
                 revision=2,
-                value={"snapshot": {"root": "12345", "issued_at": 1000, "expires_at": 2000}},
+                value={"snapshot": {"kind": "sanctions-root", "root": "12345", "issued_at": 1000, "expires_at": 2000}},
+            )
+        if kind == "root-quorum" and record_id == "b" * 64:
+            return SimpleNamespace(
+                revision=1,
+                value={"snapshot": {"kind": "issuer-root", "root": "99999", "issued_at": 1000, "expires_at": 2000}},
             )
         if kind == "root-quorum-halt":
             return SimpleNamespace(revision=1, value={"halted": True})

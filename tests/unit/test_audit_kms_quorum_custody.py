@@ -316,8 +316,15 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
     }
 
     p_bad_hex_sig = copy.deepcopy(pack)
-    p_bad_hex_sig["pack_signature"] = "z" * 128
+    p_bad_hex_sig["pack_signature"] = pack["pack_signature"].upper()
     assert verify_supervisor_pack(p_bad_hex_sig, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
+
+    p_noncanonical_summary = copy.deepcopy(pack)
+    p_noncanonical_summary["supervision_summary"]["bad"] = 1.5
+    assert verify_supervisor_pack(p_noncanonical_summary, signing_key.public_key()) == {
         "valid": False,
         "reasons": ["invalid_pack_signature"],
     }

@@ -550,6 +550,11 @@ async def test_quorum_root_service_publish_predecessor_and_disagreement_halt():
     assert fake_store.worm[-1]["event_type"] == "root_quorum_published"
     assert not any(kind == "sanctions-root" for kind, _ in fake_store.records)
     assert any(kind == "root-quorum" for kind, _ in fake_store.records)
+    from src.storage.pilot import _identifier, _kind
+
+    for kind, rid in fake_store.records:
+        _kind(kind)
+        _identifier(rid)
 
     # Bad predecessor on rev 2 rejected
     snap2_bad = _make_snapshot(revision=2, root="222", previous_digest="f" * 64, issued_at=1020)

@@ -458,11 +458,12 @@ async function parseBrowserQuorumPolicy(policy: unknown): Promise<ParsedBrowserQ
     typeof kind !== 'string' ||
     !VALID_ROOT_KINDS.has(kind) ||
     !isSafePositiveInt(threshold) ||
-    threshold > 64 ||
+    threshold > 16 ||
     !isSafePositiveInt(maxStalenessSeconds) ||
     maxStalenessSeconds > 86400 ||
     !Array.isArray(authorities) ||
     authorities.length === 0 ||
+    authorities.length > 16 ||
     threshold > authorities.length ||
     threshold * 2 <= authorities.length
   ) {

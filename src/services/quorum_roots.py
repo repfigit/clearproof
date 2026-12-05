@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import Field
 
 from src.auth.principal import Principal
+from src.protocol.canonical import record_digest
 from src.protocol.root_quorum import (
     QuorumAttestedRoot,
     QuorumDisagreementError,
@@ -25,13 +26,19 @@ QUORUM_HALT_KIND = "root-quorum-halt"
 
 
 def quorum_halt_record_id(kind: str, chain_id: int, registry_address: str) -> str:
-    """Stable storage key for a tenant's quorum disagreement halt flag."""
-    return f"{kind}:{chain_id}:{registry_address.lower()}"
+    """Canonical 64-hex storage key for a tenant's quorum disagreement halt flag."""
+    return record_digest(
+        "clearproof/root-quorum-halt/v1",
+        {"kind": kind, "chain_id": chain_id, "registry_address": registry_address.lower()},
+    )
 
 
 def quorum_head_record_id(snapshot: RootSnapshot) -> str:
-    """Stable storage key for a quorum-attested root, kept separate from SignedRootSnapshot heads."""
-    return f"{snapshot.kind}:{root_scope_id(snapshot)}"
+    """Canonical 64-hex storage key for a quorum-attested root, isolated from SignedRootSnapshot heads."""
+    return record_digest(
+        "clearproof/root-quorum-head/v1",
+        {"kind": snapshot.kind, "scope": root_scope_id(snapshot)},
+    )
 
 
 class QuorumPublishRequest(Record):

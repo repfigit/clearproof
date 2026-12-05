@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import re
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -262,7 +263,7 @@ def _verify_pack_signature(
     sig_hex = pack.get("pack_signature")
     if (
         not isinstance(sig_hex, str)
-        or len(sig_hex) != 128
+        or not re.fullmatch(r"[0-9a-f]{128}", sig_hex)
         or checkpoint.key_id != checkpoint_key_id(public_key.public_bytes_raw())
     ):
         return False

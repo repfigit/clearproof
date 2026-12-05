@@ -457,6 +457,13 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
       valid: false,
       reasons: ['invalid_pack_signature'],
     });
+    // Non-canonical supervision_summary value triggers canonicalBytes catch path
+    const nonCanonicalSummary = structuredClone(pack);
+    (nonCanonicalSummary.supervision_summary as Record<string, unknown>).bad = 1.5;
+    expect(verifySupervisorPackOffline(nonCanonicalSummary, key.publicKeyHex)).toEqual({
+      valid: false,
+      reasons: ['invalid_pack_signature'],
+    });
 
     // CSV tamper + SAR leakage + wrong tenant + wrong key
     const multiBad = structuredClone(pack);

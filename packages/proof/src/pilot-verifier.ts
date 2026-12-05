@@ -680,11 +680,12 @@ function parseQuorumPolicy(policy: unknown): ParsedQuorumPolicy | null {
     typeof kind !== 'string' ||
     !VALID_ROOT_KINDS.has(kind) ||
     !isPositiveSafeInt(threshold) ||
-    threshold > 64 ||
+    threshold > 16 ||
     !isPositiveSafeInt(maxStalenessSeconds) ||
     maxStalenessSeconds > 86400 ||
     !Array.isArray(authorities) ||
     authorities.length === 0 ||
+    authorities.length > 16 ||
     threshold > authorities.length ||
     threshold * 2 <= authorities.length
   ) {

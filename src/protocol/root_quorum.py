@@ -43,9 +43,9 @@ class RootQuorumPolicy(Record):
     chain_id: int = Field(ge=1, le=2**53 - 1)
     registry_address: Address
     kind: RootKind
-    threshold: int = Field(strict=True, ge=1, le=64)
+    threshold: int = Field(strict=True, ge=1, le=16)
     max_staleness_seconds: int = Field(strict=True, ge=1, le=86400)
-    authorities: tuple[RootAuthority, ...] = Field(min_length=1, max_length=64)
+    authorities: tuple[RootAuthority, ...] = Field(min_length=1, max_length=16)
 
     @model_validator(mode="after")
     def coherent_quorum(self):
@@ -152,13 +152,13 @@ def reconcile_quorum_candidates(
     if not bundles:
         raise QuorumError("At least one quorum candidate bundle is required")
     policy = RootQuorumPolicy.model_validate(policy)
-    roots_seen: dict[str, RootSnapshot] = {}
+    snapshots_by_digest: dict[str, RootSnapshot] = {}
     for bundle in bundles:
         verified = verify_root_quorum(bundle, policy, now=now)
-        roots_seen[verified.root] = verified
-    if len(roots_seen) > 1:
+        snapshots_by_digest[verified.digest] = verified
+    if len(snapshots_by_digest) > 1:
         raise QuorumDisagreementError(
             "Multi-operator root disagreement detected; halting publication",
-            conflicting_roots=tuple(sorted(roots_seen)),
+            conflicting_roots=tuple(sorted({snap.root for snap in snapshots_by_digest.values()})),
         )
-    return next(iter(roots_seen.values()))
+    return next(iter(snapshots_by_digest.values()))

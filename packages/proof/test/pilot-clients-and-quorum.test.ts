@@ -368,11 +368,15 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
     expect(verifyRootQuorumOffline(validBundle, policy, -1).reasons).toEqual(['invalid_clock']);
     expect(verifyRootQuorumOffline(validBundle, null, 2100).reasons).toEqual(['invalid_policy']);
     expect(verifyRootQuorumOffline(validBundle, makePolicy({ threshold: 4 }), 2100).reasons).toEqual(['invalid_policy']);
-    // Non-majority thresholds (e.g. 1-of-3, 1-of-2) are rejected to match PilotQuorumCheckpoint.
+    // Non-majority thresholds (e.g. 1-of-3, 1-of-2) and >16 operators are rejected to match PilotQuorumCheckpoint.
     expect(verifyRootQuorumOffline(validBundle, makePolicy({ threshold: 1 }), 2100).reasons).toEqual(['invalid_policy']);
     expect(verifyRootQuorumOffline(validBundle, makePolicy({
       threshold: 1,
       authorities: [policy.authorities[0], policy.authorities[1]],
+    }), 2100).reasons).toEqual(['invalid_policy']);
+    expect(verifyRootQuorumOffline(validBundle, makePolicy({
+      threshold: 9,
+      authorities: Array.from({ length: 17 }, () => policy.authorities[0]),
     }), 2100).reasons).toEqual(['invalid_policy']);
     expect(verifyRootQuorumOffline(validBundle, makePolicy({ threshold: 1, authorities: ['bad'] }), 2100).reasons).toEqual(['invalid_policy']);
     expect(verifyRootQuorumOffline(validBundle, makePolicy({

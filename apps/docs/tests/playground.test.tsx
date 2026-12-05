@@ -424,10 +424,16 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       'invalid_policy',
     ]);
 
-    // Non-majority thresholds (e.g. 1-of-3) are rejected to match PilotQuorumCheckpoint.
+    // Non-majority thresholds (e.g. 1-of-3) and >16 operators are rejected to match PilotQuorumCheckpoint.
     const nonMajority = structuredClone(basePolicy) as Record<string, unknown>;
     nonMajority.threshold = 1;
     expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(nonMajority), q.referenceNow)).reasons).toEqual([
+      'invalid_policy',
+    ]);
+    const tooManyOps = structuredClone(basePolicy) as { threshold: number; authorities: Array<Record<string, unknown>> };
+    tooManyOps.threshold = 9;
+    tooManyOps.authorities = Array.from({ length: 17 }, () => tooManyOps.authorities[0]);
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(tooManyOps), q.referenceNow)).reasons).toEqual([
       'invalid_policy',
     ]);
 

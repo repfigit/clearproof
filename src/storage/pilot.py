@@ -293,6 +293,8 @@ class PilotTransaction:
             "enrollment-inventory",
             "wallet-delegation-log",
             "trust-profile",
+            "root-quorum",
+            "root-quorum-halt",
         ):
             raise RecordConflict("Pilot record is immutable")
         revision = (row["revision"] if row else 0) + 1
