@@ -262,6 +262,14 @@ describe('pure-TS pilot-transfer-v3 proof verifier', () => {
     const early = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: 1759999999 });
     expect(early.rejectionReasons).toEqual(['proof_not_yet_valid']);
 
+    const justBeforeExpiry = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: 1760000299 });
+    expect(justBeforeExpiry.valid).toBe(true);
+    expect(justBeforeExpiry.rejectionReasons).toEqual([]);
+
+    const atExpiry = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: 1760000300 });
+    expect(atExpiry.valid).toBe(false);
+    expect(atExpiry.rejectionReasons).toEqual(['proof_expired']);
+
     const badWindowSignals = [...VALID_SIGNALS];
     badWindowSignals[3] = '0';
     badWindowSignals[5] = '1760000999';

@@ -256,7 +256,7 @@ export async function verifyPilotProof(
     rejectionReasons.push('invalid_now');
   } else {
     if (opts.now < signals.evaluatedAt) rejectionReasons.push('proof_not_yet_valid');
-    if (opts.now > signals.proofExpiresAt) rejectionReasons.push('proof_expired');
+    if (opts.now >= signals.proofExpiresAt) rejectionReasons.push('proof_expired');
   }
   if (opts.expectedChainId === undefined) {
     rejectionReasons.push('missing_expected_chain_id');
