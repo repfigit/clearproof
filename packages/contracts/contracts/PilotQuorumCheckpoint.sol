@@ -182,6 +182,7 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
             proposal.snapshotDigest != input.snapshotDigest || proposal.root != input.root
                 || proposal.validFrom != input.validFrom || proposal.validUntil != input.validUntil
         ) {
+            hasAttested[proposalKey][msg.sender] = true;
             halted[input.tenantHash] = true;
             emit QuorumDisagreementHalted(
                 input.tenantHash, input.rootScope, input.approvalRevision, proposal.root, input.root, msg.sender
@@ -230,19 +231,27 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
     }
 
     /// @dev A configured operator attesting the revision that is already the published head of
-    /// this config epoch. A matching attestation is rejected as stale (no state change); a
-    /// conflicting one (different digest, root or validity window) halts the tenant, so a
-    /// disagreeing operator that was simply slower than the threshold is still heard.
+    /// this config epoch. The late input must still be well-formed and currently valid; a matching
+    /// attestation is rejected as stale (no state change), while a conflicting one records the
+    /// operator's attestation for this revision and halts the tenant so a slower operator is heard
+    /// once without being able to re-halt the same revision after admin recovery.
     function _lateAttestation(AttestationInput calldata input, Checkpoint storage published, uint64 epoch)
         private
         returns (bool)
     {
+        if (input.expectedRevision >= input.approvalRevision) revert StaleRevision();
+        if (
+            input.snapshotDigest == bytes32(0) || input.root >= SCALAR_FIELD || input.validFrom > block.timestamp
+                || input.validUntil <= block.timestamp || input.validUntil <= input.validFrom
+                || input.validUntil > MAX_SAFE_INTEGER || input.validUntil - input.validFrom > 1 days
+        ) revert InvalidApproval();
         bytes32 proposalKey = keccak256(abi.encode(input.tenantHash, input.rootScope, epoch, input.approvalRevision));
         if (hasAttested[proposalKey][msg.sender]) revert AlreadyAttested();
         if (
             published.snapshotDigest == input.snapshotDigest && published.root == input.root
                 && published.validFrom == input.validFrom && published.validUntil == input.validUntil
         ) revert StaleRevision();
+        hasAttested[proposalKey][msg.sender] = true;
         halted[input.tenantHash] = true;
         emit QuorumDisagreementHalted(
             input.tenantHash, input.rootScope, input.approvalRevision, published.root, input.root, msg.sender

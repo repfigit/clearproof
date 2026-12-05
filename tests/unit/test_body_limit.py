@@ -112,6 +112,48 @@ async def test_api_app_refuses_oversized_unauthenticated_siwe_verify():
     assert resp.status_code == 413
 
 
+async def test_chunked_oversized_pydantic_model_route_returns_413():
+    from pydantic import BaseModel
+
+    from src.api.main import create_app
+
+    class Payload(BaseModel):
+        value: str
+
+    app = FastAPI()
+
+    @app.post("/model")
+    async def model_route(body: Payload):
+        return {"len": len(body.value)}
+
+    app.add_middleware(RequestBodyLimitMiddleware, max_bytes=32)
+
+    async def small_chunks():
+        yield b'{"value":"'
+        yield b"a" * 32
+        yield b'"}'
+
+    async with await client_for(app) as client:
+        resp = await client.post("/model", content=small_chunks(), headers={"content-type": "application/json"})
+    assert resp.status_code == 413
+    assert resp.json() == {"detail": "Request exceeds the input limit"}
+
+    # Also verify on the real /auth/verify Pydantic route without Content-Length.
+    api_app = create_app()
+
+    async def large_chunks():
+        yield b'{"message":"'
+        chunk = b"a" * 65536
+        for _ in range((MAX_REQUEST_BODY_BYTES // len(chunk)) + 2):
+            yield chunk
+        yield b'","signature":"0x00"}'
+
+    async with await client_for(api_app) as client:
+        resp = await client.post("/auth/verify", content=large_chunks(), headers={"content-type": "application/json"})
+    assert resp.status_code == 413
+    assert resp.json() == {"detail": "Request exceeds the input limit"}
+
+
 async def test_disconnect_messages_are_passed_through_uncounted():
     received = []
 

@@ -25,6 +25,7 @@ from src.adapters.custody_webhook import (
 from src.api.routes import audit as audit_route
 from src.api.routes.proof import _transfers_last_24h
 from src.auth.principal import Principal, TenantPrincipalDependency
+from src.protocol.canonical import canonical_bytes
 from src.protocol.root_quorum import (
     QuorumAttestedRoot,
     QuorumDisagreementError,
@@ -295,6 +296,32 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
     p_head_mismatch["entries"][1]["entry_hash"] = "f" * 64
     assert "head_hash_mismatch" in verify_supervisor_pack(p_head_mismatch, signing_key.public_key())["reasons"]
 
+    # Tampering a redacted entry (even with recomputed checksums) or CSV/summary fails pack_signature
+    p_forged_redacted = copy.deepcopy(pack)
+    p_forged_redacted["entries"][0]["actor_id"] = "forged-actor"
+    p_forged_redacted["entries"][0]["metadata_redacted"] = True
+    p_forged_redacted["checksums"]["entries_sha256"] = hashlib.sha256(
+        canonical_bytes(p_forged_redacted["entries"])
+    ).hexdigest()
+    assert verify_supervisor_pack(p_forged_redacted, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
+
+    p_missing_sig = copy.deepcopy(pack)
+    p_missing_sig["pack_signature"] = "not-128-hex"
+    assert verify_supervisor_pack(p_missing_sig, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
+
+    p_bad_hex_sig = copy.deepcopy(pack)
+    p_bad_hex_sig["pack_signature"] = "z" * 128
+    assert verify_supervisor_pack(p_bad_hex_sig, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
+
     # Tampered row inside ledger breaks verify_chain & blocks export_pack
     # 1) Tamper entry_hash inside sealed payload
     orig_row = db.rows[0]
@@ -508,6 +535,10 @@ def test_root_quorum_policy_verification_and_disagreement():
     # Policy validation errors
     with pytest.raises(ValueError, match="cannot exceed"):
         RootQuorumPolicy(**{**policy.model_dump(), "threshold": 4})
+    with pytest.raises(ValueError, match="strict majority"):
+        RootQuorumPolicy(**{**policy.model_dump(), "threshold": 1})
+    with pytest.raises(ValueError, match="strict majority"):
+        RootQuorumPolicy(**{**policy.model_dump(), "threshold": 1, "authorities": (auths[0], auths[1])})
     with pytest.raises(ValueError, match="Duplicate operator key"):
         RootQuorumPolicy(**{**policy.model_dump(), "authorities": (auths[0], auths[0])})
     wrong_scope_auth = auths[0].model_copy(update={"tenant_id": "other-tenant"})

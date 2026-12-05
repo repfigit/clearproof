@@ -47,6 +47,8 @@ _WRITE_ROLES = {
     "revocation": "credential:revoke",
     "issuer-root": "tenant:admin",
     "sanctions-root": "tenant:admin",
+    "root-quorum": "tenant:admin",
+    "root-quorum-halt": "tenant:admin",
     "root-source": "tenant:admin",
     "trust-profile": "tenant:admin",
     "transfer-session": "proof:generate",

@@ -378,7 +378,16 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
   if (!isPlainObject(pack) || pack.schema_version !== 'clearproof-supervisor-evidence-pack-v1') {
     return { valid: false, reasons: ['invalid_schema'] };
   }
-  const { entries, csv, checksums, checkpoint, tenant_id: tenantId } = pack;
+  const {
+    entries,
+    csv,
+    checksums,
+    checkpoint,
+    tenant_id: tenantId,
+    exported_at: exportedAt,
+    supervision_summary: supervisionSummary,
+    pack_signature: packSignature,
+  } = pack;
   if (
     !Array.isArray(entries) ||
     entries.length === 0 ||
@@ -386,7 +395,9 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
     !isPlainObject(checksums) ||
     !isPlainObject(checkpoint) ||
     typeof tenantId !== 'string' ||
-    tenantId.length === 0
+    tenantId.length === 0 ||
+    !isNonNegativeSafeInt(exportedAt) ||
+    !isPlainObject(supervisionSummary)
   ) {
     return { valid: false, reasons: ['malformed_pack'] };
   }
@@ -403,10 +414,46 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
   const computedCsvSha = createHash('sha256').update(Buffer.from(csv, 'utf8')).digest('hex');
   if (computedCsvSha !== checksums.csv_sha256) reasons.push('csv_checksum_mismatch');
 
-  if (containsForbiddenSupervisorKeys(entries)) reasons.push('forbidden_sar_or_pii_key_present');
+  if (containsForbiddenSupervisorKeys(entries) || containsForbiddenSupervisorKeys(supervisionSummary)) {
+    reasons.push('forbidden_sar_or_pii_key_present');
+  }
 
-  if (!verifyWormCheckpointOffline(checkpoint, publicKeyHex)) reasons.push('invalid_checkpoint_signature');
+  const checkpointValid = verifyWormCheckpointOffline(checkpoint, publicKeyHex);
+  if (!checkpointValid) reasons.push('invalid_checkpoint_signature');
   if (checkpoint.tenant_id !== tenantId) reasons.push('checkpoint_tenant_mismatch');
+
+  let packSignatureValid = false;
+  if (
+    typeof packSignature === 'string' &&
+    HEX32_RE.test(publicKeyHex) &&
+    typeof checkpoint.key_id === 'string' &&
+    checkpoint.key_id === wormCheckpointKeyId(publicKeyHex) &&
+    computedEntriesSha.length === 64
+  ) {
+    try {
+      const manifest = {
+        schema_version: 'clearproof-supervisor-evidence-pack-v1',
+        tenant_id: tenantId,
+        exported_at: exportedAt,
+        key_id: checkpoint.key_id,
+        from_sequence: checkpoint.from_sequence,
+        to_sequence: checkpoint.to_sequence,
+        entry_count: checkpoint.entry_count,
+        head_hash: checkpoint.head_hash,
+        entries_sha256: computedEntriesSha,
+        csv_sha256: computedCsvSha,
+        supervision_summary: supervisionSummary,
+      };
+      const manifestMsg = Buffer.concat([
+        Buffer.from('clearproof/supervisor-pack/v1\0', 'ascii'),
+        canonicalBytes(manifest),
+      ]);
+      packSignatureValid = verifyEd25519Hex(publicKeyHex, manifestMsg, packSignature);
+    } catch {
+      packSignatureValid = false;
+    }
+  }
+  if (!packSignatureValid) reasons.push('invalid_pack_signature');
 
   let expectedPrev = GENESIS_WORM_HASH;
   let expectedSeq = 1;
@@ -638,7 +685,8 @@ function parseQuorumPolicy(policy: unknown): ParsedQuorumPolicy | null {
     maxStalenessSeconds > 86400 ||
     !Array.isArray(authorities) ||
     authorities.length === 0 ||
-    threshold > authorities.length
+    threshold > authorities.length ||
+    threshold * 2 <= authorities.length
   ) {
     return null;
   }

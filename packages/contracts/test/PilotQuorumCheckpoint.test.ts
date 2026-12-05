@@ -244,7 +244,28 @@ describe("PilotQuorumCheckpoint (N-of-M on-chain root quorum & disagreement halt
     expect(await contract.halted(TENANT)).to.equal(false);
     expect(await contract.head(TENANT, SCOPE)).to.deep.equal(published);
 
-    // A conflicting late attestation from the remaining operator halts the tenant.
+    // Malformed or expired late attestations are rejected without halting the tenant.
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 1, 1, validFrom, validUntil))
+    ).to.be.revertedWithCustomError(contract, "StaleRevision");
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, ethers.ZeroHash, 999n, 0, 1, validFrom, validUntil))
+    ).to.be.revertedWithCustomError(contract, "InvalidApproval");
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, SCALAR_FIELD, 0, 1, validFrom, validUntil))
+    ).to.be.revertedWithCustomError(contract, "InvalidApproval");
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 0, 1, validFrom, now - 1))
+    ).to.be.revertedWithCustomError(contract, "InvalidApproval");
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 0, 1, now + 500, now + 1000))
+    ).to.be.revertedWithCustomError(contract, "InvalidApproval");
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 0, 1, validFrom, validFrom + 86401))
+    ).to.be.revertedWithCustomError(contract, "InvalidApproval");
+    expect(await contract.halted(TENANT)).to.equal(false);
+
+    // A conflicting late attestation from the remaining operator halts the tenant once.
     await expect(
       contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 0, 1, validFrom, validUntil))
     )
@@ -254,25 +275,35 @@ describe("PilotQuorumCheckpoint (N-of-M on-chain root quorum & disagreement halt
     expect(await contract.isCurrent(TENANT, SCOPE)).to.equal(false);
     expect(await contract.head(TENANT, SCOPE)).to.deep.equal(published);
 
-    // Same root but a different validity window is also a conflict.
+    // Once admin clears the halt, the same operator cannot replay a conflict for the same revision.
     await contract.clearHalt(TENANT);
     await expect(
       contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_1, 100n, 0, 1, validFrom, validUntil - 1))
+    ).to.be.revertedWithCustomError(contract, "AlreadyAttested");
+    expect(await contract.halted(TENANT)).to.equal(false);
+
+    // Same root with a different validity window or digest on a new revision/epoch is also a conflict.
+    const rev2 = inp(TENANT, SCOPE, DIGEST_2, 200n, 1, 2, validFrom, validUntil);
+    await contract.connect(op1).attest(rev2);
+    await expect(contract.connect(op2).attest(rev2)).to.emit(contract, "QuorumCheckpointPublished");
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_2, 200n, 1, 2, validFrom, validUntil - 1))
     ).to.emit(contract, "QuorumDisagreementHalted");
     await contract.clearHalt(TENANT);
+
+    const rev3 = inp(TENANT, SCOPE, DIGEST_2, 300n, 2, 3, validFrom, validUntil);
+    await contract.connect(op1).attest(rev3);
+    await expect(contract.connect(op2).attest(rev3)).to.emit(contract, "QuorumCheckpointPublished");
     await expect(
-      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_1, 100n, 0, 1, validFrom + 1, validUntil))
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_2, 300n, 2, 3, validFrom + 1, validUntil))
     ).to.emit(contract, "QuorumDisagreementHalted");
     await contract.clearHalt(TENANT);
-    await expect(
-      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 100n, 0, 1, validFrom, validUntil))
-    ).to.emit(contract, "QuorumDisagreementHalted");
 
     // After reconfiguration the finalized head belongs to an older epoch: an attestation for
     // its revision is stale again, not a disagreement.
     await contract.configureQuorum(TENANT, [op1.address, op2.address, op3.address], 2);
     await expect(
-      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 0, 1, validFrom, validUntil))
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 2, 3, validFrom, validUntil))
     ).to.be.revertedWithCustomError(contract, "StaleRevision");
     expect(await contract.halted(TENANT)).to.equal(false);
   });

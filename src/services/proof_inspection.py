@@ -98,8 +98,16 @@ class ProofInspectionService:
             registry_address=self._pins.registry_address,
             now=now,
         )
+        from src.services.quorum_roots import QUORUM_HALT_KIND, quorum_halt_record_id
+
         for name in ("issuance", "issuers", "sanctions"):
             signed = SignedRootSnapshot.model_validate(self._inputs[name])
+            halt = await tx.read(
+                QUORUM_HALT_KIND,
+                quorum_halt_record_id(signed.snapshot.kind, signed.snapshot.chain_id, signed.snapshot.registry_address),
+            )
+            if halt is not None and halt.value.get("halted"):
+                raise RootTrustError("Root quorum is halted after operator disagreement")
             head = await tx.read(signed.snapshot.kind, root_scope_id(signed.snapshot))
             if head is None:
                 raise RootTrustError("Current root is not retained in this tenant")

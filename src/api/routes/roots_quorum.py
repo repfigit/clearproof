@@ -13,7 +13,13 @@ from src.auth.principal import Principal, TenantPrincipalDependency
 from src.protocol.root_quorum import QuorumDisagreementError, QuorumError, RootQuorumPolicy
 from src.protocol.root_snapshot import RootKind
 from src.prover.pilot_artifacts import strict_json
-from src.services.quorum_roots import QuorumPublishRequest, QuorumRootService
+from src.services.quorum_roots import (
+    QUORUM_HALT_KIND,
+    QUORUM_HEAD_KIND,
+    QuorumPublishRequest,
+    QuorumRootService,
+    quorum_halt_record_id,
+)
 from src.storage.pilot import PilotStore, RecordConflict
 
 router = APIRouter(
@@ -111,11 +117,14 @@ async def quorum_status(
     store = PilotStore(db, cipher, principal)
     statuses = []
     async with store.transaction() as tx:
+        quorum_ids = await tx.record_ids(QUORUM_HEAD_KIND, limit=64)
         for policy in tenant_policies:
-            ids = await tx.record_ids(policy.kind, limit=16)
+            prefix = f"{policy.kind}:"
             heads = []
-            for record_id in ids:
-                row = await tx.read(policy.kind, record_id)
+            for record_id in quorum_ids:
+                if not record_id.startswith(prefix):
+                    continue
+                row = await tx.read(QUORUM_HEAD_KIND, record_id)
                 if row is None:  # pragma: no cover
                     continue
                 snap = row.value.get("snapshot", {})
@@ -128,6 +137,9 @@ async def quorum_status(
                         "expires_at": snap.get("expires_at"),
                     }
                 )
+            halt_row = await tx.read(
+                QUORUM_HALT_KIND, quorum_halt_record_id(policy.kind, policy.chain_id, policy.registry_address)
+            )
             statuses.append(
                 {
                     "kind": policy.kind,
@@ -136,6 +148,7 @@ async def quorum_status(
                     "threshold": policy.threshold,
                     "operator_count": len(policy.authorities),
                     "max_staleness_seconds": policy.max_staleness_seconds,
+                    "halted": bool(halt_row is not None and halt_row.value.get("halted")),
                     "heads": heads,
                 }
             )

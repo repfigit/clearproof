@@ -505,15 +505,21 @@ def test_roots_quorum_status_route():
     with patch("src.api.routes.roots_quorum.require_record_cipher", side_effect=RuntimeError("no cipher")):
         assert TestClient(app_no_cipher).get("/pilot/roots/quorum-status").status_code == 503
 
-    # Success with retained head
+    # Success with retained head + durable halt flag (and ignores other root kinds)
     fake_tx = MagicMock()
-    fake_tx.record_ids = AsyncMock(return_value=["scope-1"])
-    fake_tx.read = AsyncMock(
-        return_value=SimpleNamespace(
-            revision=2,
-            value={"snapshot": {"root": "12345", "issued_at": 1000, "expires_at": 2000}},
-        )
-    )
+    fake_tx.record_ids = AsyncMock(return_value=["sanctions-root:scope-1", "issuer-root:other"])
+
+    async def fake_read(kind, record_id):
+        if kind == "root-quorum":
+            return SimpleNamespace(
+                revision=2,
+                value={"snapshot": {"root": "12345", "issued_at": 1000, "expires_at": 2000}},
+            )
+        if kind == "root-quorum-halt":
+            return SimpleNamespace(revision=1, value={"halted": True})
+        return None
+
+    fake_tx.read = AsyncMock(side_effect=fake_read)
 
     @asynccontextmanager
     async def tx_ctx():
@@ -524,6 +530,8 @@ def test_roots_quorum_status_route():
         assert r.status_code == 200
         body = r.json()
         assert body["schema_version"] == "clearproof-root-quorum-status-v1"
+        assert body["policies"][0]["halted"] is True
+        assert len(body["policies"][0]["heads"]) == 1
         assert body["policies"][0]["heads"][0]["revision"] == 2
 
 

@@ -350,7 +350,20 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
     const truncRes = await verifySupervisorPackInBrowser(JSON.stringify(truncated), fixture.publicKeyHex);
     expect(truncRes.valid).toBe(false);
     expect(truncRes.reasons).toContain('checkpoint_range_mismatch');
+    expect(truncRes.reasons).toContain('invalid_pack_signature');
     expect(truncRes.reasons).not.toContain('entries_checksum_mismatch');
+
+    // Forging a redacted entry (even with recomputed checksums) must fail pack_signature.
+    const forgedRedacted = structuredClone(base) as Record<string, unknown>;
+    const forgedEntries = forgedRedacted.entries as Array<Record<string, unknown>>;
+    forgedEntries[0].metadata_redacted = true;
+    forgedEntries[0].actor_id = 'forged-actor';
+    (forgedRedacted.checksums as Record<string, unknown>).entries_sha256 = createHash('sha256')
+      .update(canonicalJsonString(forgedEntries))
+      .digest('hex');
+    const forgedRes = await verifySupervisorPackInBrowser(JSON.stringify(forgedRedacted), fixture.publicKeyHex);
+    expect(forgedRes.valid).toBe(false);
+    expect(forgedRes.reasons).toEqual(['invalid_pack_signature']);
   });
 
   it('verifies and reconciles deterministic N-of-M root quorum bundles via WebCrypto with fail-closed edge cases', async () => {
@@ -408,6 +421,13 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
     const dupKey = structuredClone(basePolicy) as { authorities: Array<Record<string, unknown>> };
     dupKey.authorities[1].public_key = dupKey.authorities[0].public_key;
     expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(dupKey), q.referenceNow)).reasons).toEqual([
+      'invalid_policy',
+    ]);
+
+    // Non-majority thresholds (e.g. 1-of-3) are rejected to match PilotQuorumCheckpoint.
+    const nonMajority = structuredClone(basePolicy) as Record<string, unknown>;
+    nonMajority.threshold = 1;
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(nonMajority), q.referenceNow)).reasons).toEqual([
       'invalid_policy',
     ]);
 

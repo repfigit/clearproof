@@ -355,6 +355,31 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
       ...unsignedCp,
       signature: signBody('clearproof/worm-checkpoint/v1', unsignedCp, key.privateKey),
     };
+    const entriesSha256 = createHash('sha256').update(canonicalBytes(entries)).digest('hex');
+    const csvSha256 = createHash('sha256').update(Buffer.from(csv, 'utf8')).digest('hex');
+    const supervisionSummary = {
+      framework: 'FATF-R15-R16-Supervision-2025',
+      chain_verified: true,
+      entry_count: 2,
+      total_ledger_entries: 2,
+      sar_anti_tipping_off_enforced: true,
+      redacted_field_count: 1,
+      first_occurred_at: 1760000010,
+      last_occurred_at: 1760000020,
+    };
+    const packManifest = {
+      schema_version: 'clearproof-supervisor-evidence-pack-v1',
+      tenant_id: tenantId,
+      exported_at: 1760000030,
+      key_id: unsignedCp.key_id,
+      from_sequence: 1,
+      to_sequence: 2,
+      entry_count: 2,
+      head_hash: e2Hash,
+      entries_sha256: entriesSha256,
+      csv_sha256: csvSha256,
+      supervision_summary: supervisionSummary,
+    };
     const pack = {
       schema_version: 'clearproof-supervisor-evidence-pack-v1',
       tenant_id: tenantId,
@@ -363,9 +388,11 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
       entries,
       csv,
       checksums: {
-        entries_sha256: createHash('sha256').update(canonicalBytes(entries)).digest('hex'),
-        csv_sha256: createHash('sha256').update(Buffer.from(csv, 'utf8')).digest('hex'),
+        entries_sha256: entriesSha256,
+        csv_sha256: csvSha256,
       },
+      supervision_summary: supervisionSummary,
+      pack_signature: signBody('clearproof/supervisor-pack/v1', packManifest, key.privateKey),
     };
     return { key, pack };
   }
@@ -404,6 +431,32 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
     const nonCanonical = structuredClone(pack);
     (nonCanonical.entries[0].metadata as Record<string, unknown>).bad = 1.5;
     expect(verifySupervisorPackOffline(nonCanonical, key.publicKeyHex).reasons).toContain('entries_checksum_mismatch');
+
+    // Tampering a redacted entry + recomputing unsigned checksums must fail pack_signature
+    const forgedRedacted = structuredClone(pack);
+    forgedRedacted.entries[1].actor_id = 'forged-actor';
+    forgedRedacted.entries[1].event_type = 'forged_event';
+    forgedRedacted.checksums.entries_sha256 = createHash('sha256')
+      .update(canonicalBytes(forgedRedacted.entries))
+      .digest('hex');
+    const forgedRes = verifySupervisorPackOffline(forgedRedacted, key.publicKeyHex);
+    expect(forgedRes.valid).toBe(false);
+    expect(forgedRes.reasons).toEqual(['invalid_pack_signature']);
+
+    // Tampering supervision_summary or CSV + recomputing csv_sha256 must fail pack_signature
+    const forgedCsv = structuredClone(pack);
+    forgedCsv.csv += '99,fake,fake,fake,fake,1,abc\n';
+    forgedCsv.checksums.csv_sha256 = createHash('sha256').update(Buffer.from(forgedCsv.csv, 'utf8')).digest('hex');
+    expect(verifySupervisorPackOffline(forgedCsv, key.publicKeyHex)).toEqual({
+      valid: false,
+      reasons: ['invalid_pack_signature'],
+    });
+    const forgedSummary = structuredClone(pack);
+    forgedSummary.supervision_summary.redacted_field_count = 0;
+    expect(verifySupervisorPackOffline(forgedSummary, key.publicKeyHex)).toEqual({
+      valid: false,
+      reasons: ['invalid_pack_signature'],
+    });
 
     // CSV tamper + SAR leakage + wrong tenant + wrong key
     const multiBad = structuredClone(pack);

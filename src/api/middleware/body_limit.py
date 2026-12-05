@@ -44,19 +44,25 @@ class RequestBodyLimitMiddleware:
                     return
 
         received = 0
+        exceeded = False
         response_started = False
 
         async def limited_receive():
-            nonlocal received
+            nonlocal received, exceeded
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > self.max_bytes:
+                    exceeded = True
                     raise _BodyTooLarge
             return message
 
         async def tracking_send(message):
             nonlocal response_started
+            if exceeded and not response_started:
+                # Suppress any 400 body-parse error emitted when FastAPI catches _BodyTooLarge
+                # inside request.json()/body() so the caller consistently receives HTTP 413.
+                return
             if message["type"] == "http.response.start":
                 response_started = True
             await send(message)
@@ -66,6 +72,7 @@ class RequestBodyLimitMiddleware:
         except _BodyTooLarge:
             if response_started:
                 raise
+        if exceeded:
             await _reject(send, 413, "Request exceeds the input limit")
 
 

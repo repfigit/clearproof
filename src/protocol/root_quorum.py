@@ -51,6 +51,8 @@ class RootQuorumPolicy(Record):
     def coherent_quorum(self):
         if self.threshold > len(self.authorities):
             raise ValueError("Quorum threshold cannot exceed configured operator count")
+        if self.threshold * 2 <= len(self.authorities):
+            raise ValueError("Quorum threshold must be a strict majority of configured operators")
         if len({a.key_id for a in self.authorities}) != len(self.authorities):
             raise ValueError("Duplicate operator key in quorum policy")
         for auth in self.authorities:
