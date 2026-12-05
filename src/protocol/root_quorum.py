@@ -19,9 +19,16 @@ class QuorumError(RootTrustError):
 class QuorumDisagreementError(QuorumError):
     """Operators attested conflicting roots for the same kind and revision."""
 
-    def __init__(self, message: str, *, conflicting_roots: tuple[str, ...]):
+    def __init__(
+        self,
+        message: str,
+        *,
+        conflicting_roots: tuple[str, ...],
+        conflicting_snapshot_digests: tuple[str, ...] = (),
+    ):
         super().__init__(message)
         self.conflicting_roots = conflicting_roots
+        self.conflicting_snapshot_digests = conflicting_snapshot_digests
 
 
 class OperatorRootAttestation(Record):
@@ -160,5 +167,6 @@ def reconcile_quorum_candidates(
         raise QuorumDisagreementError(
             "Multi-operator root disagreement detected; halting publication",
             conflicting_roots=tuple(sorted({snap.root for snap in snapshots_by_digest.values()})),
+            conflicting_snapshot_digests=tuple(sorted(snapshots_by_digest)),
         )
     return next(iter(snapshots_by_digest.values()))

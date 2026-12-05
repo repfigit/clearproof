@@ -101,28 +101,38 @@ class QuorumRootService:
         try:
             approved = reconcile_quorum_candidates(request.candidates, self._policy, now=now)
         except QuorumDisagreementError as exc:
+            conflicting_snapshot_digests = list(exc.conflicting_snapshot_digests)
+            conflicting_root_count = (
+                len(conflicting_snapshot_digests) if conflicting_snapshot_digests else len(exc.conflicting_roots)
+            )
             async with self._store.transaction() as tx:
                 existing_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
+                halt_value: dict[str, Any] = {
+                    "halted": True,
+                    "kind": self._policy.kind,
+                    "halted_at": now,
+                    "conflicting_roots": list(exc.conflicting_roots),
+                }
+                if conflicting_snapshot_digests:
+                    halt_value["conflicting_snapshot_digests"] = conflicting_snapshot_digests
                 await tx.put(
                     QUORUM_HALT_KIND,
                     halt_id,
-                    {
-                        "halted": True,
-                        "kind": self._policy.kind,
-                        "halted_at": now,
-                        "conflicting_roots": list(exc.conflicting_roots),
-                    },
+                    halt_value,
                     expected_revision=existing_halt.revision if existing_halt else None,
                 )
+                audit_metadata: dict[str, Any] = {
+                    "kind": self._policy.kind,
+                    "conflicting_root_count": conflicting_root_count,
+                    "conflicting_roots": list(exc.conflicting_roots),
+                }
+                if conflicting_snapshot_digests:
+                    audit_metadata["conflicting_snapshot_digests"] = conflicting_snapshot_digests
                 await tx.append_worm_audit(
                     event_type="root_quorum_disagreement_halt",
                     transfer_ref=f"{self._policy.kind}:{self._policy.chain_id}",
                     occurred_at=now,
-                    metadata={
-                        "kind": self._policy.kind,
-                        "conflicting_root_count": len(exc.conflicting_roots),
-                        "conflicting_roots": list(exc.conflicting_roots),
-                    },
+                    metadata=audit_metadata,
                 )
             raise
 
@@ -136,6 +146,7 @@ class QuorumRootService:
                 raise QuorumDisagreementError(
                     "Root quorum is halted after operator disagreement; clear halt before publishing",
                     conflicting_roots=tuple(halt.value.get("conflicting_roots", ())),
+                    conflicting_snapshot_digests=tuple(halt.value.get("conflicting_snapshot_digests", ())),
                 )
             rid = quorum_head_record_id(approved)
             previous = await tx.read(QUORUM_HEAD_KIND, rid)
