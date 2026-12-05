@@ -1,5 +1,13 @@
 # ZK Travel Rule Compliance Bridge — Agentic Coding Specification
 
+> **Retired (December 2026):** the legacy 16-signal profile described here was
+> retired and removed (circuit, contracts, scripts, routes, SDK/CLI paths and
+> vectors). It was unsound against an untrusted prover: the wallet hash and amount
+> were free private inputs, and the credential circuit had no issuance-tree check.
+> Entries for legacy scripts and tests below are historical; those files no longer exist.
+> The `HybridPayload` AES-256-GCM v1 envelope and `sar/encryption.py` described here were
+> also removed; HPKE v2 recipient envelopes are the only PII envelope.
+
 ## Overview
 
 This document is a complete agentic coding specification for an AI coding agent (Claude Code, Cursor, Codex, or equivalent) to implement the ZK Travel Rule Compliance Bridge from scratch. It defines system architecture, data models, ZK circuit specifications, external protocol integrations, test requirements, and deployment configuration — with enough precision that a capable coding agent can execute it without human clarification.

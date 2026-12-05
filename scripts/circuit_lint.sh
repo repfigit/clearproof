@@ -25,12 +25,7 @@ fi
 CIRCUIT_FILES=(
     circuits/wallet_ownership_credential.circom
     circuits/wallet_ownership_credential_bls12381.circom
-    circuits/compliance.circom
-    circuits/sanctions_nonmembership.circom
-    circuits/credential_validity.circom
-    circuits/amount_tier.circom
     circuits/lib/merkle_tree.circom
-    circuits/lib/poseidon_hasher.circom
     circuits/lib/poseidon_bls12381.circom
     # Current profile (pilot-transfer-v3). Circomspect analyzes only the
     # templates defined in the file it is given, so every file is listed.
@@ -44,25 +39,9 @@ CIRCUIT_FILES=(
     circuits/generated/poseidon_bls12381_constants.circom
 )
 
-# Known-intentional findings (matched as substrings against warning text):
-#
-# 1-2. domain_chain_id / domain_contract_hash are public inputs constrained
-#      CONTRACT-side (ComplianceRegistry checks block.chainid / address hash).
-#      Security comes from the verifier contract; see the "DOMAIN BINDING"
-#      comment block in compliance.circom.
-# 3.   is_compliant is a constant output (is_compliant <== 1). Reaching the
-#      assignment means all constraints passed; the circuit aborts otherwise.
-# 4.   SanctionsNonMembership.valid is cosmetic — the gap-proof constraints
-#      abort the circuit on failure. Documented in the template.
-# 5.   The `valid` output in sanctions_nonmembership.circom itself (same
-#      rationale as 4).
-ALLOWLIST=(
-    "signal \`domain_chain_id\` is not used by the template"
-    "signal \`domain_contract_hash\` is not used by the template"
-    "signal \`is_compliant\` is not constrained by the template"
-    "output signal \`valid\` defined by the template \`SanctionsNonMembership\` is not constrained in \`ComplianceProof\`"
-    "signal \`valid\` is not constrained by the template"
-)
+# There is no global allowlist. The legacy 16-signal circuits and their
+# file-wide exceptions (domain_contract_hash, is_compliant, SanctionsNonMembership
+# `valid`) were removed when the legacy profile was retired.
 
 # Per-file findings with an exact expected count: "file|count|message substring".
 #
@@ -141,11 +120,6 @@ for f in "${CIRCUIT_FILES[@]}"; do
     cat "$findings" >>"$unexpected"
 done
 
-# Subtract the findings that are intentional in every file.
-for allowed in "${ALLOWLIST[@]}"; do
-    grep -vF "$allowed" "$unexpected" > "$unexpected.tmp" || true
-    mv "$unexpected.tmp" "$unexpected"
-done
 cat "$mismatch" >>"$unexpected"
 
 remaining=$(grep -cE "^(warning|error)" "$unexpected" || true)

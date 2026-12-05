@@ -7,10 +7,7 @@ that can be parsed and verified using the official protobuf definitions.
 
 from __future__ import annotations
 
-import base64
 import json
-import time
-import uuid
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -22,8 +19,14 @@ from src.protocol.bridges.grpc_trisa_bridge import (
     SecureEnvelopeBuilder,
     TRISAError,
 )
-from src.protocol.compliance_proof import ComplianceProof
-from src.protocol.hybrid_payload import HybridPayload
+
+TRANSFER_ID = "synthetic-transfer-0001"
+
+
+@pytest.fixture
+def pilot_bilateral() -> dict:
+    """Synthetic, non-PII stand-in for a pilot-transfer-v3 bilateral payload."""
+    return {"receipt_id": "ab" * 32, "proof_profile": "pilot-transfer-v3", "envelope": {"kid": "synthetic"}}
 
 
 @pytest.fixture
@@ -51,8 +54,7 @@ class TestSecureEnvelopeBuilder:
 
     def test_envelope_fields_match_proto(
         self,
-        sample_compliance_proof: ComplianceProof,
-        sample_hybrid_payload: HybridPayload,
+        pilot_bilateral: dict,
         rsa_keypair,
     ):
         """Envelope has all required proto fields."""
@@ -63,14 +65,13 @@ class TestSecureEnvelopeBuilder:
             originator_signing_key=b"test-signing-key",
         )
 
-        envelope = builder.build_envelope(
-            transfer_id=sample_compliance_proof.transfer_id,
-            compliance_proof=sample_compliance_proof,
-            hybrid_payload=sample_hybrid_payload,
+        envelope = builder.build_pilot_envelope(
+            transfer_id=TRANSFER_ID,
+            bilateral_payload=pilot_bilateral,
         )
 
         # Verify all proto3 required fields are present with correct values
-        assert envelope.id == sample_compliance_proof.transfer_id
+        assert envelope.id == TRANSFER_ID
         assert len(envelope.payload) > 0
         assert len(envelope.encryption_key) > 0
         assert envelope.encryption_algorithm == "AES-256-GCM"
@@ -83,8 +84,7 @@ class TestSecureEnvelopeBuilder:
 
     def test_envelope_roundtrip_decryption(
         self,
-        sample_compliance_proof: ComplianceProof,
-        sample_hybrid_payload: HybridPayload,
+        pilot_bilateral: dict,
         rsa_keypair,
     ):
         """Encrypted envelope can be decrypted by the beneficiary."""
@@ -95,30 +95,22 @@ class TestSecureEnvelopeBuilder:
             originator_signing_key=b"test-signing-key",
         )
 
-        envelope = builder.build_envelope(
-            transfer_id=sample_compliance_proof.transfer_id,
-            compliance_proof=sample_compliance_proof,
-            hybrid_payload=sample_hybrid_payload,
+        envelope = builder.build_pilot_envelope(
+            transfer_id=TRANSFER_ID,
+            bilateral_payload=pilot_bilateral,
         )
 
         # Parse and decrypt
         payload = builder.parse_envelope(envelope, private_key)
 
         # Verify payload structure
-        assert "zk_compliance_proof" in payload
-        assert "encrypted_pii" in payload
-        assert "pii_nonce" in payload
-        assert payload["payload_version"] == "1.0"
-
-        # Verify compliance proof data
-        proof = payload["zk_compliance_proof"]
-        assert proof["proof_id"] == sample_compliance_proof.proof_id
-        assert proof["jurisdiction"] == sample_compliance_proof.jurisdiction
+        assert payload["payload_version"] == "3.0"
+        assert payload["proof_profile"] == "pilot-transfer-v3"
+        assert payload["pilot_bilateral"] == pilot_bilateral
 
     def test_hmac_verification(
         self,
-        sample_compliance_proof: ComplianceProof,
-        sample_hybrid_payload: HybridPayload,
+        pilot_bilateral: dict,
         rsa_keypair,
     ):
         """HMAC is correctly computed and verifiable."""
@@ -129,10 +121,9 @@ class TestSecureEnvelopeBuilder:
             originator_signing_key=b"test-signing-key",
         )
 
-        envelope = builder.build_envelope(
-            transfer_id=sample_compliance_proof.transfer_id,
-            compliance_proof=sample_compliance_proof,
-            hybrid_payload=sample_hybrid_payload,
+        envelope = builder.build_pilot_envelope(
+            transfer_id=TRANSFER_ID,
+            bilateral_payload=pilot_bilateral,
         )
 
         # Unwrap HMAC secret
@@ -152,8 +143,7 @@ class TestSecureEnvelopeBuilder:
 
     def test_tamper_detection(
         self,
-        sample_compliance_proof: ComplianceProof,
-        sample_hybrid_payload: HybridPayload,
+        pilot_bilateral: dict,
         rsa_keypair,
     ):
         """Tampered payload fails HMAC verification."""
@@ -164,10 +154,9 @@ class TestSecureEnvelopeBuilder:
             originator_signing_key=b"test-signing-key",
         )
 
-        envelope = builder.build_envelope(
-            transfer_id=sample_compliance_proof.transfer_id,
-            compliance_proof=sample_compliance_proof,
-            hybrid_payload=sample_hybrid_payload,
+        envelope = builder.build_pilot_envelope(
+            transfer_id=TRANSFER_ID,
+            bilateral_payload=pilot_bilateral,
         )
 
         # Tamper with the payload
@@ -192,8 +181,7 @@ class TestSecureEnvelopeBuilder:
 
     def test_wrapped_key_format(
         self,
-        sample_compliance_proof: ComplianceProof,
-        sample_hybrid_payload: HybridPayload,
+        pilot_bilateral: dict,
         rsa_keypair,
     ):
         """Wrapped encryption key is valid RSA-OAEP ciphertext."""
@@ -204,10 +192,9 @@ class TestSecureEnvelopeBuilder:
             originator_signing_key=b"test-signing-key",
         )
 
-        envelope = builder.build_envelope(
-            transfer_id=sample_compliance_proof.transfer_id,
-            compliance_proof=sample_compliance_proof,
-            hybrid_payload=sample_hybrid_payload,
+        envelope = builder.build_pilot_envelope(
+            transfer_id=TRANSFER_ID,
+            bilateral_payload=pilot_bilateral,
         )
 
         # Decrypt the wrapped key
@@ -224,8 +211,7 @@ class TestSecureEnvelopeBuilder:
 
     def test_payload_format(
         self,
-        sample_compliance_proof: ComplianceProof,
-        sample_hybrid_payload: HybridPayload,
+        pilot_bilateral: dict,
         rsa_keypair,
     ):
         """Inner payload is valid JSON with required fields."""
@@ -236,10 +222,9 @@ class TestSecureEnvelopeBuilder:
             originator_signing_key=b"test-signing-key",
         )
 
-        envelope = builder.build_envelope(
-            transfer_id=sample_compliance_proof.transfer_id,
-            compliance_proof=sample_compliance_proof,
-            hybrid_payload=sample_hybrid_payload,
+        envelope = builder.build_pilot_envelope(
+            transfer_id=TRANSFER_ID,
+            bilateral_payload=pilot_bilateral,
         )
 
         # Parse the envelope
@@ -247,21 +232,12 @@ class TestSecureEnvelopeBuilder:
 
         # Verify JSON structure
         assert isinstance(payload, dict)
-        assert "zk_compliance_proof" in payload
-        assert "encrypted_pii" in payload
-        assert "pii_nonce" in payload
-        assert "pii_associated_data" in payload
-        assert "ivms101_version" in payload
-        assert "payload_version" in payload
-
-        # Verify base64 encoding
-        decoded_pii = base64.b64decode(payload["encrypted_pii"])
-        assert len(decoded_pii) > 0
+        assert set(payload) == {"proof_profile", "payload_version", "ivms101_profile", "pilot_bilateral"}
+        assert payload["ivms101_profile"] == "clearproof-transfer-information-v1"
 
     def test_transfer_state_values(
         self,
-        sample_compliance_proof: ComplianceProof,
-        sample_hybrid_payload: HybridPayload,
+        pilot_bilateral: dict,
         rsa_keypair,
     ):
         """Envelope supports all valid TransferState values."""
@@ -273,10 +249,9 @@ class TestSecureEnvelopeBuilder:
         )
 
         for state in [pb2.STARTED, pb2.PENDING, pb2.ACCEPTED, pb2.COMPLETED, pb2.REJECTED]:
-            envelope = builder.build_envelope(
-                transfer_id=sample_compliance_proof.transfer_id,
-                compliance_proof=sample_compliance_proof,
-                hybrid_payload=sample_hybrid_payload,
+            envelope = builder.build_pilot_envelope(
+                transfer_id=TRANSFER_ID,
+                bilateral_payload=pilot_bilateral,
                 transfer_state=state,
             )
             assert envelope.transfer_state == state
@@ -313,78 +288,6 @@ class TestTRISAError:
         assert "Sanctions match found" in str(error)
 
 
-class TestEnvelopeBuilderDirectUsage:
-    """Tests for direct builder usage without fixtures."""
-
-    def test_build_with_minimal_proof(self):
-        """Builder works with minimal ComplianceProof."""
-        private_key = rsa.generate_private_key(
-            public_exponent=65537,
-            key_size=2048,
-        )
-        public_key = private_key.public_key().public_bytes(
-            encoding=serialization.Encoding.DER,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-
-        proof = ComplianceProof(
-            proof_id=str(uuid.uuid4()),
-            transfer_id=str(uuid.uuid4()),
-            groth16_proof=base64.b64encode(b'{"pi_a":[],"pi_b":[],"pi_c":[]}').decode(),
-            public_signals=[
-                "1",
-                "0",
-                "0",
-                "0",
-                "2",
-                str(int(time.time())),
-                "21843",
-                "0",
-                "25000",
-                "300000",
-                "1000000",
-                "0",
-                "0",
-                "0",
-                "0",
-                str(int(time.time()) + 300),
-            ],
-            verification_key=base64.b64encode(b'{"vk_alpha_1":[]}').decode(),
-            originator_vasp_did="did:web:test.example.com",
-            beneficiary_vasp_did="did:web:beneficiary.example.com",
-            jurisdiction="US",
-            amount_tier=2,
-            proof_generated_at=int(time.time()),
-            proof_expires_at=int(time.time()) + 300,
-        )
-
-        payload = HybridPayload(
-            compliance_proof=proof,
-            encrypted_pii=b"encrypted-pii-data",
-            encryption_algorithm="AES-256-GCM",
-            pii_nonce=b"123456789012",  # 12 bytes
-            pii_associated_data="test-envelope",
-        )
-
-        builder = SecureEnvelopeBuilder(
-            beneficiary_public_key=public_key,
-            originator_signing_key=b"test-signing-key",
-        )
-
-        envelope = builder.build_envelope(
-            transfer_id=proof.transfer_id,
-            compliance_proof=proof,
-            hybrid_payload=payload,
-        )
-
-        assert envelope.id == proof.transfer_id
-        assert envelope.sealed is True
-
-        # Roundtrip
-        parsed = builder.parse_envelope(envelope, private_key)
-        assert "zk_compliance_proof" in parsed
-
-
 class TestUnsealedEnvelope:
     """Tests for parse_envelope with sealed=False path (M6)."""
 
@@ -418,19 +321,13 @@ class TestUnsealedEnvelope:
         assert parsed == raw_payload
 
 
-@pytest.mark.parametrize("fixture", ["sample_hybrid_payload", "sample_hpke_hybrid_payload"])
-def test_beneficiary_decrypts_after_grpc_round_trip(request, fixture, rsa_keypair, open_hybrid_pii):
-    """Originator payload -> sealed SecureEnvelope -> beneficiary parse -> PII decrypts (v1 and HPKE v2)."""
+def test_beneficiary_reads_pilot_payload_after_grpc_round_trip(rsa_keypair, pilot_bilateral):
+    """Originator pilot payload -> sealed SecureEnvelope -> beneficiary parse."""
     private_key, public_key_der = rsa_keypair
-    payload: HybridPayload = request.getfixturevalue(fixture)
     builder = SecureEnvelopeBuilder(public_key_der, b"test-signing-key")
-    envelope = builder.build_envelope(payload.compliance_proof.transfer_id, payload.compliance_proof, payload)
+    envelope = builder.build_pilot_envelope(TRANSFER_ID, pilot_bilateral)
 
-    restored = builder.parse_hybrid_payload(envelope, private_key)
-
-    assert restored == payload
-    assert restored.is_hpke_v2 is payload.is_hpke_v2
-    assert open_hybrid_pii(restored)["originator_name"] == "Test User"
+    assert builder.parse_pilot_payload(envelope, private_key) == pilot_bilateral
 
 
 async def test_server_rejects_unsealed_envelopes_by_default(rsa_keypair):
@@ -451,14 +348,12 @@ async def test_server_rejects_unsealed_envelopes_by_default(rsa_keypair):
     assert seen == []
 
 
-async def test_server_without_handler_does_not_accept(rsa_keypair, sample_compliance_proof, sample_hybrid_payload):
+async def test_server_without_handler_does_not_accept(rsa_keypair, pilot_bilateral):
     from src.protocol.bridges.grpc_trisa_bridge import TRISAServer
 
     private, public = rsa_keypair
     server = TRISAServer(private, public, b"synthetic")
-    request = SecureEnvelopeBuilder(public, b"synthetic").build_envelope(
-        "sealed", sample_compliance_proof, sample_hybrid_payload
-    )
+    request = SecureEnvelopeBuilder(public, b"synthetic").build_pilot_envelope("sealed", pilot_bilateral)
     response = await server.Transfer(request, None)
     assert response.id == "sealed"
     assert response.error.code == errors_pb2.Error.UNIMPLEMENTED
@@ -584,9 +479,7 @@ async def test_client_stream_stops_at_protocol_error(monkeypatch):
 
 
 @pytest.mark.parametrize("mtls", [False, True])
-async def test_factory_serves_real_tls_rpcs(
-    rsa_keypair, tmp_path, monkeypatch, mtls, sample_compliance_proof, sample_hybrid_payload
-):
+async def test_factory_serves_real_tls_rpcs(rsa_keypair, tmp_path, monkeypatch, mtls, pilot_bilateral):
     from datetime import datetime, timedelta, timezone
 
     import grpc
@@ -638,7 +531,7 @@ async def test_factory_serves_real_tls_rpcs(
     monkeypatch.setattr(grpc.aio, "server", factory)
 
     async def accept(payload, request):
-        assert payload["zk_compliance_proof"]["proof_id"] == sample_compliance_proof.proof_id
+        assert payload["pilot_bilateral"] == pilot_bilateral
         return pb2.SecureEnvelope(id=request.id, transfer_state=pb2.ACCEPTED)
 
     server = await module.create_trisa_server(
@@ -662,7 +555,7 @@ async def test_factory_serves_real_tls_rpcs(
                 assert error.value.code() in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED)
         async with module.TRISAClient(f"localhost:{ports[0]}", credentials) as client:
             builder = module.SecureEnvelopeBuilder(public, b"synthetic")
-            request = builder.build_envelope("tls-transfer", sample_compliance_proof, sample_hybrid_payload)
+            request = builder.build_pilot_envelope("tls-transfer", pilot_bilateral)
             result = await client.transfer(request, timeout=5)
             assert result.id == request.id
             assert result.transfer_state == pb2.ACCEPTED

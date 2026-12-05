@@ -1,9 +1,9 @@
 # @clearproof/circuits
 
-Circom source for the clearproof proof profiles, published so anyone can inspect and compile the exact circuits:
+Circom source for the clearproof proof profile, published so anyone can inspect and compile the exact circuits:
 
 - **`pilot-transfer-v3`** (current): `pilot_compliance.circom`, `PilotCompliance(32, 20, 20)`, with 8 public signals. See [`specs/pilot-transfer-v3.md`](https://github.com/repfigit/clearproof/blob/main/specs/pilot-transfer-v3.md).
-- **Legacy demo** (`compliance.circom`, 16 public signals). It is never valid as current pilot authorization.
+- The **legacy 16-signal profile** (`compliance.circom`) was retired and is no longer packaged: it was unsound against an untrusted prover (the wallet hash and amount were free private inputs, and the credential circuit had no issuance-tree check).
 
 **Source only.** There is no compiled WASM, proving key or verification key. All current keys are development-only, and the production setup path is an open decision. Versions up to 0.3.0 shipped legacy development artifacts; this package no longer does.
 
@@ -25,7 +25,6 @@ const circuits = require("@clearproof/circuits");
 circuits.pilot.main;          // path to pilot_compliance.circom
 circuits.pilot.publicSignals; // the 8 public signals, in order
 circuits.pilot.treeDepths;    // { issuance: 32, authorizedIssuers: 20, sanctions: 20 }
-circuits.legacy.main;         // path to compliance.circom
 ```
 
 These are unaudited development components. See the [security page](https://docs.clearproof.world/docs/security).

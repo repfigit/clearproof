@@ -96,7 +96,7 @@ test('OpenGraph and Twitter social cards render PNG images', async ({ request })
   }
 });
 
-test('in-browser playground runs real BN254 Groth16 pairing and rejects tampered statements', async ({ page }) => {
+test('in-browser playground inspects pilot-transfer-v3 signals and rejects tampered statements', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => {
@@ -105,18 +105,16 @@ test('in-browser playground runs real BN254 Groth16 pairing and rejects tampered
   const response = await page.goto('/playground');
   expect(response?.status()).toBe(200);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('In-browser proof verifier');
+  await expect(page.getByRole('tab')).toHaveCount(3);
 
-  await page.getByRole('button', { name: 'Original fixture' }).click();
-  await expect(page.getByTestId('crypto-badge')).toHaveText('Groth16 pairing: VALID', { timeout: 15000 });
-  await expect(page.getByTestId('policy-badge')).toHaveText('Policy: REJECTED');
-  await expect(page.getByTestId('verification-json')).toContainText('"threshold_mismatch"');
+  await page.getByRole('button', { name: 'Valid pilot-transfer-v3 statement' }).click();
+  await expect(page.getByTestId('pilot-v3-json')).toContainText('"valid": true');
 
-  await page.getByRole('button', { name: 'Tamper registry domain (+1)' }).click();
-  await expect(page.getByTestId('crypto-badge')).toHaveText('Groth16 pairing: REJECTED', { timeout: 15000 });
-  await expect(page.getByTestId('verification-json')).toContainText('"groth16_invalid"');
+  await page.getByRole('button', { name: 'Lifetime > 300s' }).click();
+  await expect(page.getByTestId('pilot-v3-json')).toContainText('"invalid_proof_window"');
 
-  await page.getByRole('button', { name: 'Overflow scalar (>= r)' }).click();
-  await expect(page.getByTestId('verification-json')).toContainText('"malformed_public_signals"');
+  await page.getByRole('button', { name: 'Zero authorization nullifier' }).click();
+  await expect(page.getByTestId('pilot-v3-json')).toContainText('"zero_nullifier"');
   expect(errors).toEqual([]);
 });
 

@@ -10,7 +10,6 @@ claimRefs:
   - docs/adr/0002-bls12381-migration.md
   - docs/adr/0004-fflonk-universal-setup.md
   - docs/operations/pilot-proving-jobs.md
-  - docs/operations/legacy-encryption-migration.md
   - packages/contracts/scripts/ops/measure-l2-verify-cost.ts
 status: approved
 summary: Month two of building in the open delivered the largest release since the pilot went public — verified-proof semantics, durable proving jobs, an explicit HKDF salt requirement — plus two patch releases that fixed our own broken version reporting on the record, a BLS12-381 decision point, and an unchanged honest list: no audit, no production deployment, no external feedback yet.
@@ -49,7 +48,7 @@ field without checking validity could previously read garbage as a verdict.
 **The key-derivation salt is no longer implied.** API startup now requires an
 explicit `HKDF_SALT`; the historical default only exists behind
 `ALLOW_INSECURE_HKDF_SALT=1` for disposable tests and demos. The
-[migration note](https://github.com/repfigit/clearproof/blob/main/docs/operations/legacy-encryption-migration.md)
+migration note (since removed together with the AES-256-GCM v1 envelope and `HKDF_SALT`)
 is explicit about the part that matters: changing the salt does not migrate
 ciphertext — retained legacy envelopes stay readable only under the salt they
 were written with, and compatibility tests confirm that.

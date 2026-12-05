@@ -1,6 +1,5 @@
 import Link from 'next/link';
 import {
-  loadLegacyPlaygroundFixture,
   loadSyntheticQuorumFixture,
   loadSyntheticSupervisorPackFixture,
 } from '../../src/playground-fixture';
@@ -14,7 +13,7 @@ import { JsonLd } from '../components/json-ld';
 import { RegulatorWorkbench } from './regulator-workbench';
 
 const PLAYGROUND_DESCRIPTION =
-  'Run BN254 Groth16 pairing, inspect pilot-transfer-v3 signals, verify Ed25519 supervisor packs, and check N-of-M root quorums locally in your browser.';
+  'Inspect pilot-transfer-v3 signals, verify Ed25519 supervisor packs, and check N-of-M root quorums locally in your browser.';
 
 export const metadata = {
   title: 'Proof verification playground',
@@ -39,7 +38,6 @@ export const metadata = {
 };
 
 export default function PlaygroundPage() {
-  const fixture = loadLegacyPlaygroundFixture();
   const packFixture = loadSyntheticSupervisorPackFixture();
   const quorumFixture = loadSyntheticQuorumFixture();
 
@@ -48,8 +46,7 @@ export default function PlaygroundPage() {
       <JsonLd data={buildPlaygroundGraphJsonLd()} />
       <h1 className="x:text-3xl x:font-bold x:tracking-tight">In-browser proof verifier</h1>
       <p className="x:mt-3 x:text-gray-700 x:dark:text-gray-300">
-        Inspect Clearproof&rsquo;s committed <strong>historical legacy 16-signal development fixture</strong> using real
-        BN254 Groth16 pairing, test <strong>pilot-transfer-v3 (8-signal)</strong> boundary checks, verify signed{' '}
+        Test <strong>pilot-transfer-v3 (8-signal)</strong> boundary checks, verify signed{' '}
         <strong>FATF supervisor evidence packs</strong>, or reconcile <strong>N-of-M multi-operator root quorums</strong>{' '}
         via WebCrypto inside your browser — zero server calls, zero cloning.
       </p>
@@ -68,10 +65,6 @@ export default function PlaygroundPage() {
       </p>
 
       <RegulatorWorkbench
-        proof={fixture.proof}
-        baselineSignals={fixture.publicSignals}
-        vkey={fixture.vkey}
-        vkeySha256={fixture.vkeySha256}
         samplePackJson={packFixture.packJson}
         samplePackPublicKeyHex={packFixture.publicKeyHex}
         sampleQuorumPolicyJson={quorumFixture.policyJson}

@@ -7,7 +7,7 @@ cli-topic: sdk
 
 # TypeScript SDK
 
-`@clearproof/proof` provides pure-TypeScript offline verifiers (`verifyPilotProof`, `verifySupervisorPackOffline`, TRP-v3 bilateral verifiers) and API clients for the current `pilot-transfer-v3` profile, local proof generation and verification for the legacy 16-signal profile, and counterparty discovery. Published version: **0.10.0**, checked December 3, 2026. It includes the pilot functions and the legacy 16-signal functions described below. Confirm the installed version before using its types.
+`@clearproof/proof` provides pure-TypeScript offline verifiers (`verifyPilotProof`, `verifySupervisorPackOffline`, TRP-v3 bilateral verifiers) and API clients for the current `pilot-transfer-v3` profile, and counterparty discovery. Published version: **0.10.0**, checked December 3, 2026. That release still exports the legacy 16-signal functions; the source after their retirement does not (see below). Confirm the installed version before using its types.
 
 ## Installation
 
@@ -34,7 +34,7 @@ async function inspect(origin: string, token: string, input: Uint8Array) {
 
 The operator configures the API target, current roots, policy, artifacts and tenant. The bearer principal needs `proof:inspect` and `evidence:decrypt`; input cannot select another tenant or replace trust. The client checks the returned schema and profile. Pairing and current-state checks happen on the selected server; this client is not an independent local verifier. A successful inspection does not consume authorization or establish counterparty acceptance.
 
-Use the [complete local pilot](/docs/quickstart#current-profile-complete-local-pilot) to exercise generation, encrypted storage, observation and historical review with synthetic data. The [quick verification example](/docs/quickstart#legacy-demo-quick-verification-example) requires only Node and uses an explicitly historical legacy fixture.
+Use the [complete local pilot](/docs/quickstart#current-profile-complete-local-pilot) to exercise generation, encrypted storage, observation and historical review with synthetic data. The [Node-only offline example](/docs/quickstart#node-only-offline-example) requires only Node and uses synthetic signed records.
 
 ## Pilot functions
 
@@ -56,29 +56,14 @@ These use server-selected trust: the API owns current roots, policy and consumpt
 
 `verifyPilotProof` fails closed: `now`, `expectedChainId` and `expectedRegistry` are required (missing values are rejected as `missing_now`, `missing_expected_chain_id` and `missing_expected_registry`), the verification key must be a Groth16 `bn128` key with 8 public inputs, and `expectedVkeySha256` (from `pilotVerificationKeySha256`) pins the trusted key. For v2 (SIWE) wallet challenges, `walletOwnershipSigningMessage` requires `expected.siweDomain` and checks the resource against the retained credential.
 
-## Legacy proof API
+## Retired legacy proof API
 
-```typescript
-import { generateProof, verifyProof, type ComplianceInput } from '@clearproof/proof';
-
-// Supply a complete, authenticated input with witnesses matching your circuit.
-async function evaluate(input: ComplianceInput, wasm: string, zkey: string, vkey: string) {
-  const generated = await generateProof(input, wasm, zkey);
-  const verified = await verifyProof(generated.proof, generated.publicSignals, vkey);
-  return { generated, verified };
-}
-```
-
-The caller supplies compatible artifacts. The SDK maps camelCase fields to Circom signal names; it does not create issuer or sanctions witnesses for you. Field encodings, amount units and public-signal ordering must match the exact proof version.
-
-`verified.proofValid` is the Groth16 pairing result. `verified.valid` additionally requires the public thresholds to match the verifier's jurisdiction table. `isCompliant` and `sarReviewFlag` interpret circuit outputs only when `valid` is true (`isCompliant` is `false` and `sarReviewFlag` is `null` otherwise; `rejectionReasons` explains why). Expected jurisdiction, current registry acceptance, policy authorization, freshness, revocation, domain and replay checks remain separate. None establishes legal compliance.
+`generateProof`, `verifyProof`, the jurisdiction threshold helpers and `LEGACY_PUBLIC_SIGNAL_COUNT` were removed with the legacy 16-signal profile. The legacy circuit was unsound against an untrusted prover: the wallet hash and the transfer amount were free private inputs, so the sanctions check and the amount tier were prover-chosen, and the credential circuit had no issuance-tree check. Use `verifyPilotProof` for offline verification of `pilot-transfer-v3` proofs.
 
 ## Discovery
 
 `discoverVASP(domain)` and `supportsChain(domain, chainId)` read self-declared well-known metadata. A domain response is not independent issuer/VASP authorization. Python and TypeScript discovery compatibility and destination/key validation are active hardening work.
 
 ## Input and privacy limitations
-
-The current SDK validates selected fields, including proof expiry relative to the transfer timestamp and a nonzero credential nullifier. A zero domain chain ID currently emits a warning; it is not a safe production configuration.
 
 Do not log complete witnesses or sensitive proof metadata. Use the installed package's declarations for exact types and dependencies, and review [status](/docs/status) before integration.

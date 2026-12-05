@@ -1,7 +1,7 @@
 {
   "name": "@clearproof/cli",
   "version": "0.10.0",
-  "description": "Clearproof CLI: pilot-transfer-v3 API and offline review commands, plus local proving for the legacy 16-signal demo profile",
+  "description": "Clearproof CLI: pilot-transfer-v3 API and offline review commands",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {

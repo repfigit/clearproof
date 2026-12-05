@@ -1,5 +1,11 @@
 # Post-Quantum Exposure Assessment
 
+> **Retired (December 2026):** the legacy 16-signal profile this document refers to
+> (`compliance.circom`, `ComplianceRegistry`, `SanctionsOracle`, its relay, routes and
+> SDK/CLI paths) was retired and removed. It was unsound against an untrusted prover.
+> The `HybridPayload` AES-256-GCM v1 envelope was removed too; HPKE v2 is the only
+> PII envelope. References to these below are historical.
+
 **Status:** Living document — update when cryptographic assumptions change.
 **Last reviewed:** 2026-07-27
 **Scope:** clearproof's cryptographic dependencies and their exposure under a quantum threat model.

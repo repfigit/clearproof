@@ -1,17 +1,6 @@
-export { generateProof } from './prover.js';
 export { canonicalBytes, recordDigest } from './canonical.js';
-export { verifyProof, LEGACY_PUBLIC_SIGNAL_COUNT } from './verifier.js';
 export { SCALAR_FIELD_MODULUS, isFieldElementString, isFieldElementArray } from './field.js';
 export { discoverVASP, supportsChain, clearDiscoveryCache, DiscoveryClient, DiscoveryError, EgressPolicy } from './discovery.js';
-export {
-  JURISDICTION_THRESHOLDS,
-  DEFAULT_THRESHOLDS,
-  getThresholds,
-  decodeJurisdiction,
-  thresholdsMatchJurisdiction,
-} from './thresholds.js';
-export type { Thresholds } from './thresholds.js';
-export type { ComplianceInput, ProofResult, VerifyResult } from './types.js';
 export type { ClearproofDiscoveryInfo, DiscoveryOptions } from './discovery.js';
 
 export {

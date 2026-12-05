@@ -42,31 +42,22 @@ function readRecipe(name: string): string {
 }
 
 describe('developer recipes', () => {
-  it('include API-key auth on protected API calls', () => {
-    for (const recipe of ['generate-proof', 'full-walkthrough', 'verify-proof']) {
-      const markdown = readRecipe(recipe);
-      const protectedCalls = markdown.match(/curl -s -X POST http:\/\/localhost:8000\/(?:credential|proof)\/[^\s]+/g) ?? [];
-
-      expect(protectedCalls.length, `${recipe} should exercise protected endpoints`).toBeGreaterThan(0);
-      expect(markdown, `${recipe} should define CLEARPROOF_API_KEY`).toContain('CLEARPROOF_API_KEY');
-      expect(markdown, `${recipe} should send X-API-Key`).toContain('-H "X-API-Key: $CLEARPROOF_API_KEY"');
+  it('cover only the current pilot profile', () => {
+    expect(listRecipes().map(recipe => recipe.slug).sort()).toEqual(['deploy-contracts', 'update-sanctions']);
+    const deploy = readRecipe('deploy-contracts');
+    expect(deploy).toContain('make deploy-pilot NETWORK=sepolia');
+    expect(deploy).toContain('PILOT_MANIFEST_DIGEST');
+    const sanctions = readRecipe('update-sanctions');
+    expect(sanctions).toContain('scripts/build_pilot_sanctions_tree.py');
+    expect(sanctions).toContain('scripts/publish_pilot_sanctions_head.py');
+    for (const recipe of ['deploy-contracts', 'update-sanctions']) {
+      expect(readRecipe(recipe)).not.toMatch(/\/proof\/generate|scripts\/deploy\.ts|verify-onchain\.ts/);
     }
-  });
-
-  it('documents environment required by on-chain scripts', () => {
-    const markdown = readRecipe('verify-onchain');
-
-    expect(markdown).toContain('DEPLOYER_PRIVATE_KEY');
-    expect(markdown).toContain('PROOF_PATH');
-    expect(markdown).toContain('TRANSFER_ID');
-    expect(markdown).toContain('VASP_DID');
-    expect(markdown).toContain('scripts/verify-onchain.ts');
-    expect(markdown).toContain('scripts/check-transfer.ts');
   });
 
   it('finds path references and ignores site routes, build outputs and placeholders', () => {
     expect(repoPathReferences([
-      'Run `scripts/deploy.ts`, then (cd packages/contracts && npx hardhat run scripts/missing-script.ts).',
+      'Run `scripts/deploy-pilot.ts`, then (cd packages/contracts && npx hardhat run scripts/missing-script.ts).',
       'Records go to `deployments/sepolia/` and `packages/contracts/deployments/sepolia.json`.',
       'See [guide](https://github.com/repfigit/clearproof/blob/main/docs/operations/onboarding.md).',
       'Not checked: /docs/status, https://docs.clearproof.world/docs/quickstart, packages/*/dist,',
@@ -75,17 +66,17 @@ describe('developer recipes', () => {
       'deployments/sepolia/',
       'docs/operations/onboarding.md',
       'packages/contracts/deployments/sepolia.json',
-      'scripts/deploy.ts',
+      'scripts/deploy-pilot.ts',
       'scripts/missing-script.ts',
     ]);
-    expect(existsInRepo('scripts/deploy.ts')).toBe(true);
+    expect(existsInRepo('scripts/deploy-pilot.ts')).toBe(true);
     expect(existsInRepo('scripts/missing-script.ts')).toBe(false);
     expect(existsInRepo('deployments/sepolia/')).toBe(false);
   });
 
   it('reference only repository paths that exist', () => {
     const files = [...markdownFiles('recipes'), ...markdownFiles('topics')];
-    expect(files.length).toBeGreaterThan(10);
+    expect(files.length).toBeGreaterThanOrEqual(12);
     const missing = files.flatMap(file =>
       repoPathReferences(fs.readFileSync(path.join(contentRoot, file), 'utf-8'))
         .filter(reference => !existsInRepo(reference))

@@ -3,7 +3,7 @@
 **Scope:** The complete test suite — unit, integration, and regulatory compliance layers.
 
 ## OVERVIEW
-Three-layer pytest suite for the development pilot and legacy compliance path. Most tests run without artifacts; dedicated real-proof, PostgreSQL and local-EVM acceptance paths run in CI. Policy scenarios and synthetic evidence are implementation checks, not legal-compliance assurance.
+Three-layer pytest suite for the development pilot (`pilot-transfer-v3`). The legacy 16-signal profile and its tests were retired and removed. Most tests run without artifacts; dedicated real-proof, PostgreSQL and local-EVM acceptance paths run in CI. Policy scenarios and synthetic evidence are implementation checks, not legal-compliance assurance.
 
 ## STRUCTURE
 ```
@@ -28,26 +28,23 @@ tests/
 
 **Unit** — fast, no external services, pure functions and data models.
 **Integration** — exercise FastAPI, psycopg 3/PostgreSQL storage, encrypted evidence and protocol boundaries. Ordinary tests isolate external chains; explicit acceptance runs use real development proofs and an owned local EVM.
-**Compliance** — synthetic policy intent tests: sanctions inclusion, credential status and configured threshold boundaries. Passing them does not establish legal compliance.
+**Compliance** — synthetic policy intent tests against the pilot policy and evidence model. Passing them does not establish legal compliance.
 
-`compliance/` is deliberately thin on crypto and thick on policy: sanctions list inclusion, real OFAC addresses (Tornado Cash, etc.), revocation, tier boundaries per jurisdiction.
+`compliance/` is deliberately thin on crypto and thick on policy intent.
 
 ## FIXTURES (conftest.py)
 
-- `sample_master_key`, `sample_derived_key` — encryption
-- `sample_credential`, `sample_zkkyc_credential`, `revoked_credential`, `expired_credential`
-- `sample_compliance_proof` — deterministic public_signals array (16 elements)
-- `sample_hybrid_payload` — encrypted PII envelope
-- `mock_prover` — returns fixed proof + signals, patches subprocess
-- `credential_registry` — fresh in-memory instance
+- `hpke_recipient_keypair` — synthetic X25519 recipient keypair
+- `wallet_enrollment` — synthetic EOA + enrollment for wallet-extension tests
+- `_reset_rate_limiters` (autouse) — clears limiter stores between tests
 - `_set_test_env` (autouse) — forces `ZK_ARTIFACTS_DIR` and `VASP_DID` via tmp_path
 
 **Rule:** If a value is used in more than two test files, it belongs in conftest.py.
 
 ## MOCKING RULES (CRITICAL)
 
-1. **Real proofs require explicit bundles.** CI uses `scripts/test_development_circuits.py` to generate unapproved development artifacts, then supplies `CLEARPROOF_PILOT_TEST_ARTIFACTS` and `CLEARPROOF_LEGACY_TEST_ARTIFACTS` to real-proof acceptance suites. Ordinary tests use synthetic/mocked proof records; inspect each suite’s artifact guard.
-2. **Poseidon is native Python** (`src/registry/poseidon.py`); it does not shell out to Node. Existing isolated legacy policy scenarios may use deterministic test hashes for speed. Those mocks do not demonstrate cryptographic behavior:
+1. **Real proofs require explicit bundles.** CI uses `scripts/test_development_circuits.py` to generate unapproved development artifacts, then supplies `CLEARPROOF_PILOT_TEST_ARTIFACTS` to real-proof acceptance suites. Happy-path witnesses come from `synthetic_case` in `tests/unit/test_pilot_compliance.py`. Ordinary tests use synthetic/mocked proof records; inspect each suite’s artifact guard.
+2. **Poseidon is native Python** (`src/registry/poseidon.py`); it does not shell out to Node. Isolated policy scenarios may use deterministic test hashes for speed. Those mocks do not demonstrate cryptographic behavior:
    - Polynomial mock in `test_sanctions_match.py` — preserves distinctions in bounded synthetic examples; not a collision-resistant cryptographic hash
    - Simple sum mock in `test_real_sanctions.py` — acceptable for OFAC list inclusion tests
 3. **Never import the FastAPI app** until required env vars are set (`PII_MASTER_KEY=64hex`, `AUTH_MODE`, `API_KEY`).
@@ -64,7 +61,7 @@ tests/
 ## ANTI-PATTERNS
 
 - **NEVER** write a compliance test that requires real circuit compilation. Use the mock prover.
-- **NEVER** confuse the legacy 16-signal profile with the current pilot eight-signal profile. Use profile-specific fixtures; `sample_compliance_proof` is legacy.
+- **NEVER** add tests that accept a 16-signal (retired legacy) proof as valid evidence; rejection tests are fine.
 - **NEVER** import `src.api.main` at module level in integration tests without the env-var guard.
 - **NEVER** use a synthetic hash mock to claim cryptographic collision resistance or circuit parity; use real Poseidon for those properties.
 - **NEVER** put real PII (even test data) in test files outside the encrypted envelope pattern.

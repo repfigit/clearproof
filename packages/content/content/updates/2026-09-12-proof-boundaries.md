@@ -34,7 +34,7 @@ transfer. Registry acceptance checks, credential authenticity, holder authority,
 actual transfer binding and replay/expiry handling depend on the verifier and
 its configuration — see the
 [security boundaries](https://github.com/repfigit/clearproof/blob/main/packages/content/content/topics/security.md)
-page. These components are unaudited development work, and the
-[off-chain verification recipe](https://github.com/repfigit/clearproof/blob/main/packages/content/content/recipes/verify-proof.md)
-shows exactly which four checks a verify call performs so you can compare them
+page. These components were unaudited development work; the historical
+[off-chain verification recipe](https://github.com/repfigit/clearproof/blob/57222b0bcad7e8dc06796fb870105a41ac87b844/packages/content/content/recipes/verify-proof.md)
+(retired with the legacy 16-signal profile) showed which four checks a legacy verify call performed so you could compare them
 against what your own acceptance policy needs.

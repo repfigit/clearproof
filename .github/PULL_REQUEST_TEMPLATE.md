@@ -15,7 +15,7 @@
 - [ ] No raw PII is logged or stored outside the encrypted envelope
 - [ ] No ENS-name resolution added to sanctions paths (raw hex addresses only)
 - [ ] Generated protobuf stubs (`*_pb2*.py`) were not hand-edited — changes go through `scripts/regen_protobufs.sh`
-- [ ] Sanctions oracle relay implications considered if sanctions roots/tree changed
+- [ ] Pilot sanctions head publication considered if the sanctions tree changed
 
 ## Testing
 
@@ -32,7 +32,7 @@
 ## Contract changes only
 
 - [ ] Hardhat tests added; gas impact noted
-- [ ] Deploy/relay script impact assessed (`packages/contracts/scripts/`)
+- [ ] Pilot deploy script impact assessed (`packages/contracts/scripts/`)
 
 ## Changelog & DCO
 

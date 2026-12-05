@@ -9,8 +9,7 @@ encrypted storage. The API process does not start proving subprocesses.
 These jobs are development pilot evidence, not regulatory assurance or transfer
 authorization. Generating a proof does not consume a nullifier. Current policy
 evaluation and authorization remain separate operations. The legacy
-`POST /proof/generate` keeps its existing synchronous behavior; its 16-signal
-profile is not interchangeable with these eight-signal jobs.
+`POST /proof/generate` route and its 16-signal profile were retired and removed.
 
 ## Configure both services
 

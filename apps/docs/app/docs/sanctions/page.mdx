@@ -2,7 +2,7 @@ import { DocsJsonLd } from "../../components/json-ld";
 
 export const metadata = {
   "title": "Sanctions roots",
-  "description": "Pilot sanctions tree construction, publisher trust, source freshness and legacy oracle operations.",
+  "description": "Pilot sanctions tree construction, publisher trust, source freshness and sanctions-head publication.",
   "alternates": {
     "canonical": "/docs/sanctions"
   },
@@ -10,7 +10,7 @@ export const metadata = {
     "type": "website",
     "siteName": "clearproof docs",
     "title": "Sanctions roots | clearproof docs",
-    "description": "Pilot sanctions tree construction, publisher trust, source freshness and legacy oracle operations.",
+    "description": "Pilot sanctions tree construction, publisher trust, source freshness and sanctions-head publication.",
     "url": "https://docs.clearproof.world/docs/sanctions",
     "images": [
       {
@@ -24,7 +24,7 @@ export const metadata = {
   "twitter": {
     "card": "summary_large_image",
     "title": "Sanctions roots | clearproof docs",
-    "description": "Pilot sanctions tree construction, publisher trust, source freshness and legacy oracle operations.",
+    "description": "Pilot sanctions tree construction, publisher trust, source freshness and sanctions-head publication.",
     "images": [
       "/twitter-image"
     ]
@@ -33,9 +33,9 @@ export const metadata = {
 
 <DocsJsonLd path="/docs/sanctions" />
 
-# Sanctions Oracle
+# Sanctions Roots
 
-The sanctions components build a Poseidon Merkle representation and publish a root to an oracle. A non-membership proof establishes a relationship to that supplied tree; it is not a guarantee that all sanctions obligations have been satisfied.
+The sanctions components build a Poseidon Merkle representation of the screened addresses and publish its root as a signed head. A non-membership proof establishes a relationship to that supplied tree; it is not a guarantee that all sanctions obligations have been satisfied.
 
 ## Current pilot construction
 
@@ -45,21 +45,18 @@ The pilot's sanctions root is a signed root snapshot with a revision number and 
 
 Non-EVM address formats (for example Bitcoin or Solana) are not supported by this profile.
 
-## Legacy construction
+## Retired legacy construction
 
-The legacy `compliance.circom` circuit uses a separate depth-20 tree of hashed keys and publishes its root through the `SanctionsOracle` contract. The two trees are not interchangeable. The tree builder and witness generator must agree on leaf encoding, sorting and boundary handling.
+The legacy `compliance.circom` circuit used a separate tree of hashed keys published through a `SanctionsOracle` contract. That profile, the oracle and its relay were retired and removed: the legacy circuit took the wallet hash as a free private input, so its sanctions check was prover-chosen. `scripts/build_sanctions_tree.py` still fetches and normalizes the feeds; the pilot tree is derived from its sorted address list.
 
 ## Update workflow
 
-The repository contains automation for source retrieval, tree rebuilds and proposed updates. Operators must validate source provenance, unexpected changes, target networks and relay results. The presence of a scheduled workflow does not demonstrate that the current deployed root is fresh.
+1. Rebuild the normalized address list (`make build-sanctions-tree`, also run daily by the `sanctions-update` workflow).
+2. Derive the pilot tree with `scripts/build_pilot_sanctions_tree.py` and re-verify it with `--verify`. The circuit checks gap adjacency only, so the publisher is trusted for sortedness; auditors re-run the verification.
+3. A registrar signs a `sanctions-root` snapshot for the new root and source digest.
+4. Publish it once per deployment with `scripts/publish_pilot_sanctions_head.py` as the `Kind.Sanctions` head of `PilotCurrentRegistry` (or with `--target checkpoint` to `PilotRootCheckpoint`).
 
-After a root update, relay it to every intended deployment and verify consistency. A successful local build is insufficient evidence of an on-chain update.
-
-## Contract controls
-
-The current oracle source includes an update cooldown, a leaf-count floor, nonzero-root validation, a configurable grace period, pause controls and a bounded history of 1,000 roots. These checks reduce particular operational risks; they do not establish source correctness.
-
-A registry can reject a stale root through the oracle's freshness check. API and SDK integrations need their own complete verification context; current parity remains open.
+Until step 4, pilot statements keep pinning the old sanctions head and proofs against the new root do not inspect. Operators must validate source provenance, unexpected changes and target deployments. The presence of a scheduled workflow does not demonstrate that the current published head is fresh, and a successful local build is not evidence of an on-chain update.
 
 ## Evaluation
 

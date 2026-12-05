@@ -201,38 +201,8 @@ class WalletOwnershipService:
             return "delegation indicator is malformed"
         return None
 
-    async def _recheck_delegation(self, tx, attestation, now: int) -> dict:
-        """Re-run the delegation probe when the last check is older than the interval.
-
-        When ``tx`` is ``None``, the method runs the snapshot read and log
-        append in separate short transactions so the RPC probe executes
-        without holding the tenant advisory lock. When an explicit ``tx`` is
-        passed (legacy/helper callers), it operates directly on that transaction.
-        """
-        if tx is None:
-            return await self._recheck_delegation_outside_lock(attestation, now)
-        delegation = getattr(attestation, "delegation", None)
-        current = dict(delegation) if isinstance(delegation, dict) else None
-        log_record = await tx.read("wallet-delegation-log", attestation.attestation_id)
-        entries = self._delegation_log_entries(log_record.value if log_record else None)
-        if entries:
-            current = entries[-1]
-        if current is None:
-            return {"delegation": None, "history": entries}
-        if current.get("checked") and now - current.get("checked_at", 0) < self.delegation_recheck_seconds:
-            return {"delegation": current, "history": entries}
-        fresh = await self._probe_delegation(attestation.challenge.credential.subject_wallet, now=now)
-        entries.append(self._delegation_status(fresh))
-        await tx.put(
-            "wallet-delegation-log",
-            attestation.attestation_id,
-            self._delegation_log_payload(entries),
-            expected_revision=log_record.revision if log_record else None,
-        )
-        return {"delegation": fresh, "history": entries}
-
-    async def _recheck_delegation_outside_lock(self, attestation, now: int) -> dict:
-        """Re-run the delegation probe outside the tenant advisory lock.
+    async def _recheck_delegation(self, attestation, now: int) -> dict:
+        """Re-run the delegation probe, when stale, outside the tenant advisory lock.
 
         Reads the current delegation log snapshot in a short transaction, runs
         the RPC probe without holding any database lock, then persists the new
@@ -278,7 +248,7 @@ class WalletOwnershipService:
             checked_now = self._time(now)
             if not attestation.issued_at <= checked_now < attestation.expires_at:
                 raise WalletOwnershipError("Wallet attestation is outside its validity interval")
-        result = await self._recheck_delegation(None, attestation, checked_now)
+        result = await self._recheck_delegation(attestation, checked_now)
         if result["delegation"] is None:
             raise WalletOwnershipError("Delegation check is not configured for this attestation")
         review = self._delegation_review(result["delegation"])
@@ -423,7 +393,7 @@ class WalletOwnershipService:
         if hasattr(attestation, "delegation"):
             # Standing EBA ¶86 re-check: run RPC probe outside the tenant lock;
             # a delegated or malformed-indicator wallet pauses eligibility.
-            result = await self._recheck_delegation(None, attestation, checked_now)
+            result = await self._recheck_delegation(attestation, checked_now)
             if result["delegation"] is not None:
                 review = self._delegation_review(result["delegation"])
                 if review:
@@ -460,22 +430,6 @@ class WalletOwnershipService:
             "reason": reason,
             "delegation": delegation,
         }
-
-    async def assert_active(
-        self, attestation_id: str, *, subject_wallet: str | None = None, now: int | None = None
-    ) -> WalletAttestation | WalletAttestationV2:
-        """Public eligibility check for credential issuance: active, unrevoked, no delegation review.
-
-        When subject_wallet is given, the attestation must belong to exactly that
-        wallet — an attestation cannot upgrade a credential for a different subject.
-        """
-        attestation = await self._active_outside_lock(attestation_id, now)
-        if (
-            subject_wallet is not None
-            and attestation.challenge.credential.subject_wallet.lower() != subject_wallet.lower()
-        ):
-            raise WalletOwnershipError("Wallet attestation belongs to a different subject wallet")
-        return attestation
 
     async def delegation_evidence(self, attestation_id: str, *, now: int | None = None) -> dict:
         """Full evidence-export inputs: attestation record, delegation log, credential binding."""

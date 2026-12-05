@@ -119,7 +119,7 @@ def pack_issuance_source(scope: dict, entries: tuple[tuple[str, str], ...]) -> t
         raise ValueError("Pilot issuance tree capacity exceeded")
     values = [dict(credential_id=key, commitment=leaf) for key, leaf in entries]
     if len(values) <= 256:
-        # Preserve the original source format and digest for existing roots.
+        # Small sources use the inline (v1-domain) format; larger ones are paged.
         return {**scope, "entries": values}, ()
     pages = tuple(
         IssuanceSourcePage(
@@ -179,7 +179,7 @@ async def load_issuance_entries(tx, source: dict) -> list[tuple[str, str]]:
     if "schema_version" not in source:
         entries = source["entries"]
         if type(entries) is not list or len(entries) > 256:
-            raise RootTrustError("Legacy issuance source exceeds its format bound")
+            raise RootTrustError("Inline issuance source exceeds its format bound")
         return [(entry["credential_id"], entry["commitment"]) for entry in entries]
     scope = IssuanceSourceScope.model_validate({k: source[k] for k in IssuanceSourceScope.model_fields})
     if source.get("schema_version") == "clearproof-issuance-source-v3":

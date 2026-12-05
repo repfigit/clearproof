@@ -1,16 +1,14 @@
 {
   "name": "@clearproof/contracts",
   "version": "0.10.0",
-  "description": "Solidity sources and ABIs for the Clearproof pilot-transfer-v3 contracts and the legacy 16-signal demo contracts. Unaudited; not a deployment",
+  "description": "Solidity sources and ABIs for the Clearproof pilot-transfer-v3 contracts. Unaudited; not a deployment",
   "license": "Apache-2.0",
   "files": [
     "contracts/",
     "artifacts/contracts/**/*.json",
     "!artifacts/contracts/**/*.dbg.json",
-    "!contracts/MockVerifier.sol",
     "!contracts/PairingHarness.sol",
     "!contracts/test/",
-    "!artifacts/contracts/MockVerifier.sol/",
     "!artifacts/contracts/PairingHarness.sol/",
     "!artifacts/contracts/test/"
   ],
@@ -33,11 +31,7 @@
   "scripts": {
     "compile": "hardhat compile",
     "test": "hardhat test",
-    "deploy": "hardhat run scripts/deploy.ts",
-    "deploy:multi": "hardhat run scripts/deploy-multichain.ts",
     "deploy:pilot": "hardhat run scripts/deploy-pilot.ts",
-    "update-sanctions": "hardhat run scripts/update-sanctions-root.ts",
-    "relay-sanctions": "ts-node scripts/relay-sanctions-root.ts",
     "typecheck": "hardhat typechain && tsc --noEmit",
     "test:coverage": "hardhat coverage && npm run coverage:check",
     "coverage:check": "istanbul check-coverage --statements 100 --branches 100 --functions 100 --lines 100 coverage/coverage-final.json"
