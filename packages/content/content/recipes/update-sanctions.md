@@ -11,13 +11,20 @@ Rebuild the `pilot-transfer-v3` sanctions tree from the normalized feed output a
 
 The legacy `SanctionsOracle` relay (`make update-sanctions-oracle`, `make relay-sanctions`) was retired with the legacy 16-signal profile.
 
-## 1. Build the normalized address list
+## 1. Build the normalized address list from live feeds
 
 ```bash:run
-python scripts/build_sanctions_tree.py --offline
+python scripts/build_sanctions_tree.py
 ```
 
-Expected: address count and list digest printed, `artifacts/sanctions_tree.json` written. `--offline` skips the HTTP fetches and uses only the addresses hardcoded in the script; omit it to fetch the OFAC and EU lists.
+Expected: address count and list digest printed, `artifacts/sanctions_tree.json` written from the live OFAC and EU feeds.
+
+Do not pass `--offline` with the default artifact path when updating a reviewed repository checkout: `--offline` writes only the hardcoded seed addresses and causes Step 2 to abort on the >50% address-drop guard while leaving `artifacts/sanctions_tree.json` out of sync. For an offline smoke test, write to disposable paths instead:
+
+```bash
+python scripts/build_sanctions_tree.py --offline --output /tmp/sanctions_tree.json
+python scripts/build_pilot_sanctions_tree.py --input /tmp/sanctions_tree.json --output /tmp/pilot_sanctions_tree.json
+```
 
 ## 2. Derive the pilot tree
 

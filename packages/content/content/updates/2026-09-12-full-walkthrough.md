@@ -12,11 +12,13 @@ status: approved
 summary: The merged pilot source includes a documented end-to-end walkthrough, from building the sanctions tree through issuing a credential, generating a proof and recording it on a testnet registry.
 ---
 
-The source repository includes a [full end-to-end walkthrough](https://github.com/repfigit/clearproof/blob/main/packages/content/content/recipes/full-walkthrough.md)
-covering the complete pilot flow: build the sanctions tree, issue a zkKYC
+The source repository at commit `57222b0` included a [full end-to-end walkthrough](https://github.com/repfigit/clearproof/blob/57222b0bcad7e8dc06796fb870105a41ac87b844/packages/content/content/recipes/full-walkthrough.md)
+covering the legacy 16-signal flow (since retired in favor of the `pilot-transfer-v3`
+[quickstart](https://github.com/repfigit/clearproof/blob/main/packages/content/content/topics/quickstart.md)):
+build the sanctions tree, issue a zkKYC
 credential, generate a Groth16 compliance proof, verify it off-chain, and record
-the verified result on a Sepolia [ComplianceRegistry](https://github.com/repfigit/clearproof/blob/main/packages/contracts/contracts/)
-where a `ProofVerified` event can be checked with the bundled script.
+the verified result on a Sepolia [ComplianceRegistry](https://github.com/repfigit/clearproof/blob/57222b0bcad7e8dc06796fb870105a41ac87b844/packages/contracts/contracts/)
+where a `ProofVerified` event could be checked with the bundled script.
 
 Running it requires a local setup: the API with API-key auth, compiled circuit
 artifacts, deployed contracts and a Sepolia RPC endpoint. The

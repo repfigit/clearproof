@@ -92,6 +92,6 @@ for what the project treats as its public priorities and follow-on gates.
 
 If that scoped problem — verifiable transfer statements with minimized data
 exposure and independently reviewable retained evidence — matches a workflow you
-own, the fastest next step is the [full walkthrough](https://github.com/repfigit/clearproof/blob/main/packages/content/content/recipes/full-walkthrough.md):
-build the sanctions tree, issue a credential, generate a proof, verify it, and
-record the verified result on a testnet registry.
+own, the fastest next step is the [pilot quickstart](https://github.com/repfigit/clearproof/blob/main/packages/content/content/topics/quickstart.md):
+run the local `pilot-transfer-v3` stack, enroll a credential, generate and
+verify a proof, and review the retained evidence offline.
