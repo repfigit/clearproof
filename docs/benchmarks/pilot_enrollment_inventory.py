@@ -20,9 +20,9 @@ from psycopg.conninfo import make_conninfo
 from src.auth.principal import Principal
 from src.protocol.credential import PilotCredential, holder_commitment
 from src.protocol.enrollment import EnrollmentConsent
+from src.registry.pilot_tree import ISSUANCE_TREE_DEPTH
 from src.services.enrollment import EnrollmentService
 from src.services.enrollment_inventory import EnrollmentInventoryService, EnrollmentPageRequest
-from src.registry.pilot_tree import ISSUANCE_TREE_DEPTH
 from src.services.issuance_tree import build_issuance_tree
 from src.storage.database import Database
 from src.storage.keyring import KeyRing, KeyVersion

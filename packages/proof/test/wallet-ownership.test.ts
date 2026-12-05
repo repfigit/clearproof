@@ -44,6 +44,7 @@ describe('SIWE (EIP-4361) v2 challenge profile', () => {
     credential: challengeV2.credential,
     chainId: challengeV2.chain_id,
     registryAddress: challengeV2.registry_address,
+    siweDomain: 'clearproof.example',
   };
 
   it('matches the Python EIP-4361 message byte for byte', () => {
@@ -71,6 +72,52 @@ describe('SIWE (EIP-4361) v2 challenge profile', () => {
   });
   it.each([{ siwe_domain: 'bad\nexample' }, { siwe_domain: ' spaced.example ' }])('rejects invalid SIWE domain', change => {
     expect(() => walletOwnershipSigningMessage({ ...challengeV2, ...change }, expectedV2, 1200)).toThrow();
+  });
+  it('requires the retained SIWE domain and rejects a server-chosen domain that differs', () => {
+    const { siweDomain: _omit, ...noDomain } = expectedV2;
+    expect(() => walletOwnershipSigningMessage(challengeV2, noDomain, 1200)).toThrow();
+    expect(() => walletOwnershipSigningMessage(challengeV2, { ...expectedV2, siweDomain: 'attacker.example' }, 1200))
+      .toThrow();
+    expect(() => walletOwnershipSigningMessage({ ...challengeV2, siwe_domain: 'attacker.example' }, expectedV2, 1200))
+      .toThrow();
+  });
+  it('binds the SIWE resource to the retained credential (or an explicit expected resource)', () => {
+    const otherResource = 'urn:clearproof:credential:' + 'ef'.repeat(32);
+    expect(() => walletOwnershipSigningMessage({ ...challengeV2, siwe_resource: otherResource }, expectedV2, 1200))
+      .toThrow();
+    expect(walletOwnershipSigningMessage(
+      { ...challengeV2, siwe_resource: otherResource },
+      { ...expectedV2, siweResource: otherResource },
+      1200,
+    )).toBe(vectorV2.message.replace(challengeV2.siwe_resource, otherResource));
+    expect(() => walletOwnershipSigningMessage(challengeV2, { ...expectedV2, siweResource: otherResource }, 1200))
+      .toThrow();
+  });
+  const injected = ['\r', '\u2028', '\u2029', '\u0000', '\t', '\u000b', '\u000c', '\u001b', '\u007f', '\u0085'];
+  it.each(injected)('rejects control character / line separator %j in the SIWE domain', ch => {
+    const domain = `clearproof.example${ch}Nonce: x`;
+    expect(() => walletOwnershipSigningMessage(
+      { ...challengeV2, siwe_domain: domain },
+      { ...expectedV2, siweDomain: domain },
+      1200,
+    )).toThrow();
+  });
+  it.each(injected)('rejects control character / line separator %j in the SIWE resource', ch => {
+    const resource = `${challengeV2.siwe_resource}${ch}- https://attacker.example`;
+    expect(() => walletOwnershipSigningMessage(
+      { ...challengeV2, siwe_resource: resource },
+      { ...expectedV2, siweResource: resource },
+      1200,
+    )).toThrow();
+  });
+  it.each([{ siwe_domain: '' }, { siwe_domain: 'a'.repeat(254) }, { siwe_resource: 'u'.repeat(513) },
+    { siwe_domain: 42 }, { siwe_resource: null }])('rejects malformed SIWE field %j', change => {
+    const challenge2 = { ...challengeV2, ...change } as unknown as WalletOwnershipChallengeV2;
+    expect(() => walletOwnershipSigningMessage(challenge2, {
+      ...expectedV2,
+      siweDomain: typeof change.siwe_domain === 'string' ? change.siwe_domain : expectedV2.siweDomain,
+      siweResource: typeof change.siwe_resource === 'string' ? change.siwe_resource : undefined,
+    }, 1200)).toThrow();
   });
   it('still validates the v1 path unchanged', () => {
     expect(walletOwnershipSigningMessage(challenge, expected, 1200)).toBe(vector.message);

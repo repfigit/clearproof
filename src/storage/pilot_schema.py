@@ -180,3 +180,32 @@ CHECK (kind IN ('credential','proof','transfer','receipt','event','policy','revo
                'wallet-extension','wallet-revocation','enrollment-inventory','wallet-delegation-log',
                'trust-profile','transfer-session'));
 """
+
+
+# One authorization per transfer per tenant. The nullifier is unique per holder
+# secret and transfer scope, so a subject with two enrolled credentials (two holder
+# secrets) would otherwise obtain two distinct nullifiers -- and two ALLOW receipts --
+# for the same transfer. Existing consumptions predate this table and are not backfilled
+# (their transfer digests live only inside encrypted records).
+PILOT_TRANSFER_CONSUMPTIONS_MIGRATION = """
+CREATE TABLE IF NOT EXISTS pilot_transfer_consumptions (
+    tenant_id TEXT NOT NULL,
+    transfer_digest TEXT NOT NULL CHECK (transfer_digest ~ '^[0-9a-f]{64}$' AND length(transfer_digest)=64),
+    nullifier TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, transfer_digest),
+    UNIQUE (tenant_id, nullifier),
+    FOREIGN KEY (tenant_id, nullifier) REFERENCES pilot_consumptions(tenant_id, nullifier)
+);
+"""
+
+
+ROOT_QUORUM_MIGRATION = """
+ALTER TABLE pilot_records DROP CONSTRAINT pilot_records_kind_check;
+ALTER TABLE pilot_records ADD CONSTRAINT pilot_records_kind_check
+CHECK (kind IN ('credential','proof','transfer','receipt','event','policy','revocation',
+               'issuance-root','issuer-root','sanctions-root','idempotency','root-source',
+               'provider-evidence','fact-evidence','policy-activation','authorization-evidence','observation',
+               'wallet-challenge','wallet-challenge-slot','wallet-quota','wallet-attestation',
+               'wallet-extension','wallet-revocation','enrollment-inventory','wallet-delegation-log',
+               'trust-profile','transfer-session','root-quorum','root-quorum-halt'));
+"""

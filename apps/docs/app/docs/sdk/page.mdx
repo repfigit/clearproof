@@ -84,12 +84,27 @@ Use the [complete local pilot](/docs/quickstart#current-profile-complete-local-p
 | `upsertTrustProfile`, `readTrustProfile`, `createTransferSession`, `readTransferSession`, `submitProofJob`, `getProofJob`, `cancelProofJob`, `retryProofJob` | Typed pilot API clients for trust profiles, encrypted transfer sessions, and async proof job lifecycle |
 | `sendBilateralEvidence`, `probeBilateralPeer`, `appendAuditEntry`, `verifyAuditChain`, `exportSupervisorPack`, `publishQuorumRoots`, `rescreenSanctionsDelta` | Typed clients for live TRP-v3 bilateral delivery & probing, WORM audit chains & FATF supervisor pack export, N-of-M quorum root publication, and sanctions delta re-screening |
 | `createTenantApiKey`, `listTenantApiKeys`, `revokeTenantApiKey`, `rotateTenantApiKey`, `getPilotUsage`, `getPilotReadiness` | Typed clients for multi-tenant API key administration, usage metering, and capability readiness |
-| `parsePilotPublicSignals`, `verifyPilotProof`, `verifySupervisorPackOffline`, `verifyWormCheckpointOffline`, `verifyBilateralRequestOffline`, `verifyBilateralResponseOffline`, `verifyRootQuorumOffline`, `reconcileRootQuorumOffline`, `rootKeyId` | Pure-TypeScript offline verifiers for `pilot-transfer-v3` Groth16 proofs, Ed25519-signed FATF supervisor packs, TRP-v3 bilateral messages, and N-of-M multi-operator root quorums (byte-for-byte parity with Python) |
+| `parsePilotPublicSignals`, `verifyPilotProof`, `pilotVerificationKeySha256`, `verifySupervisorPackOffline`, `verifyWormCheckpointOffline`, `verifyBilateralRequestOffline`, `verifyBilateralResponseOffline`, `verifyRootQuorumOffline`, `reconcileRootQuorumOffline`, `rootKeyId` | Pure-TypeScript offline verifiers for `pilot-transfer-v3` Groth16 proofs, Ed25519-signed FATF supervisor packs, TRP-v3 bilateral messages, and N-of-M multi-operator root quorums (byte-for-byte parity with Python) |
 | `canonicalBytes`, `recordDigest` | Canonical encoding and domain-separated digests, matching the Python implementation |
-| `walletOwnershipSigningMessage` | Validate a wallet ownership challenge against retained context and return the exact text to sign with EIP-191 `personal_sign` |
+| `walletOwnershipSigningMessage` | Validate a wallet ownership challenge against retained context and return the exact text to sign with EIP-191 `personal_sign`. For v2 (SIWE) challenges, `expected.siweDomain` is required and must equal the server's `siwe_domain`; the resource must equal `expected.siweResource` (default `urn:clearproof:credential:<credential_nonce>`); control characters and U+2028/U+2029 are rejected |
 | `siweWalletOwnershipMessage` | Render the deterministic EIP-4361 (SIWE) message byte-for-byte matching the server for a validated `clearproof-wallet-challenge-v2` challenge |
 
 These use server-selected trust: the API owns current roots, policy and consumption. The client validates response shape and profile (`pilot-transfer-v3`) but does not independently establish current state.
+
+### Offline proof verification fails closed
+
+`verifyPilotProof(proof, publicSignals, verificationKey, options)` requires `options.now`, `options.expectedChainId` and `options.expectedRegistry`. A missing value returns `valid: false` with `missing_now`, `missing_expected_chain_id` or `missing_expected_registry`. The domain signals have no in-circuit constraint, so a check that skipped them would accept a proof bound to another chain or registry. The verification key must be a snarkjs Groth16 key on `bn128` with `nPublic: 8` and 9 `IC` points (`invalid_vkey_shape` otherwise). Pin the key you trust with `expectedVkeySha256`, the SHA-256 of its canonical JSON from `pilotVerificationKeySha256(trustedKey)`; any other key is rejected with `vkey_mismatch` before the pairing check. The pin covers the parsed key, not the raw bytes of the key file.
+
+```typescript
+import { verifyPilotProof } from '@clearproof/proof';
+
+const result = await verifyPilotProof(proof, publicSignals, vkey, {
+  now: Math.floor(Date.now() / 1000),
+  expectedChainId: 11155111,
+  expectedRegistry: registryAddress, // the PilotCurrentRegistry you expect
+  expectedVkeySha256: trustedVkeySha256, // retained out of band
+});
+```
 
 ## Legacy proof API
 

@@ -268,7 +268,16 @@ export async function verifySupervisorPackInBrowser(
   if (!isPlainObject(pack) || pack.schema_version !== 'clearproof-supervisor-evidence-pack-v1') {
     return finish(false, ['invalid_schema'], 0, null, null);
   }
-  const { entries, csv, checksums, checkpoint, tenant_id: tenantId } = pack;
+  const {
+    entries,
+    csv,
+    checksums,
+    checkpoint,
+    tenant_id: tenantId,
+    exported_at: exportedAt,
+    supervision_summary: supervisionSummary,
+    pack_signature: packSignature,
+  } = pack;
   if (
     !Array.isArray(entries) ||
     entries.length === 0 ||
@@ -276,7 +285,9 @@ export async function verifySupervisorPackInBrowser(
     !isPlainObject(checksums) ||
     !isPlainObject(checkpoint) ||
     typeof tenantId !== 'string' ||
-    tenantId.length === 0
+    tenantId.length === 0 ||
+    !isSafeNonNegativeInt(exportedAt) ||
+    !isPlainObject(supervisionSummary)
   ) {
     return finish(false, ['malformed_pack'], 0, null, null);
   }
@@ -286,7 +297,9 @@ export async function verifySupervisorPackInBrowser(
   if (entriesSha !== checksums.entries_sha256) reasons.push('entries_checksum_mismatch');
   const csvSha = await sha256Hex(concatBytes(encoder.encode(csv)));
   if (csvSha !== checksums.csv_sha256) reasons.push('csv_checksum_mismatch');
-  if (containsForbiddenKeys(entries)) reasons.push('forbidden_sar_or_pii_key_present');
+  if (containsForbiddenKeys(entries) || containsForbiddenKeys(supervisionSummary)) {
+    reasons.push('forbidden_sar_or_pii_key_present');
+  }
 
   const keyId = typeof checkpoint.key_id === 'string' ? checkpoint.key_id : null;
   const expectedKeyId = HEX32_RE.test(publicKeyHex)
@@ -316,6 +329,31 @@ export async function verifySupervisorPackInBrowser(
     }
   }
   if (checkpoint.tenant_id !== tenantId) reasons.push('checkpoint_tenant_mismatch');
+
+  if (expectedKeyId === null || keyId !== expectedKeyId || typeof packSignature !== 'string') {
+    reasons.push('invalid_pack_signature');
+  } else {
+    const manifest = {
+      schema_version: 'clearproof-supervisor-evidence-pack-v1',
+      tenant_id: tenantId,
+      exported_at: exportedAt,
+      key_id: keyId,
+      from_sequence: checkpoint.from_sequence,
+      to_sequence: checkpoint.to_sequence,
+      entry_count: checkpoint.entry_count,
+      head_hash: checkpoint.head_hash,
+      entries_sha256: entriesSha,
+      csv_sha256: csvSha,
+      supervision_summary: supervisionSummary,
+    };
+    const manifestMsg = concatBytes(
+      encoder.encode('clearproof/supervisor-pack/v1\0'),
+      encoder.encode(canonicalJsonString(manifest)),
+    );
+    if (!(await verifyEd25519WebCrypto(publicKeyHex, manifestMsg, packSignature))) {
+      reasons.push('invalid_pack_signature');
+    }
+  }
 
   let expectedPrev = GENESIS_WORM_HASH;
   let expectedSeq = 1;
@@ -353,7 +391,16 @@ export async function verifySupervisorPackInBrowser(
     expectedPrev = rawEntry.entry_hash;
     expectedSeq += 1;
   }
-  if (entries.length === checkpoint.entry_count && expectedPrev !== checkpoint.head_hash) {
+  // The signed checkpoint must cover exactly the exported entries (1..N). Without
+  // this, a fabricated or truncated chain of a different length would verify.
+  if (
+    checkpoint.from_sequence !== 1 ||
+    checkpoint.entry_count !== entries.length ||
+    checkpoint.to_sequence !== entries.length
+  ) {
+    reasons.push('checkpoint_range_mismatch');
+  }
+  if (expectedPrev !== checkpoint.head_hash) {
     reasons.push('head_hash_mismatch');
   }
   return finish(reasons.length === 0, reasons, entries.length, tenantId, keyId);
@@ -361,7 +408,8 @@ export async function verifySupervisorPackInBrowser(
 
 const VALID_ROOT_KINDS: ReadonlySet<string> = new Set([
   'sanctions-root',
-  'authorized-issuer-root',
+  // Must match the Python RootKind literal and the SDK verifier exactly.
+  'issuer-root',
   'issuance-root',
 ]);
 
@@ -410,12 +458,14 @@ async function parseBrowserQuorumPolicy(policy: unknown): Promise<ParsedBrowserQ
     typeof kind !== 'string' ||
     !VALID_ROOT_KINDS.has(kind) ||
     !isSafePositiveInt(threshold) ||
-    threshold > 64 ||
+    threshold > 16 ||
     !isSafePositiveInt(maxStalenessSeconds) ||
     maxStalenessSeconds > 86400 ||
     !Array.isArray(authorities) ||
     authorities.length === 0 ||
-    threshold > authorities.length
+    authorities.length > 16 ||
+    threshold > authorities.length ||
+    threshold * 2 <= authorities.length
   ) {
     return null;
   }
@@ -520,9 +570,11 @@ async function verifyParsedQuorumBundle(
     }
     seenKeys.add(att.key_id);
     const auth = parsedPolicy.authByKey.get(att.key_id);
+    // `signed_at` is outside the Ed25519 signature (anyone can rewrite it), so it is informational
+    // only. Authority validity is judged against the signed snapshot's `issued_at` and the verifier clock.
     if (
       !auth ||
-      !(auth.notBefore <= att.signed_at && att.signed_at <= now && now < auth.notAfter) ||
+      !(auth.notBefore <= snap.issued_at && now < auth.notAfter) ||
       (auth.compromisedAt !== null && auth.compromisedAt <= now) ||
       (snap.kind === 'issuance-root' &&
         (typeof snap.issuer_did !== 'string' || !auth.issuerDids.includes(snap.issuer_did)))

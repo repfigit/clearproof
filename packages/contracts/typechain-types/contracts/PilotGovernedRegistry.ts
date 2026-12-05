@@ -27,6 +27,8 @@ export declare namespace PilotGovernedRegistry {
   export type MirroredReceiptStruct = {
     receiptId: BytesLike;
     selector: BytesLike;
+    issuerRootScope: BytesLike;
+    sanctionsRootScope: BytesLike;
     projectionCommitment: BigNumberish;
     authorizationNullifier: BigNumberish;
     evaluatedAt: BigNumberish;
@@ -39,6 +41,8 @@ export declare namespace PilotGovernedRegistry {
   export type MirroredReceiptStructOutput = [
     receiptId: string,
     selector: string,
+    issuerRootScope: string,
+    sanctionsRootScope: string,
     projectionCommitment: bigint,
     authorizationNullifier: bigint,
     evaluatedAt: bigint,
@@ -49,6 +53,8 @@ export declare namespace PilotGovernedRegistry {
   ] & {
     receiptId: string;
     selector: string;
+    issuerRootScope: string;
+    sanctionsRootScope: string;
     projectionCommitment: bigint;
     authorizationNullifier: bigint;
     evaluatedAt: bigint;
@@ -89,6 +95,7 @@ export interface PilotGovernedRegistryInterface extends Interface {
       | "MIRROR_ROLE"
       | "PAUSER_ROLE"
       | "acceptDefaultAdminTransfer"
+      | "allowedSelectors"
       | "beginDefaultAdminTransfer"
       | "cancelDefaultAdminTransfer"
       | "changeDefaultAdminDelay"
@@ -99,6 +106,7 @@ export interface PilotGovernedRegistryInterface extends Interface {
       | "getRoleAdmin"
       | "grantRole"
       | "hasRole"
+      | "issuerRootScopes"
       | "owner"
       | "pause"
       | "paused"
@@ -112,6 +120,9 @@ export interface PilotGovernedRegistryInterface extends Interface {
       | "rollbackDefaultAdminDelay"
       | "router"
       | "routerCodeHash"
+      | "sanctionsRootScopes"
+      | "setSelectorAllowed"
+      | "setTenantScopes"
       | "supportsInterface"
       | "unpause"
       | "usedNullifiers"
@@ -130,6 +141,8 @@ export interface PilotGovernedRegistryInterface extends Interface {
       | "RoleAdminChanged"
       | "RoleGranted"
       | "RoleRevoked"
+      | "SelectorAllowed"
+      | "TenantScopesPinned"
       | "Unpaused"
   ): EventFragment;
 
@@ -152,6 +165,10 @@ export interface PilotGovernedRegistryInterface extends Interface {
   encodeFunctionData(
     functionFragment: "acceptDefaultAdminTransfer",
     values?: undefined
+  ): string;
+  encodeFunctionData(
+    functionFragment: "allowedSelectors",
+    values: [BytesLike]
   ): string;
   encodeFunctionData(
     functionFragment: "beginDefaultAdminTransfer",
@@ -193,6 +210,10 @@ export interface PilotGovernedRegistryInterface extends Interface {
     functionFragment: "hasRole",
     values: [BytesLike, AddressLike]
   ): string;
+  encodeFunctionData(
+    functionFragment: "issuerRootScopes",
+    values: [BytesLike]
+  ): string;
   encodeFunctionData(functionFragment: "owner", values?: undefined): string;
   encodeFunctionData(functionFragment: "pause", values?: undefined): string;
   encodeFunctionData(functionFragment: "paused", values?: undefined): string;
@@ -232,6 +253,18 @@ export interface PilotGovernedRegistryInterface extends Interface {
   encodeFunctionData(
     functionFragment: "routerCodeHash",
     values?: undefined
+  ): string;
+  encodeFunctionData(
+    functionFragment: "sanctionsRootScopes",
+    values: [BytesLike]
+  ): string;
+  encodeFunctionData(
+    functionFragment: "setSelectorAllowed",
+    values: [BytesLike, boolean]
+  ): string;
+  encodeFunctionData(
+    functionFragment: "setTenantScopes",
+    values: [BytesLike, BytesLike, BytesLike]
   ): string;
   encodeFunctionData(
     functionFragment: "supportsInterface",
@@ -278,6 +311,10 @@ export interface PilotGovernedRegistryInterface extends Interface {
     data: BytesLike
   ): Result;
   decodeFunctionResult(
+    functionFragment: "allowedSelectors",
+    data: BytesLike
+  ): Result;
+  decodeFunctionResult(
     functionFragment: "beginDefaultAdminTransfer",
     data: BytesLike
   ): Result;
@@ -308,6 +345,10 @@ export interface PilotGovernedRegistryInterface extends Interface {
   ): Result;
   decodeFunctionResult(functionFragment: "grantRole", data: BytesLike): Result;
   decodeFunctionResult(functionFragment: "hasRole", data: BytesLike): Result;
+  decodeFunctionResult(
+    functionFragment: "issuerRootScopes",
+    data: BytesLike
+  ): Result;
   decodeFunctionResult(functionFragment: "owner", data: BytesLike): Result;
   decodeFunctionResult(functionFragment: "pause", data: BytesLike): Result;
   decodeFunctionResult(functionFragment: "paused", data: BytesLike): Result;
@@ -340,6 +381,18 @@ export interface PilotGovernedRegistryInterface extends Interface {
   decodeFunctionResult(functionFragment: "router", data: BytesLike): Result;
   decodeFunctionResult(
     functionFragment: "routerCodeHash",
+    data: BytesLike
+  ): Result;
+  decodeFunctionResult(
+    functionFragment: "sanctionsRootScopes",
+    data: BytesLike
+  ): Result;
+  decodeFunctionResult(
+    functionFragment: "setSelectorAllowed",
+    data: BytesLike
+  ): Result;
+  decodeFunctionResult(
+    functionFragment: "setTenantScopes",
     data: BytesLike
   ): Result;
   decodeFunctionResult(
@@ -514,6 +567,41 @@ export namespace RoleRevokedEvent {
   export type LogDescription = TypedLogDescription<Event>;
 }
 
+export namespace SelectorAllowedEvent {
+  export type InputTuple = [selector: BytesLike, allowed: boolean];
+  export type OutputTuple = [selector: string, allowed: boolean];
+  export interface OutputObject {
+    selector: string;
+    allowed: boolean;
+  }
+  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
+  export type Filter = TypedDeferredTopicFilter<Event>;
+  export type Log = TypedEventLog<Event>;
+  export type LogDescription = TypedLogDescription<Event>;
+}
+
+export namespace TenantScopesPinnedEvent {
+  export type InputTuple = [
+    tenantHash: BytesLike,
+    issuerRootScope: BytesLike,
+    sanctionsRootScope: BytesLike
+  ];
+  export type OutputTuple = [
+    tenantHash: string,
+    issuerRootScope: string,
+    sanctionsRootScope: string
+  ];
+  export interface OutputObject {
+    tenantHash: string;
+    issuerRootScope: string;
+    sanctionsRootScope: string;
+  }
+  export type Event = TypedContractEvent<InputTuple, OutputTuple, OutputObject>;
+  export type Filter = TypedDeferredTopicFilter<Event>;
+  export type Log = TypedEventLog<Event>;
+  export type LogDescription = TypedLogDescription<Event>;
+}
+
 export namespace UnpausedEvent {
   export type InputTuple = [account: AddressLike];
   export type OutputTuple = [account: string];
@@ -579,6 +667,12 @@ export interface PilotGovernedRegistry extends BaseContract {
 
   acceptDefaultAdminTransfer: TypedContractMethod<[], [void], "nonpayable">;
 
+  allowedSelectors: TypedContractMethod<
+    [selector: BytesLike],
+    [boolean],
+    "view"
+  >;
+
   beginDefaultAdminTransfer: TypedContractMethod<
     [newAdmin: AddressLike],
     [void],
@@ -616,6 +710,12 @@ export interface PilotGovernedRegistry extends BaseContract {
   hasRole: TypedContractMethod<
     [role: BytesLike, account: AddressLike],
     [boolean],
+    "view"
+  >;
+
+  issuerRootScopes: TypedContractMethod<
+    [tenantHash: BytesLike],
+    [string],
     "view"
   >;
 
@@ -664,6 +764,28 @@ export interface PilotGovernedRegistry extends BaseContract {
   router: TypedContractMethod<[], [string], "view">;
 
   routerCodeHash: TypedContractMethod<[], [string], "view">;
+
+  sanctionsRootScopes: TypedContractMethod<
+    [tenantHash: BytesLike],
+    [string],
+    "view"
+  >;
+
+  setSelectorAllowed: TypedContractMethod<
+    [selector: BytesLike, allowed: boolean],
+    [void],
+    "nonpayable"
+  >;
+
+  setTenantScopes: TypedContractMethod<
+    [
+      tenantHash: BytesLike,
+      issuerRootScope: BytesLike,
+      sanctionsRootScope: BytesLike
+    ],
+    [void],
+    "nonpayable"
+  >;
 
   supportsInterface: TypedContractMethod<
     [interfaceId: BytesLike],
@@ -721,6 +843,9 @@ export interface PilotGovernedRegistry extends BaseContract {
     nameOrSignature: "acceptDefaultAdminTransfer"
   ): TypedContractMethod<[], [void], "nonpayable">;
   getFunction(
+    nameOrSignature: "allowedSelectors"
+  ): TypedContractMethod<[selector: BytesLike], [boolean], "view">;
+  getFunction(
     nameOrSignature: "beginDefaultAdminTransfer"
   ): TypedContractMethod<[newAdmin: AddressLike], [void], "nonpayable">;
   getFunction(
@@ -762,6 +887,9 @@ export interface PilotGovernedRegistry extends BaseContract {
     [boolean],
     "view"
   >;
+  getFunction(
+    nameOrSignature: "issuerRootScopes"
+  ): TypedContractMethod<[tenantHash: BytesLike], [string], "view">;
   getFunction(
     nameOrSignature: "owner"
   ): TypedContractMethod<[], [string], "view">;
@@ -821,6 +949,27 @@ export interface PilotGovernedRegistry extends BaseContract {
   getFunction(
     nameOrSignature: "routerCodeHash"
   ): TypedContractMethod<[], [string], "view">;
+  getFunction(
+    nameOrSignature: "sanctionsRootScopes"
+  ): TypedContractMethod<[tenantHash: BytesLike], [string], "view">;
+  getFunction(
+    nameOrSignature: "setSelectorAllowed"
+  ): TypedContractMethod<
+    [selector: BytesLike, allowed: boolean],
+    [void],
+    "nonpayable"
+  >;
+  getFunction(
+    nameOrSignature: "setTenantScopes"
+  ): TypedContractMethod<
+    [
+      tenantHash: BytesLike,
+      issuerRootScope: BytesLike,
+      sanctionsRootScope: BytesLike
+    ],
+    [void],
+    "nonpayable"
+  >;
   getFunction(
     nameOrSignature: "supportsInterface"
   ): TypedContractMethod<[interfaceId: BytesLike], [boolean], "view">;
@@ -921,6 +1070,20 @@ export interface PilotGovernedRegistry extends BaseContract {
     RoleRevokedEvent.InputTuple,
     RoleRevokedEvent.OutputTuple,
     RoleRevokedEvent.OutputObject
+  >;
+  getEvent(
+    key: "SelectorAllowed"
+  ): TypedContractEvent<
+    SelectorAllowedEvent.InputTuple,
+    SelectorAllowedEvent.OutputTuple,
+    SelectorAllowedEvent.OutputObject
+  >;
+  getEvent(
+    key: "TenantScopesPinned"
+  ): TypedContractEvent<
+    TenantScopesPinnedEvent.InputTuple,
+    TenantScopesPinnedEvent.OutputTuple,
+    TenantScopesPinnedEvent.OutputObject
   >;
   getEvent(
     key: "Unpaused"
@@ -1028,6 +1191,28 @@ export interface PilotGovernedRegistry extends BaseContract {
       RoleRevokedEvent.InputTuple,
       RoleRevokedEvent.OutputTuple,
       RoleRevokedEvent.OutputObject
+    >;
+
+    "SelectorAllowed(bytes32,bool)": TypedContractEvent<
+      SelectorAllowedEvent.InputTuple,
+      SelectorAllowedEvent.OutputTuple,
+      SelectorAllowedEvent.OutputObject
+    >;
+    SelectorAllowed: TypedContractEvent<
+      SelectorAllowedEvent.InputTuple,
+      SelectorAllowedEvent.OutputTuple,
+      SelectorAllowedEvent.OutputObject
+    >;
+
+    "TenantScopesPinned(bytes32,bytes32,bytes32)": TypedContractEvent<
+      TenantScopesPinnedEvent.InputTuple,
+      TenantScopesPinnedEvent.OutputTuple,
+      TenantScopesPinnedEvent.OutputObject
+    >;
+    TenantScopesPinned: TypedContractEvent<
+      TenantScopesPinnedEvent.InputTuple,
+      TenantScopesPinnedEvent.OutputTuple,
+      TenantScopesPinnedEvent.OutputObject
     >;
 
     "Unpaused(address)": TypedContractEvent<

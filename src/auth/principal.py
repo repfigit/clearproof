@@ -104,6 +104,16 @@ async def TenantPrincipalDependency(request: Request, claims: dict = Depends(JWT
                 detail="SIWE tenant scope is not configured (set SIWE_TENANT_ID and SIWE_ROLES)",
             )
         raw_sub = claims.get("sub")
+        # A valid SIWE signature only proves control of *some* wallet. Without an
+        # operator allowlist every wallet on the internet would receive the
+        # tenant's roles, so an empty allowlist fails closed.
+        if not config.siwe_allowed_addresses:
+            raise HTTPException(
+                status_code=403,
+                detail="SIWE address allowlist is not configured (set SIWE_ALLOWED_ADDRESSES)",
+            )
+        if not isinstance(raw_sub, str) or raw_sub.lower() not in config.siwe_allowed_addresses:
+            raise HTTPException(status_code=403, detail="SIWE address is not authorized for this deployment")
         actor_id = config.siwe_actor_id or (raw_sub.lower() if isinstance(raw_sub, str) else raw_sub)
         claims = {
             "tenant_id": config.siwe_tenant_id,

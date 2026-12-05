@@ -60,7 +60,10 @@ historical chain evidence still need integration into offline bundles.
 
 Pilot sanctions roots use the same publisher flow: see
 `scripts/publish_pilot_sanctions_head.py --target checkpoint` and the sanctions
-section of `specs/pilot-transfer-v3.md`.
+section of `specs/pilot-transfer-v3.md`. The script refuses an approval whose
+chain or registry differs from `--chain-id` and `--registry-address`; for a
+checkpoint target, pass the registry the approval names as `--registry-address`
+(it defaults to `--contract`).
 
 Run `npx hardhat test test/PilotRootCheckpoint.test.ts` from `packages/contracts`,
 then `uv run python scripts/test_checkpoint_evm.py` from the repo root. The latter

@@ -20,6 +20,15 @@ from src.storage.keyring import KeyRing
 _KMS_MAGIC = b"CPK1"
 
 
+def _nonce_bound_tag(key: bytes, nonce: bytes, plaintext: bytes) -> str:
+    """Content tag bound to the record's random nonce.
+
+    A plaintext-only HMAC under a per-tenant key is deterministic, so equal records would
+    carry equal tags and a database reader could see which records are identical.
+    """
+    return hmac.new(key, b"clearproof-content-tag-v2" + nonce + plaintext, hashlib.sha256).hexdigest()
+
+
 class RecordIntegrityError(Exception):
     """Missing key, malformed ciphertext or authenticated metadata mismatch."""
 
@@ -91,7 +100,7 @@ class RecordCipher:
             ciphertext = _KMS_MAGIC + len(wrapped_bytes).to_bytes(2, "big") + wrapped_bytes + raw_ct
             return dict(key_id=kid, content_tag=tag, nonce=nonce, ciphertext=ciphertext)
         kid = self._active
-        tag = hmac.new(self._derive(kid, tenant, "content-tag"), plaintext, hashlib.sha256).hexdigest()
+        tag = _nonce_bound_tag(self._derive(kid, tenant, "content-tag"), nonce, plaintext)
         aad = self._aad(tenant, kind, record_id, revision, kid, tag)
         ciphertext = AESGCM(self._derive(kid, tenant, "encryption")).encrypt(nonce, plaintext, aad)
         return dict(key_id=kid, content_tag=tag, nonce=nonce, ciphertext=ciphertext)
@@ -129,7 +138,8 @@ class RecordCipher:
                 kid, tag = row["key_id"], row["content_tag"]
                 aad = self._aad(tenant, kind, record_id, row["revision"], kid, tag)
                 plaintext = AESGCM(self._derive(kid, tenant, "encryption")).decrypt(row["nonce"], raw_ct, aad)
-                expected = hmac.new(self._derive(kid, tenant, "content-tag"), plaintext, hashlib.sha256).hexdigest()
+                tag_key = self._derive(kid, tenant, "content-tag")
+                expected = _nonce_bound_tag(tag_key, bytes(row["nonce"]), plaintext)
                 if not hmac.compare_digest(expected, tag):
                     raise RecordIntegrityError("Stored record content authentication failed")
             value = json.loads(plaintext)

@@ -1053,11 +1053,13 @@
         "properties": {
           "message": {
             "description": "The full EIP-4361 SIWE message string",
+            "maxLength": 4096,
             "title": "Message",
             "type": "string"
           },
           "signature": {
             "description": "Ethereum signature of the message (0x-prefixed hex)",
+            "maxLength": 200,
             "title": "Signature",
             "type": "string"
           }

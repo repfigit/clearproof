@@ -124,17 +124,50 @@ export function loadSyntheticSupervisorPackFixture(): SyntheticSupervisorPackFix
   ]);
   const signature = cryptoSign(null, sigMsg, privateKey).toString('hex');
 
+  const entriesSha256 = createHash('sha256').update(canonicalJsonString(entries), 'utf8').digest('hex');
+  const csvSha256 = createHash('sha256').update(csv, 'utf8').digest('hex');
+  const supervisionSummary = {
+    framework: 'FATF-R15-R16-Supervision-2025',
+    chain_verified: true,
+    entry_count: entries.length,
+    total_ledger_entries: entries.length,
+    sar_anti_tipping_off_enforced: true,
+    redacted_field_count: 0,
+    first_occurred_at: 1770000010,
+    last_occurred_at: 1770000025,
+  };
+  const packManifest = {
+    schema_version: 'clearproof-supervisor-evidence-pack-v1',
+    tenant_id: tenantId,
+    exported_at: 1770000030,
+    key_id: keyId,
+    from_sequence: 1,
+    to_sequence: 2,
+    entry_count: 2,
+    head_hash: hash2,
+    entries_sha256: entriesSha256,
+    csv_sha256: csvSha256,
+    supervision_summary: supervisionSummary,
+  };
+  const packSigMsg = Buffer.concat([
+    Buffer.from('clearproof/supervisor-pack/v1\0', 'ascii'),
+    Buffer.from(canonicalJsonString(packManifest), 'utf8'),
+  ]);
+  const packSignature = cryptoSign(null, packSigMsg, privateKey).toString('hex');
+
   const pack = {
     schema_version: 'clearproof-supervisor-evidence-pack-v1',
     tenant_id: tenantId,
-    generated_at: 1770000030,
+    exported_at: 1770000030,
     entries,
     csv,
     checksums: {
-      entries_sha256: createHash('sha256').update(canonicalJsonString(entries), 'utf8').digest('hex'),
-      csv_sha256: createHash('sha256').update(csv, 'utf8').digest('hex'),
+      entries_sha256: entriesSha256,
+      csv_sha256: csvSha256,
     },
     checkpoint: { ...unsignedCheckpoint, signature },
+    supervision_summary: supervisionSummary,
+    pack_signature: packSignature,
   };
   cachedPackFixture = { packJson: JSON.stringify(pack, null, 2), publicKeyHex };
   return cachedPackFixture;

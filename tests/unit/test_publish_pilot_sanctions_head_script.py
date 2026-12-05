@@ -14,7 +14,8 @@ from web3.providers.base import BaseProvider
 from scripts import publish_pilot_sanctions_head as cli
 from tests.unit.test_pilot_sanctions_head import sanctions_case
 
-CONTRACT = "0x" + "56" * 20
+CONTRACT = "0x" + "34" * 20  # the registry the synthetic approval is addressed to
+OTHER_CONTRACT = "0x" + "56" * 20
 CODE = b"synthetic-reviewed-runtime"
 
 
@@ -277,3 +278,56 @@ def test_cli_entry_reports_missing_inputs(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_path(cli.__file__, run_name="__main__")
     assert exit_info.value.code == 1
+
+
+def test_plan_prints_command_and_approval_audience(case, capsys):
+    assert run(case, "--dry-run", environ={}) == 0
+    plan = json.loads(capsys.readouterr().out.split("\nDry run")[0])
+    assert (plan["chain_id"], plan["registry_address"]) == (31337, CONTRACT)
+    assert (plan["approval_chain_id"], plan["approval_registry_address"]) == (31337, CONTRACT)
+
+
+@pytest.mark.parametrize("target", ["registry", "checkpoint", "quorum"])
+def test_approval_for_another_registry_fails_before_any_transaction(case, target, capsys):
+    """Same chain, right bytecode, trusted approval -- but addressed to a different contract."""
+    provider, argv, _, _ = case
+    changed = list(argv)
+    changed[changed.index("--contract") + 1] = OTHER_CONTRACT
+    assert run(case, "--target", target, argv=changed) == 1
+    assert "another chain or registry" in capsys.readouterr().err
+    assert provider.sent == [] and "eth_sendRawTransaction" not in provider.calls
+    assert "eth_call" not in provider.calls
+
+
+def test_approval_for_another_chain_fails_before_any_transaction(case, capsys):
+    provider, argv, _, _ = case
+    provider.chain = 11155111
+    changed = list(argv)
+    changed[changed.index("--chain-id") + 1] = "11155111"
+    assert run(case, argv=changed) == 1
+    assert "another chain or registry" in capsys.readouterr().err
+    assert provider.sent == [] and "eth_sendRawTransaction" not in provider.calls
+
+
+def test_checkpoint_target_accepts_explicit_registry_audience(case, capsys):
+    provider, argv, _, _ = case
+    changed = list(argv)
+    changed[changed.index("--contract") + 1] = OTHER_CONTRACT
+    assert run(case, "--target", "checkpoint", "--registry-address", CONTRACT, argv=changed) == 0
+    assert len(provider.sent) == 1
+    out = capsys.readouterr().out
+    assert f'"contract": "{OTHER_CONTRACT}"' in out and f'"approval_registry_address": "{CONTRACT}"' in out
+
+
+@pytest.mark.parametrize(
+    "extra,message",
+    [
+        (["--registry-address", OTHER_CONTRACT], "must equal --contract for --target registry"),
+        (["--registry-address", "0x" + "AB" * 20], "canonical nonzero lowercase registry"),
+        (["--target", "checkpoint", "--registry-address", "0x" + "00" * 20], "canonical nonzero lowercase registry"),
+    ],
+)
+def test_registry_address_rejected_before_rpc(case, extra, message, capsys):
+    provider, _, _, _ = case
+    assert run(case, *extra) == 1
+    assert message in capsys.readouterr().err and provider.calls == []

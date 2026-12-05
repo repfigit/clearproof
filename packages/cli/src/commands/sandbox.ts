@@ -193,6 +193,32 @@ export function runTwoVaspSandbox(options: { outDir?: string; now?: number } = {
     signature: signDomainMessage('clearproof/worm-checkpoint/v1', unsignedCheckpoint, auditSigner.privateKey),
   };
 
+  const entriesSha256 = createHash('sha256').update(canonicalBytes(exportedEntries)).digest('hex');
+  const csvSha256 = createHash('sha256').update(Buffer.from(csvText, 'utf8')).digest('hex');
+  const supervisionSummary = {
+    framework: 'FATF-R15-R16-Supervision-2025',
+    chain_verified: true,
+    entry_count: 2,
+    total_ledger_entries: 2,
+    sar_anti_tipping_off_enforced: true,
+    redacted_field_count: 1,
+    first_occurred_at: now,
+    last_occurred_at: now + 1,
+  };
+  const packManifest: Record<string, unknown> = {
+    schema_version: 'clearproof-supervisor-evidence-pack-v1',
+    tenant_id: tenantId,
+    exported_at: now + 2,
+    key_id: unsignedCheckpoint.key_id,
+    from_sequence: 1,
+    to_sequence: 2,
+    entry_count: 2,
+    head_hash: entry2Hash,
+    entries_sha256: entriesSha256,
+    csv_sha256: csvSha256,
+    supervision_summary: supervisionSummary,
+  };
+
   const supervisorPack = {
     schema_version: 'clearproof-supervisor-evidence-pack-v1',
     tenant_id: tenantId,
@@ -201,19 +227,11 @@ export function runTwoVaspSandbox(options: { outDir?: string; now?: number } = {
     entries: exportedEntries,
     csv: csvText,
     checksums: {
-      entries_sha256: createHash('sha256').update(canonicalBytes(exportedEntries)).digest('hex'),
-      csv_sha256: createHash('sha256').update(Buffer.from(csvText, 'utf8')).digest('hex'),
+      entries_sha256: entriesSha256,
+      csv_sha256: csvSha256,
     },
-    supervision_summary: {
-      framework: 'FATF-R15-R16-Supervision-2025',
-      chain_verified: true,
-      entry_count: 2,
-      total_ledger_entries: 2,
-      sar_anti_tipping_off_enforced: true,
-      redacted_field_count: 1,
-      first_occurred_at: now,
-      last_occurred_at: now + 1,
-    },
+    supervision_summary: supervisionSummary,
+    pack_signature: signDomainMessage('clearproof/supervisor-pack/v1', packManifest, auditSigner.privateKey),
   };
 
   const packCheck = verifySupervisorPackOffline(supervisorPack, auditSigner.publicKeyHex);

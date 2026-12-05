@@ -80,7 +80,9 @@ import { authorizeCurrentProof, inspectCurrentProof, createObservation, readObse
 ```
 `authorizeCurrentProof` is the only call that consumes an authorization. Inspection and observation are read-only.
 
-**Canonical encoding / wallet ownership:** `canonicalBytes`, `recordDigest`, `walletOwnershipSigningMessage` (validates context, then returns the v1 text or the v2 SIWE message), `siweWalletOwnershipMessage` (v2 renderer, no validation). Types: `WalletOwnershipChallenge`, `WalletOwnershipChallengeV2`, `AnyWalletOwnershipChallenge`. `toChecksumAddress` (`eip55.ts`) and `isoEpoch` stay internal.
+**Offline pilot proof verification:** `verifyPilotProof(proof, signals, vkey, { now, expectedChainId, expectedRegistry, expectedVkeySha256? })` fails closed — the three required options yield `missing_*` reasons when absent, the vkey must be Groth16/bn128 with `nPublic: 8` and 9 `IC` points (`invalid_vkey_shape`), and `expectedVkeySha256` (`pilotVerificationKeySha256`, canonical-JSON SHA-256) pins the key (`vkey_mismatch`). Root-quorum verifiers never trust the unsigned attestation `signed_at`; authority validity uses the signed snapshot `issued_at`.
+
+**Canonical encoding / wallet ownership:** `canonicalBytes`, `recordDigest`, `walletOwnershipSigningMessage` (validates context, including `expected.siweDomain`/`siweResource` for v2 and a control-character ban on SIWE fields, then returns the v1 text or the v2 SIWE message), `siweWalletOwnershipMessage` (v2 renderer, no validation). Types: `WalletOwnershipChallenge`, `WalletOwnershipChallengeV2`, `AnyWalletOwnershipChallenge`. `toChecksumAddress` (`eip55.ts`) and `isoEpoch` stay internal.
 
 **VASP discovery (optional convenience):**
 ```ts

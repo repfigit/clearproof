@@ -7,6 +7,7 @@ from typing import Any
 from pydantic import Field
 
 from src.auth.principal import Principal
+from src.protocol.canonical import record_digest
 from src.protocol.root_quorum import (
     QuorumAttestedRoot,
     QuorumDisagreementError,
@@ -20,6 +21,25 @@ from src.storage.database import Database
 from src.storage.pilot import PilotStore, RecordConflict
 from src.storage.pilot_cipher import RecordCipher
 
+QUORUM_HEAD_KIND = "root-quorum"
+QUORUM_HALT_KIND = "root-quorum-halt"
+
+
+def quorum_halt_record_id(kind: str, chain_id: int, registry_address: str) -> str:
+    """Canonical 64-hex storage key for a tenant's quorum disagreement halt flag."""
+    return record_digest(
+        "clearproof/root-quorum-halt/v1",
+        {"kind": kind, "chain_id": chain_id, "registry_address": registry_address.lower()},
+    )
+
+
+def quorum_head_record_id(snapshot: RootSnapshot) -> str:
+    """Canonical 64-hex storage key for a quorum-attested root, isolated from SignedRootSnapshot heads."""
+    return record_digest(
+        "clearproof/root-quorum-head/v1",
+        {"kind": snapshot.kind, "scope": root_scope_id(snapshot)},
+    )
+
 
 class QuorumPublishRequest(Record):
     candidates: tuple[QuorumAttestedRoot, ...] = Field(min_length=1, max_length=16)
@@ -27,7 +47,7 @@ class QuorumPublishRequest(Record):
 
 
 class QuorumRootService:
-    """Publishes multi-operator quorum-attested roots with fail-closed disagreement halts."""
+    """Publishes multi-operator quorum-attested roots with durable fail-closed disagreement halts."""
 
     def __init__(
         self,
@@ -42,17 +62,58 @@ class QuorumRootService:
             raise QuorumError("Quorum policy tenant differs from authenticated principal")
         self._store = PilotStore(db, cipher, self._principal)
 
+    def _halt_id(self) -> str:
+        return quorum_halt_record_id(self._policy.kind, self._policy.chain_id, self._policy.registry_address)
+
+    async def clear_halt(self, *, now: int, reason: str = "admin_cleared") -> dict[str, Any]:
+        """Clear a durable quorum disagreement halt after operator investigation."""
+        self._principal.require("tenant:admin")
+        self._principal.require("evidence:decrypt")
+        if type(now) is not int or now < 0:
+            raise ValueError("Invalid quorum halt-clear clock")
+        halt_id = self._halt_id()
+        async with self._store.transaction() as tx:
+            existing = await tx.read(QUORUM_HALT_KIND, halt_id)
+            if existing is None or not existing.value.get("halted"):
+                return {"status": "not_halted", "kind": self._policy.kind}
+            await tx.put(
+                QUORUM_HALT_KIND,
+                halt_id,
+                {"halted": False, "kind": self._policy.kind, "cleared_at": now, "reason": reason},
+                expected_revision=existing.revision,
+            )
+            await tx.append_worm_audit(
+                event_type="root_quorum_halt_cleared",
+                transfer_ref=halt_id,
+                occurred_at=now,
+                metadata={"kind": self._policy.kind, "reason": reason},
+            )
+        return {"status": "cleared", "kind": self._policy.kind, "cleared_at": now}
+
     async def publish(self, request: QuorumPublishRequest, *, now: int) -> dict[str, Any]:
         self._principal.require("tenant:admin")
         self._principal.require("evidence:decrypt")
         request = QuorumPublishRequest.model_validate(request)
         if type(now) is not int or now < 0:
             raise ValueError("Invalid quorum publication clock")
+        halt_id = self._halt_id()
 
         try:
             approved = reconcile_quorum_candidates(request.candidates, self._policy, now=now)
         except QuorumDisagreementError as exc:
             async with self._store.transaction() as tx:
+                existing_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
+                await tx.put(
+                    QUORUM_HALT_KIND,
+                    halt_id,
+                    {
+                        "halted": True,
+                        "kind": self._policy.kind,
+                        "halted_at": now,
+                        "conflicting_roots": list(exc.conflicting_roots),
+                    },
+                    expected_revision=existing_halt.revision if existing_halt else None,
+                )
                 await tx.append_worm_audit(
                     event_type="root_quorum_disagreement_halt",
                     transfer_ref=f"{self._policy.kind}:{self._policy.chain_id}",
@@ -70,8 +131,14 @@ class QuorumRootService:
             self._principal.require_issuer(approved.issuer_did)
 
         async def persist(tx):
-            rid = root_scope_id(approved)
-            previous = await tx.read(approved.kind, rid)
+            halt = await tx.read(QUORUM_HALT_KIND, halt_id)
+            if halt is not None and halt.value.get("halted"):
+                raise QuorumDisagreementError(
+                    "Root quorum is halted after operator disagreement; clear halt before publishing",
+                    conflicting_roots=tuple(halt.value.get("conflicting_roots", ())),
+                )
+            rid = quorum_head_record_id(approved)
+            previous = await tx.read(QUORUM_HEAD_KIND, rid)
             if previous is None:
                 if approved.revision != 1:
                     raise RecordConflict("Initial quorum root revision must be one")
@@ -88,7 +155,7 @@ class QuorumRootService:
                 ):
                     raise RecordConflict("Quorum root predecessor, audience or tree profile differs")
             await tx.put(
-                approved.kind,
+                QUORUM_HEAD_KIND,
                 rid,
                 winning_bundle.model_dump(mode="json"),
                 expected_revision=previous.revision if previous else None,

@@ -368,6 +368,16 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
     expect(verifyRootQuorumOffline(validBundle, policy, -1).reasons).toEqual(['invalid_clock']);
     expect(verifyRootQuorumOffline(validBundle, null, 2100).reasons).toEqual(['invalid_policy']);
     expect(verifyRootQuorumOffline(validBundle, makePolicy({ threshold: 4 }), 2100).reasons).toEqual(['invalid_policy']);
+    // Non-majority thresholds (e.g. 1-of-3, 1-of-2) and >16 operators are rejected to match PilotQuorumCheckpoint.
+    expect(verifyRootQuorumOffline(validBundle, makePolicy({ threshold: 1 }), 2100).reasons).toEqual(['invalid_policy']);
+    expect(verifyRootQuorumOffline(validBundle, makePolicy({
+      threshold: 1,
+      authorities: [policy.authorities[0], policy.authorities[1]],
+    }), 2100).reasons).toEqual(['invalid_policy']);
+    expect(verifyRootQuorumOffline(validBundle, makePolicy({
+      threshold: 9,
+      authorities: Array.from({ length: 17 }, () => policy.authorities[0]),
+    }), 2100).reasons).toEqual(['invalid_policy']);
     expect(verifyRootQuorumOffline(validBundle, makePolicy({ threshold: 1, authorities: ['bad'] }), 2100).reasons).toEqual(['invalid_policy']);
     expect(verifyRootQuorumOffline(validBundle, makePolicy({
       threshold: 1,
@@ -382,7 +392,7 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
       authorities: [{ ...policy.authorities[0], issuer_dids: [123] }],
     }), 2100).reasons).toEqual(['invalid_policy']);
     expect(verifyRootQuorumOffline(validBundle, makePolicy({
-      threshold: 1,
+      threshold: 2,
       authorities: [policy.authorities[0], policy.authorities[0]],
     }), 2100).reasons).toEqual(['invalid_policy']);
 
@@ -446,5 +456,28 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
     const issuanceBad = signBundle(makeSnapshot({ kind: 'issuance-root', issuer_did: 'did:web:untrusted.example' }), [op1, op2]);
     expect(verifyRootQuorumOffline(issuanceOk, issuancePolicy, 2100).valid).toBe(true);
     expect(verifyRootQuorumOffline(issuanceBad, issuancePolicy, 2100).reasons).toEqual(['insufficient_quorum']);
+  });
+
+  it('judges authority validity by the signed snapshot issued_at, never by the unsigned signed_at', () => {
+    // op2 only became an authority at t=2010, after the snapshot was issued (t=2000).
+    const lateAuthPolicy = makePolicy({
+      authorities: makePolicy().authorities.map((a, i) => (i === 1 ? { ...a, not_before: 2010 } : a)),
+    });
+    const snap = makeSnapshot();
+    // A forged signed_at inside op2's window must not rescue the attestation.
+    const forged = signBundle(snap, [op1, op2], 2050);
+    expect(verifyRootQuorumOffline(forged, lateAuthPolicy, 2100)).toMatchObject({
+      valid: false,
+      validSigners: 1,
+      reasons: ['insufficient_quorum'],
+    });
+
+    // Rewriting signed_at to any value (past, before not_before, or in the future) does not change the result.
+    for (const signedAt of [0, 999, 2050, 999_999]) {
+      expect(verifyRootQuorumOffline(signBundle(snap, [op1, op2], signedAt), makePolicy(), 2100)).toMatchObject({
+        valid: true,
+        validSigners: 2,
+      });
+    }
   });
 });

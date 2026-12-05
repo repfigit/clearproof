@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -47,7 +48,7 @@ from src.registry.poseidon import poseidon_hash as _native_poseidon_hash  # noqa
 # Build script version — increment on any change to normalization or tree logic
 # ---------------------------------------------------------------------------
 
-BUILD_SCRIPT_VERSION = "1.2.0"
+BUILD_SCRIPT_VERSION = "1.3.0"  # 1.3.0: strict 40-hex-digit address normalization
 
 # ---------------------------------------------------------------------------
 # Project root / Poseidon helper
@@ -109,11 +110,12 @@ KNOWN_OFAC_ADDRESSES: list[str] = [
     "0xb541fc07bC7619fD4062A54d96268525cBC6FfEF",  # Blender.io
     "0x7F367cC41522cE07553e823bf3be79A889debe1B",  # Lazarus Group
     "0xd882cFc20F52f2599D84b8e8D58C7FB62cfE344b",  # Lazarus Group
-    "0x7F19720A857F834696350e8484600F000000000",  # Garantex
+    "0x7f19720a857f834887fc9a7bc0a0fbe7fc7f8102",  # Garantex (was a truncated 39-hex-digit copy)
 ]
 
 # Patterns that signal a crypto wallet address in XML/CSV text
 _ETH_ADDRESS_PREFIX = "0x"
+_EVM_ADDRESS_RE = re.compile(r"0x[0-9a-f]{40}")
 
 # Digital-currency program names OFAC uses
 _CRYPTO_PROGRAM_KEYWORDS = frozenset(
@@ -142,17 +144,20 @@ def normalize_address(addr: str) -> str:
     1. Strip whitespace
     2. Lowercase (checksums are display-only, not canonical)
     3. Ensure 0x prefix
-    4. Zero-pad to 42 chars (0x + 40 hex digits)
+    4. Require exactly 40 hex digits
+
+    Malformed input raises ``ValueError``. It is never padded or truncated: a
+    short or long token is a different (or no) address, and silently "fixing" it
+    would screen the wrong wallet while leaving the intended one unscreened.
 
     ENS names are NEVER resolved — only raw hex addresses enter the tree.
     """
     addr = addr.strip().lower()
     if not addr.startswith("0x"):
         addr = "0x" + addr
-    hex_part = addr[2:]
-    if len(hex_part) < 40:
-        hex_part = hex_part.zfill(40)
-    return "0x" + hex_part[:40]
+    if not _EVM_ADDRESS_RE.fullmatch(addr):
+        raise ValueError("Sanctions address must be 0x followed by exactly 40 hex digits")
+    return addr
 
 
 # ---------------------------------------------------------------------------
@@ -195,14 +200,9 @@ def _looks_like_eth_address(text: str) -> bool:
     text = text.strip()
     if not text.lower().startswith(_ETH_ADDRESS_PREFIX):
         return False
-    hex_part = text[2:]
-    if len(hex_part) < 38 or len(hex_part) > 42:
-        return False
-    try:
-        int(hex_part, 16)
-        return True
-    except ValueError:
-        return False
+    # Exactly 40 hex digits. Near-miss tokens (38-42 digits) used to be accepted
+    # and then padded/truncated into a different address.
+    return _EVM_ADDRESS_RE.fullmatch(text.lower()) is not None
 
 
 def _extract_eth_addresses_from_text(text: str) -> list[str]:

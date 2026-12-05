@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+from collections.abc import Callable
 
 from src.policy.fact_approval import FactTrustStore
 from src.protocol.canonical import record_digest
@@ -36,6 +37,7 @@ class ProofAuthorizationService(ProofInspectionService):
         recipient_key_id: str,
         idempotency_key: str,
         now: int,
+        commit_clock: Callable[[], int] | None = None,
     ) -> dict:
         """Consume once after current inspection and ALLOW in the same transaction.
 
@@ -84,6 +86,8 @@ class ProofAuthorizationService(ProofInspectionService):
         async with self._store.transaction() as tx:
             if await tx.is_consumed(nullifier):
                 raise ReplayConflict("Authorization is already consumed")
+            if await tx.is_transfer_authorized(self._context.transfer_digest):
+                raise ReplayConflict("Transfer is already authorized")
         information_trust.verify(
             information_approval, pii, self._inputs["transfer"], self._context, credential_id=credential_id, now=now
         )
@@ -94,8 +98,14 @@ class ProofAuthorizationService(ProofInspectionService):
             raise AuthorizationRejected("Current proof and policy must yield ALLOW")
 
         async def persist(tx):
+            # ``now`` was captured before pairing and the tenant-lock wait. Re-read the
+            # clock at commit so a proof that expired meanwhile is not consumed.
+            if commit_clock is not None and commit_clock() >= int(signals[5]):
+                raise AuthorizationRejected("Proof expired before the authorization committed")
             if await tx.is_consumed(nullifier):
                 raise ReplayConflict("Authorization is already consumed")
+            if await tx.is_transfer_authorized(self._context.transfer_digest):
+                raise ReplayConflict("Transfer is already authorized")
             external, _ = await self._revalidate_evaluation_state(
                 tx, credential_id, fact_ids, fact_trust=fact_trust, now=now
             )
@@ -163,7 +173,7 @@ class ProofAuthorizationService(ProofInspectionService):
                 },
             )
             await tx.put("receipt", receipt_id, receipt)
-            await tx.consume(nullifier, proof_id)
+            await tx.consume(nullifier, proof_id, transfer_digest=self._context.transfer_digest)
             await tx.append_worm_audit(
                 event_type="authorization_consumed",
                 transfer_ref=receipt_id,

@@ -505,7 +505,7 @@ async def test_quorum_root_service_publish_predecessor_and_disagreement_halt():
     with pytest.raises(ValueError, match="clock"):
         await svc.publish(QuorumPublishRequest(candidates=(b1,), idempotency_key="q-0"), now=-1)
 
-    # Disagreement halt: two candidates with conflicting roots for rev 1 -> halts + WORM audit
+    # Disagreement halt: two candidates with conflicting roots for rev 1 -> durable halt + WORM audit
     snap1_alt = _make_snapshot(revision=1, root="999")
     b1_alt = QuorumAttestedRoot(
         snapshot=snap1_alt,
@@ -514,9 +514,23 @@ async def test_quorum_root_service_publish_predecessor_and_disagreement_halt():
             sign_operator_attestation(snap1_alt, keys[2], signed_at=1000),
         ),
     )
+    assert (await svc.clear_halt(now=1005))["status"] == "not_halted"
+    with pytest.raises(ValueError, match="clock"):
+        await svc.clear_halt(now=-1)
+
     with pytest.raises(QuorumDisagreementError):
         await svc.publish(QuorumPublishRequest(candidates=(b1, b1_alt), idempotency_key="q-halt"), now=1010)
     assert fake_store.worm[-1]["event_type"] == "root_quorum_disagreement_halt"
+
+    # Subsequent publish of a single valid candidate stays blocked until admin clears the durable halt
+    with pytest.raises(QuorumDisagreementError, match="halted"):
+        await svc.publish(QuorumPublishRequest(candidates=(b1,), idempotency_key="q-while-halted"), now=1010)
+
+    # Admin clears the halt and records a WORM audit event; idempotent not_halted afterward
+    cleared = await svc.clear_halt(now=1011, reason="verified_root_111")
+    assert cleared == {"status": "cleared", "kind": "sanctions-root", "cleared_at": 1011}
+    assert fake_store.worm[-1]["event_type"] == "root_quorum_halt_cleared"
+    assert (await svc.clear_halt(now=1012))["status"] == "not_halted"
 
     # Initial revision != 1 rejected
     snap_bad_init = _make_snapshot(revision=2, root="111", previous_digest="b" * 64)
@@ -530,10 +544,17 @@ async def test_quorum_root_service_publish_predecessor_and_disagreement_halt():
     with pytest.raises(RecordConflict, match="must be one"):
         await svc.publish(QuorumPublishRequest(candidates=(b_bad_init,), idempotency_key="q-bad1"), now=1010)
 
-    # Publish revision 1 cleanly
+    # Publish revision 1 cleanly into isolated root-quorum storage (never overwrites SignedRootSnapshot slots)
     res1 = await svc.publish(QuorumPublishRequest(candidates=(b1,), idempotency_key="q-1"), now=1010)
     assert res1["status"] == "published" and res1["revision"] == 1
     assert fake_store.worm[-1]["event_type"] == "root_quorum_published"
+    assert not any(kind == "sanctions-root" for kind, _ in fake_store.records)
+    assert any(kind == "root-quorum" for kind, _ in fake_store.records)
+    from src.storage.pilot import _identifier, _kind
+
+    for kind, rid in fake_store.records:
+        _kind(kind)
+        _identifier(rid)
 
     # Bad predecessor on rev 2 rejected
     snap2_bad = _make_snapshot(revision=2, root="222", previous_digest="f" * 64, issued_at=1020)
@@ -582,6 +603,51 @@ async def test_quorum_root_service_publish_predecessor_and_disagreement_halt():
     assert (await iss_svc.publish(QuorumPublishRequest(candidates=(iss_b,), idempotency_key="qi-1"), now=1010))[
         "kind"
     ] == "issuance-root"
+
+
+@pytest.mark.asyncio
+async def test_proof_inspection_rejects_halted_quorum_root():
+    from src.protocol.root_snapshot import RootTrustError, SignedRootSnapshot, root_key_id, sign_root
+    from src.services import proof_inspection as pi
+    from src.services.quorum_roots import QUORUM_HALT_KIND, quorum_halt_record_id
+
+    signer = Ed25519PrivateKey.generate()
+    snap = _make_snapshot(revision=1, root="111").model_copy(
+        update={"key_id": root_key_id(signer.public_key().public_bytes_raw())}
+    )
+    signed = sign_root(snap, signer)
+    assert isinstance(signed, SignedRootSnapshot)
+
+    svc = object.__new__(pi.ProofInspectionService)
+    svc._principal = Principal(tenant_id="vasp-a", actor_id="op-1", roles=("proof:inspect", "evidence:decrypt"))
+    svc._context = SimpleNamespace(evaluated_at=1010)
+    svc._pins = SimpleNamespace(chain_id=11155111, registry_address="0x" + "9" * 40)
+    policy_stub = SimpleNamespace(digest="p" * 64)
+    svc._inputs = {
+        "policy_trust": SimpleNamespace(for_transfer=lambda *_args, **_kw: policy_stub),
+        "transfer": object(),
+        "issuance": signed,
+        "issuers": signed,
+        "sanctions": signed,
+    }
+
+    halt_id = quorum_halt_record_id(snap.kind, snap.chain_id, snap.registry_address)
+    fake_tx = MagicMock()
+
+    async def fake_read(kind, record_id):
+        if kind == QUORUM_HALT_KIND and record_id == halt_id:
+            return SimpleNamespace(revision=1, value={"halted": True})
+        return None
+
+    fake_tx.read = AsyncMock(side_effect=fake_read)
+
+    with (
+        patch.object(pi, "load_active_policy", AsyncMock(return_value=policy_stub)),
+        patch.object(pi, "activation_scope", return_value="scope"),
+        patch.object(pi, "load_unrevoked_enrollment", AsyncMock(return_value="cred-ok")),
+    ):
+        with pytest.raises(RootTrustError, match="halted"):
+            await svc._load_current_credential(fake_tx, "cred-1", now=1010)
 
 
 def test_quorum_root_route_and_loader(monkeypatch):

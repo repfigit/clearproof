@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from src.auth.principal import Principal
 from tests.integration.test_pilot_storage import db as database_fixture
 
 db = database_fixture
@@ -31,7 +32,11 @@ def generation(db, monkeypatch, sample_compliance_proof):
         subject_wallet="0x" + "1" * 40,
         jurisdiction="US",
     )
-    registry = SimpleNamespace(get=Mock(return_value=credential), get_commitment=Mock(return_value="123"))
+    registry = SimpleNamespace(
+        get=Mock(return_value=credential),
+        get_commitment=Mock(return_value="123"),
+        tenant_of=Mock(return_value="tenant-test"),
+    )
     monkeypatch.setattr(proof, "_check_sanctions_staleness", AsyncMock())
     path = {"siblings": ["0"] * 20, "indices": [0] * 20}
     issuer_registry = SimpleNamespace(
@@ -69,6 +74,9 @@ def generation(db, monkeypatch, sample_compliance_proof):
             generate.request,
             SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db=db, issuer_registry=issuer_registry))),
             _auth={"sub": principal},
+            principal=Principal(
+                tenant_id="tenant-test", actor_id="synthetic-actor", roles=("proof:generate",), issuer_dids=()
+            ),
             _cred_registry=registry,
         )
 

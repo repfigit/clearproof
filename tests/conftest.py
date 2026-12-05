@@ -22,6 +22,8 @@ os.environ.setdefault("PII_MASTER_KEY", "a" * 64)
 os.environ.setdefault("HKDF_SALT", "synthetic-test-deployment-salt-001")
 os.environ.setdefault("AUTH_MODE", "api-key")
 os.environ.setdefault("API_KEY", "test-api-key-for-integration")
+# Legacy routers are opt-in in production code; the legacy demo/parity tests exercise them.
+os.environ.setdefault("CLEARPROOF_ENABLE_LEGACY_API", "1")
 os.environ.setdefault("PILOT_CHAIN_ID", "31337")
 os.environ.setdefault("PILOT_REGISTRY_ADDRESS", "0x" + "1" * 40)
 os.environ.setdefault("API_KEY_TENANT_ID", "test-tenant")
@@ -377,3 +379,28 @@ def wallet_enrollment():
         issuer_dids=(credential.issuer_did,),
     )
     return wallet, consent, principal
+
+
+# CI gate jobs: their tests skip themselves when PostgreSQL, circom or other real dependencies
+# are missing, so a misconfigured gate job would otherwise pass green having exercised nothing.
+#   CLEARPROOF_FAIL_ON_SKIP=1              fail if any test skipped
+#   CLEARPROOF_FAIL_ON_SKIP_REASON=<text>  fail if a skip reason contains <text> (case-insensitive),
+#                                          for gates that legitimately skip tests owned by other jobs
+def _skip_reason(report) -> str:
+    longrepr = report.longrepr
+    return str(longrepr[2] if isinstance(longrepr, tuple) and len(longrepr) == 3 else longrepr)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    fail_all = os.environ.get("CLEARPROOF_FAIL_ON_SKIP") == "1"
+    needle = os.environ.get("CLEARPROOF_FAIL_ON_SKIP_REASON", "").strip().lower()
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if exitstatus != 0 or not (fail_all or needle) or reporter is None:
+        return
+    skipped = reporter.stats.get("skipped", [])
+    offending = skipped if fail_all else [r for r in skipped if needle in _skip_reason(r).lower()]
+    if offending:
+        reporter.write_line(f"CLEARPROOF gate: {len(offending)} test(s) skipped for a required dependency", red=True)
+        for report in offending[:20]:
+            reporter.write_line(f"  {report.nodeid}: {_skip_reason(report)}", red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

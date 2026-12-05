@@ -275,10 +275,10 @@ async def test_close_wallet_web3_handles_none_non_disconnect_and_disconnect():
 
 
 def test_legacy_api_enabled_parsing_and_profile_defaults():
-    # Unset flag: enabled by default unless CLEARPROOF_PROFILE is pilot or production.
-    assert legacy_api_enabled({}) is True
-    assert legacy_api_enabled({"CLEARPROOF_ENABLE_LEGACY_API": "   "}) is True
-    assert legacy_api_enabled({"CLEARPROOF_PROFILE": "development"}) is True
+    # Unset flag: disabled by default in every profile (legacy routes are opt-in).
+    assert legacy_api_enabled({}) is False
+    assert legacy_api_enabled({"CLEARPROOF_ENABLE_LEGACY_API": "   "}) is False
+    assert legacy_api_enabled({"CLEARPROOF_PROFILE": "development"}) is False
     assert legacy_api_enabled({"CLEARPROOF_PROFILE": "pilot"}) is False
     assert legacy_api_enabled({"CLEARPROOF_PROFILE": "PRODUCTION"}) is False
 

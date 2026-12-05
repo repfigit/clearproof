@@ -511,11 +511,45 @@ def test_multi_key_jwt_rotation():
 
 
 @pytest.mark.asyncio
+async def test_tenant_admin_cannot_delegate_scope_it_does_not_hold():
+    """tenant:admin manages keys but is not a superuser: it cannot mint or rotate into a wider scope."""
+    from fastapi import HTTPException
+
+    db = _FakeApiKeysDB()
+    store = TenantApiKeyStore(db)
+    narrow_admin = Principal(tenant_id="vasp-a", actor_id="admin-n", roles=("tenant:admin", "usage:read"))
+    for request in (
+        CreateApiKeyRequest(actor_id="esc-1", roles=("evidence:decrypt",)),
+        CreateApiKeyRequest(actor_id="esc-2", roles=("proof:consume", "usage:read")),
+        CreateApiKeyRequest(actor_id="esc-3", roles=("credential:issue",), issuer_dids=("did:web:issuer.example",)),
+    ):
+        with pytest.raises(HTTPException) as error:
+            await store.create(narrow_admin, request, now=1000)
+        assert error.value.status_code == 403
+
+    # A broader admin creates a decrypt key; the narrow admin may not rotate it into its own hands.
+    wide_admin = Principal(tenant_id="vasp-a", actor_id="admin-w", roles=("tenant:admin", "evidence:decrypt"))
+    wide_key = await store.create(
+        wide_admin, CreateApiKeyRequest(actor_id="dec-bot", roles=("evidence:decrypt",)), now=1000
+    )
+    with pytest.raises(HTTPException) as error:
+        await store.rotate(narrow_admin, wide_key["key_id"], now=1100)
+    assert error.value.status_code == 403
+    # The original key is untouched by the refused rotation.
+    assert await store.authenticate(wide_key["api_key"], now=1200) is not None
+
+
+@pytest.mark.asyncio
 async def test_tenant_api_key_store_and_auth_middleware():
     db = _FakeApiKeysDB()
     cipher = RecordCipher(_keyring(("v1", b"z" * 32)))
     store = TenantApiKeyStore(db)
-    admin = Principal(tenant_id="vasp-a", actor_id="admin-1", roles=("tenant:admin", "evidence:decrypt"))
+    admin = Principal(
+        tenant_id="vasp-a",
+        actor_id="admin-1",
+        roles=("tenant:admin", "evidence:decrypt", "proof:inspect", "usage:read"),
+        issuer_dids=("did:web:issuer.example",),
+    )
 
     created = await store.create(
         admin,
@@ -633,7 +667,12 @@ async def test_tenant_api_key_store_and_auth_middleware():
 def test_admin_api_keys_routes():
     db = _FakeApiKeysDB()
     cipher = RecordCipher(_keyring(("v1", b"q" * 32)))
-    admin = Principal(tenant_id="vasp-a", actor_id="admin-1", roles=("tenant:admin", "evidence:decrypt"))
+    admin = Principal(
+        tenant_id="vasp-a",
+        actor_id="admin-1",
+        roles=("tenant:admin", "evidence:decrypt", "proof:inspect", "usage:read"),
+        issuer_dids=("did:web:issuer.example",),
+    )
 
     app = FastAPI()
     app.state.db = db

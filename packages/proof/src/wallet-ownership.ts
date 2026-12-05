@@ -53,6 +53,25 @@ export interface ExpectedWalletOwnershipContext {
   credential: WalletOwnershipCredential;
   chainId: number;
   registryAddress: string;
+  /**
+   * The operator's SIWE domain (the server's `PILOT_SIWE_DOMAIN`), taken from independently retained
+   * configuration. Required for v2 (EIP-4361) challenges: the server-provided `siwe_domain` must equal it.
+   */
+  siweDomain?: string;
+  /**
+   * Expected SIWE resource URI for v2 challenges. Defaults to
+   * `urn:clearproof:credential:<credential.credential_nonce>`, the value the gateway binds.
+   */
+  siweResource?: string;
+}
+
+// C0/C1 control characters plus the Unicode line/paragraph separators. Any of these inside a SIWE
+// field could inject or split lines of the EIP-4361 text the wallet displays and signs.
+const SIWE_FORBIDDEN_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+function isSafeSiweField(value: unknown, maxLength: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLength &&
+    !SIWE_FORBIDDEN_CHARS_RE.test(value) && value === value.trim();
 }
 
 export const WALLET_OWNERSHIP_SIWE_STATEMENT =
@@ -119,10 +138,11 @@ function validateSharedContext(
   }
   if (v2) {
     const { siwe_domain: domain, siwe_resource: resource } = challenge as WalletOwnershipChallengeV2;
-    if (typeof domain !== 'string' || domain.length === 0 || domain.length > 253 ||
-        domain.includes('\n') || domain !== domain.trim() ||
-        typeof resource !== 'string' || resource.length === 0 || resource.length > 512 ||
-        resource.includes('\n')) {
+    const expectedResource = expected.siweResource ??
+      `urn:clearproof:credential:${expected.credential.credential_nonce}`;
+    if (!isSafeSiweField(domain, 253) || !isSafeSiweField(resource, 512) ||
+        typeof expected.siweDomain !== 'string' || domain !== expected.siweDomain ||
+        resource !== expectedResource) {
       throw new Error('Wallet challenge context or validity failed');
     }
   }
@@ -133,7 +153,10 @@ function validateSharedContext(
  * return the exact signing text: the EIP-4361 (SIWE) message for v2 challenges,
  * or the legacy canonical v1 text. A 30-second client clock tolerance only
  * affects message preparation; the server enforces exact validity. Never pass
- * context copied from the challenge as `expected`. Signing does not establish
+ * context copied from the challenge as `expected`. For v2 challenges,
+ * `expected.siweDomain` is required and must equal the challenge's `siwe_domain`,
+ * the resource must equal `expected.siweResource` (or the default credential URN),
+ * and both fields must be free of control characters and line separators. Signing does not establish
  * current proof eligibility.
  */
 export function walletOwnershipSigningMessage(
