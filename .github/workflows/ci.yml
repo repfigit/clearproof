@@ -400,6 +400,11 @@ jobs:
         run: |
           uv run python -m pytest tests/unit/test_pilot_contract_fixture_script.py --cov=scripts --cov-branch --cov-report=json:"$RUNNER_TEMP/python-coverage-contract-fixture.json" --cov-fail-under=0 -q
           uv run python -m coverage report --include=scripts/pilot_contract_fixture.py --fail-under=100
+      - name: Build SDK and CLI for pilot doctor and full Python acceptance tests
+        run: |
+          npm run build --workspace=@clearproof/content
+          npm run build --workspace=@clearproof/proof
+          npm run build --workspace=@clearproof/cli
       - name: Durable current authorization and local EVM mirror with fresh proofs
         env:
           DATABASE_URL: postgresql://postgres:local-ci-only@localhost:5432/clearproof_test
@@ -408,11 +413,6 @@ jobs:
           COVERAGE_FILE: ${{ runner.temp }}/python-coverage-mirror.data
           PYTEST_ADDOPTS: --cov=src --cov-branch --cov-report= --cov-fail-under=0
         run: uv run python scripts/test_pilot_mirror.py "$CLEARPROOF_PILOT_TEST_ARTIFACTS" --output "$RUNNER_TEMP/clearproof-pilot-run"
-      - name: Build SDK and CLI for full Python acceptance tests
-        run: |
-          npm run build --workspace=@clearproof/content
-          npm run build --workspace=@clearproof/proof
-          npm run build --workspace=@clearproof/cli
       - name: Install optional native source-build prerequisites
         run: |
           sudo apt-get update
