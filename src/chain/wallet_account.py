@@ -67,9 +67,16 @@ PUBLIC CONTRACT
     - Non-empty code — including a 7702-delegated EOA, whose delegation
       indicator is treated as contract code — is validated with an ERC-1271
       style ``eth_call`` of ``isValidSignature(bytes32,bytes)`` against the
-      account. A 7702-delegated account therefore never falls back to the EOA
-      path here: if the delegate does not implement ERC-1271 the call reverts
-      and the result is ``(False, "erc-1271")``.
+      account. When ``expected_chain_id`` is provided, verification runs inside
+      a single deployless ``eth_call`` probe so ``block.chainid``, code
+      presence, and ``isValidSignature`` execute atomically in one EVM frame.
+      Because the probe invokes ``signer.staticcall(...)`` from its ephemeral
+      creation address, caller-sensitive ERC-1271 wallets that require
+      ``msg.sender == address(0)`` are explicitly unsupported on the
+      chain-bound path and fail closed as ``(False, "erc-1271")``. A
+      7702-delegated account never falls back to the EOA path here: if the
+      delegate does not implement ERC-1271 the call reverts and the result is
+      ``(False, "erc-1271")``.
     - Magic return value ``0x1626ba7e`` followed by 28 zero bytes →
       ``(True, method)``; any other return value or a revert →
       ``(False, method)``.
@@ -521,6 +528,12 @@ async def verify_signature(
     "erc-6492"}``. Raises :class:`EoaVerificationRequired` for an undeployed,
     non-wrapped account (EOA sentinel for the caller's ``ecrecover`` path) and
     :class:`WalletAccountRPCError` on RPC/transport failure or chain mismatch.
+
+    When ``expected_chain_id`` is set, both ERC-1271 and ERC-6492 checks run
+    via single-``eth_call`` deployless EVM probes so ``block.chainid`` and
+    signature validation share one atomic EVM frame. Caller-sensitive ERC-1271
+    wallets requiring ``msg.sender == address(0)`` are unsupported on this path
+    and fail closed as ``(False, "erc-1271")``.
     """
     normalized = _normalize_address(address)
     if isinstance(digest, (bytes, bytearray)):
