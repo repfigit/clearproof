@@ -25,6 +25,7 @@ from src.storage.pilot_cipher import RecordCipher
 QUORUM_HEAD_KIND = "root-quorum"
 QUORUM_HALT_KIND = "root-quorum-halt"
 _PRINTABLE_ASCII_RE = re.compile(r"^[\x20-\x7e]{1,256}$")
+_MAX_RESOLVED_DIGESTS = 128
 
 
 def quorum_halt_record_id(
@@ -109,11 +110,13 @@ class QuorumRootService:
         payload: dict[str, Any] = {
             "halted": True,
             "kind": self._policy.kind,
+            "chain_id": self._policy.chain_id,
+            "registry_address": self._policy.registry_address,
             "halted_at": now,
             "revision": revision,
             "conflicting_roots": list(conflicting_roots),
             "conflicting_digests": list(conflicting_digests),
-            "resolved_digests": prior_resolved,
+            "resolved_digests": prior_resolved[-_MAX_RESOLVED_DIGESTS:],
         }
         if issuer_did is not None:
             payload["issuer_did"] = issuer_did
@@ -149,9 +152,8 @@ class QuorumRootService:
         if type(reason) is not str or not _PRINTABLE_ASCII_RE.fullmatch(reason):
             raise ValueError("Halt clear reason must be 1-256 printable ASCII characters")
         if self._policy.kind == "issuance-root":
-            if issuer_did is None:
-                raise ValueError("Clearing an issuance-root halt requires issuer_did")
-            self._principal.require_issuer(issuer_did)
+            if issuer_did is not None:
+                self._principal.require_issuer(issuer_did)
         elif issuer_did is not None:
             raise ValueError("issuer_did is only valid when clearing an issuance-root halt")
 
@@ -159,13 +161,19 @@ class QuorumRootService:
         async with self._store.transaction() as tx:
             existing = await tx.read(QUORUM_HALT_KIND, halt_id)
             if existing is None or not existing.value.get("halted"):
+                if self._policy.kind == "issuance-root" and issuer_did is None:
+                    raise ValueError("Clearing an issuance-root halt requires issuer_did")
                 return {"status": "not_halted", "kind": self._policy.kind}
-            resolved = sorted(
-                set(existing.value.get("resolved_digests", ())) | set(existing.value.get("conflicting_digests", ()))
-            )
+            resolved = list(
+                dict.fromkeys(
+                    (*existing.value.get("resolved_digests", ()), *existing.value.get("conflicting_digests", ()))
+                )
+            )[-_MAX_RESOLVED_DIGESTS:]
             payload: dict[str, Any] = {
                 "halted": False,
                 "kind": self._policy.kind,
+                "chain_id": self._policy.chain_id,
+                "registry_address": self._policy.registry_address,
                 "cleared_at": now,
                 "reason": reason,
                 "resolved_digests": resolved,
@@ -316,10 +324,20 @@ class QuorumRootService:
             persist,
         )
         if result.get("status") == "halted":
+            cached_digests = tuple(result["conflicting_digests"])
+            async with self._store.transaction() as tx:
+                current_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
+            resolved = (
+                set(current_halt.value.get("resolved_digests", ()))
+                if current_halt is not None and not current_halt.value.get("halted")
+                else set()
+            )
+            if set(cached_digests).issubset(resolved):
+                raise RecordConflict("Conflicting quorum snapshot was already resolved")
             raise QuorumDisagreementError(
                 "Multi-operator root disagreement detected against published revision; halting publication",
                 conflicting_roots=tuple(result["conflicting_roots"]),
-                conflicting_digests=tuple(result.get("conflicting_digests", ())),
+                conflicting_digests=cached_digests,
                 revision=result.get("revision"),
             )
         return result

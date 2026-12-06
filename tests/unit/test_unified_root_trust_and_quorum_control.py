@@ -752,7 +752,21 @@ async def test_issuance_scoping_resolved_replay_protection_and_status_pagination
         client.post("/pilot/roots/quorum-clear-halt", json={"kind": "sanctions-root", "reason": "bad\x00"}).status_code
         == 422
     )
-    assert client.post("/pilot/roots/quorum-clear-halt", json={"kind": "issuance-root"}).status_code == 422
+    assert (
+        client.post(
+            "/pilot/roots/quorum-clear-halt", json={"kind": "issuance-root", "issuer_did": "not-a-did"}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/pilot/roots/quorum-clear-halt",
+            json={"kind": "issuance-root", "issuer_did": "issuer-a.example"},
+        ).status_code
+        == 422
+    )
+    with patch.object(QuorumRootService, "clear_halt", side_effect=ValueError("requires issuer_did")):
+        assert client.post("/pilot/roots/quorum-clear-halt", json={"kind": "issuance-root"}).status_code == 422
     assert (
         client.post(
             "/pilot/roots/quorum-clear-halt",
@@ -773,7 +787,24 @@ async def test_issuance_scoping_resolved_replay_protection_and_status_pagination
             == 200
         )
 
-    # Seed >256 dummy root-quorum records so status pagination fetches a second page and finds our issuance head
+    # Pre-upgrade legacy issuer-less issuance halt is clearable via issuer_did=None
+    legacy_halt_id = quorum_halt_record_id("issuance-root", 11155111, "0x" + "1" * 40)
+    shared_records[(QUORUM_HALT_KIND, legacy_halt_id)] = (1, {"halted": True, "kind": "issuance-root"})
+    cleared_legacy = await svc_full.clear_halt(now=1021, reason="legacy_migrated")
+    assert cleared_legacy["status"] == "cleared"
+    assert shared_records[(QUORUM_HALT_KIND, legacy_halt_id)][1]["halted"] is False
+
+    # Cached idempotency retry of a post-publication conflict raises RecordConflict once cleared (not halted!)
+    with pytest.raises(RecordConflict, match="already resolved"):
+        await svc_full.publish(QuorumPublishRequest(candidates=(b_b2,), idempotency_key="post-halt-b"), now=1022)
+
+    # Duplicate digest already in resolved_digests does not duplicate entries on subsequent clear
+    with pytest.raises(QuorumDisagreementError):
+        b_a3 = _quorum_bundle(iss_snap("did:web:issuer-a.example", "103"), iss_keys)
+        b_a4 = _quorum_bundle(iss_snap("did:web:issuer-a.example", "104"), [iss_keys[1], iss_keys[2]])
+        await svc_full.publish(QuorumPublishRequest(candidates=(b_a3, b_a4), idempotency_key="pre-head-a"), now=1023)
+
+    # Seed >256 dummy root-quorum records so status pagination spans 2 pages and finds our head + pre-head halt
     paginated_records = dict(shared_records)
     for i in range(260):
         paginated_records[(QUORUM_HEAD_KIND, f"{i:064x}")] = (
@@ -784,17 +815,137 @@ async def test_issuance_scoping_resolved_replay_protection_and_status_pagination
     with patch.object(quorum_route, "PilotStore", return_value=paginated_store):
         st = client.get("/pilot/roots/quorum-status")
         assert st.status_code == 200
+        assert st.json()["truncated"] is False
         iss_status = next(p for p in st.json()["policies"] if p["kind"] == "issuance-root")
+        assert iss_status["halted"] is True
+        assert iss_status["halted_issuers"] == ["did:web:issuer-a.example"]
         assert len(iss_status["heads"]) == 1
         assert iss_status["heads"][0]["issuer_did"] == "did:web:issuer-b.example"
         assert iss_status["heads"][0]["halted"] is False
 
-    # Bounded page ceiling terminates cleanly when store exceeds _MAX_STATUS_PAGES * 256
+    # Bounded page ceiling sets truncated=True when store exceeds _MAX_STATUS_PAGES * 256
     with (
         patch.object(quorum_route, "_MAX_STATUS_PAGES", 1),
         patch.object(quorum_route, "PilotStore", return_value=paginated_store),
     ):
-        assert client.get("/pilot/roots/quorum-status").status_code == 200
+        st_trunc = client.get("/pilot/roots/quorum-status")
+        assert st_trunc.status_code == 200 and st_trunc.json()["truncated"] is True
+
+
+@pytest.mark.asyncio
+async def test_history_cli_accepts_root_quorum_policies_and_readiness_preserves_ping_on_timeout(current_case):
+    import asyncio
+    import contextlib
+
+    from src.prover.history_cli import HistoryReviewerConfiguration
+    from src.storage.database import probe_database_readiness
+
+    case = current_case
+    base_sanctions: RootSnapshot = case["sanctions"].snapshot
+    q_policy, _ = _make_quorum_policy(
+        base_sanctions.tenant_id,
+        "sanctions-root",
+        chain_id=base_sanctions.chain_id,
+        registry_address=base_sanctions.registry_address,
+        not_before=base_sanctions.issued_at - 10,
+        not_after=base_sanctions.expires_at + 100,
+    )
+    active_pol = case["policy_trust"].for_transfer(
+        case["transfer"], case["context"], tenant_id=base_sanctions.tenant_id, now=case["now"]
+    )
+    reviewer_cfg = HistoryReviewerConfiguration(
+        binding={
+            "tenant_id": base_sanctions.tenant_id,
+            "receipt_id": "a" * 64,
+            "reviewer_id": "rev-1",
+            "key_id": "k1",
+            "exported_at": case["now"],
+        },
+        artifact_manifest_digest="b" * 64,
+        runtime_sha256="c" * 64,
+        statement={
+            "policies": (active_pol,),
+            "policy_pins": (active_pol.digest,),
+            "root_pins": case["root_pins"],
+            "roots": tuple(case["root_trust"]._authorities),
+            "root_quorum_policies": (q_policy,),
+            "valuations": tuple(case["valuation_trust"]._authorities),
+        },
+    )
+    built = reviewer_cfg.trust()
+    assert (
+        built["statement_trust"].root_trust.quorum_policy_for(
+            tenant_id=base_sanctions.tenant_id,
+            chain_id=base_sanctions.chain_id,
+            registry_address=base_sanctions.registry_address,
+            kind="sanctions-root",
+        )
+        == q_policy
+    )
+
+    # Outer deadline firing during schema_migrations still preserves checks["database"] == True
+    async def slow_migration(sql, *args):
+        if "schema_migrations" in sql:
+            await asyncio.sleep(1)
+
+    cur = SimpleNamespace(execute=AsyncMock(side_effect=slow_migration), fetchone=AsyncMock(return_value=(1,)))
+
+    @contextlib.asynccontextmanager
+    async def cursor():
+        yield cur
+
+    @contextlib.asynccontextmanager
+    async def transaction():
+        yield
+
+    conn = SimpleNamespace(cursor=cursor, transaction=transaction)
+
+    @contextlib.asynccontextmanager
+    async def connection():
+        yield conn
+
+    db = SimpleNamespace(connection=connection)
+    checks = {"database": False, "migration_history": False}
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.02):
+            await probe_database_readiness(db, expected_version=35, checks=checks)
+    assert checks["database"] is True and checks["migration_history"] is False
+
+
+@pytest.mark.asyncio
+async def test_proof_inspection_enforces_legacy_issuer_less_halt(current_case):
+    case = current_case
+    iss_snap = case["issuance"].snapshot
+    legacy_halt_id = quorum_halt_record_id(iss_snap.kind, iss_snap.chain_id, iss_snap.registry_address)
+
+    svc = object.__new__(pi.ProofInspectionService)
+    svc._principal = Principal(
+        tenant_id=iss_snap.tenant_id, actor_id="op-1", roles=("proof:inspect", "evidence:decrypt")
+    )
+    svc._context = case["context"]
+    svc._pins = case["root_pins"]
+    policy_stub = SimpleNamespace(digest="p" * 64)
+    svc._inputs = {
+        "policy_trust": SimpleNamespace(for_transfer=lambda *_a, **_kw: policy_stub),
+        "transfer": case["transfer"],
+        "issuance": case["issuance"],
+        "issuers": case["issuers"],
+        "sanctions": case["sanctions"],
+    }
+
+    async def fake_read(kind, record_id):
+        if kind == QUORUM_HALT_KIND and record_id == legacy_halt_id:
+            return SimpleNamespace(revision=1, value={"halted": True})
+        return None
+
+    fake_tx = MagicMock(read=AsyncMock(side_effect=fake_read))
+    with (
+        patch.object(pi, "load_active_policy", AsyncMock(return_value=policy_stub)),
+        patch.object(pi, "activation_scope", return_value="scope"),
+        patch.object(pi, "load_unrevoked_enrollment", AsyncMock(return_value="cred-ok")),
+    ):
+        with pytest.raises(RootTrustError, match="halted"):
+            await svc._load_current_credential(fake_tx, "cred-1", now=case["now"])
 
 
 @pytest.mark.asyncio

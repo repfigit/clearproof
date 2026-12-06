@@ -181,7 +181,9 @@ async def readiness(
     if db is not None and db.is_ready:
         try:
             async with asyncio.timeout(2):
-                checks["database"], checks["migration_history"] = await probe_database_readiness(db, SCHEMA_VERSION)
+                checks["database"], checks["migration_history"] = await probe_database_readiness(
+                    db, SCHEMA_VERSION, checks=checks
+                )
         except Exception:
             checks["migration_history"] = False
     try:

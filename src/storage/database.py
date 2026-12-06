@@ -262,11 +262,17 @@ class Database:
         logger.info("Database migrations committed through version %d", len(_SCHEMA_MIGRATIONS))
 
 
-async def probe_database_readiness(db, expected_version: int = SCHEMA_VERSION) -> tuple[bool, bool]:
+async def probe_database_readiness(
+    db,
+    expected_version: int = SCHEMA_VERSION,
+    *,
+    checks: dict[str, bool] | None = None,
+) -> tuple[bool, bool]:
     """Run a bounded, read-only database connectivity and schema-history probe.
 
-    Preserves ``database=True`` when connectivity succeeds (``SELECT 1``) even if
-    the subsequent ``schema_migrations`` query fails.
+    When ``checks`` is supplied, ``checks["database"] = True`` is recorded
+    immediately after ``SELECT 1`` succeeds so outer timeout cancellation during
+    the ``schema_migrations`` query still preserves connectivity diagnostics.
     """
     database_ok = False
     try:
@@ -277,6 +283,8 @@ async def probe_database_readiness(db, expected_version: int = SCHEMA_VERSION) -
             if await cur.fetchone() != (1,):
                 return False, False
             database_ok = True
+            if checks is not None:
+                checks["database"] = True
             await cur.execute(
                 "SELECT version FROM schema_migrations ORDER BY version LIMIT %s",
                 (expected_version + 1,),

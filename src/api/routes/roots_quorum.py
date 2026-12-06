@@ -12,7 +12,7 @@ from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_quorum_limiter
 from src.api.request_body import read_private_body
 from src.auth.principal import Principal
-from src.protocol.discovery_profile import parse_target
+from src.protocol.discovery_profile import DiscoveryError, parse_target
 from src.protocol.root_quorum import QuorumDisagreementError, QuorumError, RootQuorumPolicy
 from src.protocol.root_snapshot import RootKind
 from src.protocol.transfer import Record
@@ -48,11 +48,33 @@ class QuorumClearHaltBody(Record):
     @model_validator(mode="after")
     def validate_scope(self):
         if self.kind == "issuance-root":
-            if self.issuer_did is None or parse_target(self.issuer_did).did != self.issuer_did:
-                raise ValueError("Clearing an issuance-root halt requires canonical issuer_did")
+            if self.issuer_did is not None:
+                try:
+                    canonical = parse_target(self.issuer_did).did
+                except DiscoveryError as exc:
+                    raise ValueError("Invalid canonical issuer_did") from exc
+                if canonical != self.issuer_did:
+                    raise ValueError("Clearing an issuance-root halt requires canonical issuer_did")
         elif self.issuer_did is not None:
             raise ValueError("issuer_did is only valid for issuance-root halts")
         return self
+
+
+async def _scan_kind(tx, kind: str) -> tuple[list[tuple[str, object]], bool]:
+    rows = []
+    cursor: str | None = None
+    for _ in range(_MAX_STATUS_PAGES):
+        page = await tx.record_ids(kind, after=cursor, limit=256)
+        for record_id in page:
+            row = await tx.read(kind, record_id)
+            if row is None:  # pragma: no cover
+                continue
+            rows.append((record_id, row))
+        if len(page) < 256:
+            return rows, False
+        cursor = page[-1]
+    more = await tx.record_ids(kind, after=cursor, limit=1)
+    return rows, bool(more)
 
 
 @router.post(
@@ -144,7 +166,10 @@ async def quorum_clear_halt(
         raise HTTPException(status_code=503, detail="Pilot encryption configuration is unavailable") from None
 
     service = QuorumRootService(db, cipher, principal, policy)
-    return await service.clear_halt(now=quorum_time(), reason=body.reason, issuer_did=body.issuer_did)
+    try:
+        return await service.clear_halt(now=quorum_time(), reason=body.reason, issuer_did=body.issuer_did)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid root quorum halt-clear scope or parameters") from None
 
 
 @router.get(
@@ -179,18 +204,9 @@ async def quorum_status(
     store = PilotStore(db, cipher, principal)
     statuses = []
     async with store.transaction() as tx:
-        quorum_rows = []
-        cursor: str | None = None
-        for _ in range(_MAX_STATUS_PAGES):
-            page = await tx.record_ids(QUORUM_HEAD_KIND, after=cursor, limit=256)
-            for record_id in page:
-                row = await tx.read(QUORUM_HEAD_KIND, record_id)
-                if row is None:  # pragma: no cover
-                    continue
-                quorum_rows.append((record_id, row))
-            if len(page) < 256:
-                break
-            cursor = page[-1]
+        quorum_rows, heads_truncated = await _scan_kind(tx, QUORUM_HEAD_KIND)
+        halt_rows, halts_truncated = await _scan_kind(tx, QUORUM_HALT_KIND)
+        truncated = heads_truncated or halts_truncated
         for policy in tenant_policies:
             heads = []
             for record_id, row in quorum_rows:
@@ -224,6 +240,17 @@ async def quorum_status(
             halt_row = await tx.read(
                 QUORUM_HALT_KIND, quorum_halt_record_id(policy.kind, policy.chain_id, policy.registry_address)
             )
+            halted_issuers = sorted(
+                {
+                    row.value["issuer_did"]
+                    for _rid, row in halt_rows
+                    if row.value.get("halted")
+                    and row.value.get("kind") == policy.kind
+                    and row.value.get("chain_id") == policy.chain_id
+                    and row.value.get("registry_address") == policy.registry_address
+                    and isinstance(row.value.get("issuer_did"), str)
+                }
+            )
             statuses.append(
                 {
                     "kind": policy.kind,
@@ -233,8 +260,11 @@ async def quorum_status(
                     "operator_count": len(policy.authorities),
                     "max_staleness_seconds": policy.max_staleness_seconds,
                     "halted": bool(
-                        (halt_row is not None and halt_row.value.get("halted")) or any(h.get("halted") for h in heads)
+                        (halt_row is not None and halt_row.value.get("halted"))
+                        or bool(halted_issuers)
+                        or any(h.get("halted") for h in heads)
                     ),
+                    "halted_issuers": halted_issuers,
                     "heads": heads,
                 }
             )
@@ -242,5 +272,6 @@ async def quorum_status(
         "schema_version": "clearproof-root-quorum-status-v1",
         "tenant_id": principal.tenant_id,
         "checked_at": quorum_time(),
+        "truncated": truncated,
         "policies": statuses,
     }

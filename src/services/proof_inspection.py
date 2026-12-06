@@ -108,12 +108,16 @@ class ProofInspectionService:
             else:
                 approval = SignedRootSnapshot.model_validate(configured)
             snap = approval.snapshot
-            halt = await tx.read(
-                QUORUM_HALT_KIND,
-                quorum_halt_record_id(snap.kind, snap.chain_id, snap.registry_address, issuer_did=snap.issuer_did),
-            )
-            if halt is not None and halt.value.get("halted"):
-                raise RootTrustError("Root quorum is halted after operator disagreement")
+            halt_ids = [
+                quorum_halt_record_id(snap.kind, snap.chain_id, snap.registry_address, issuer_did=snap.issuer_did)
+            ]
+            if snap.issuer_did is not None:
+                # Preserve enforcement of any active pre-upgrade issuer-less issuance halt.
+                halt_ids.append(quorum_halt_record_id(snap.kind, snap.chain_id, snap.registry_address))
+            for hid in halt_ids:
+                halt = await tx.read(QUORUM_HALT_KIND, hid)
+                if halt is not None and halt.value.get("halted"):
+                    raise RootTrustError("Root quorum is halted after operator disagreement")
             record_kind, record_id = root_record_locator(approval)
             head = await tx.read(record_kind, record_id)
             if head is None:
