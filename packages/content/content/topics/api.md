@@ -45,7 +45,7 @@ Protected routes require the configured authentication. Pilot routes also requir
 | `POST /pilot/custody/{integration_id}` | Verify and retain a signed generic custody webhook notification (BitGo, Anchorage, Coinbase Prime, custom) |
 | `POST /pilot/admin/api-keys`, `GET /pilot/admin/api-keys` | Create or list durable RBAC-scoped tenant API keys (`tenant:admin`) |
 | `POST /pilot/admin/api-keys/{key_id}/revoke`, `/rotate` | Revoke or atomically rotate a tenant API key (`tenant:admin`) |
-| `POST /pilot/roots/quorum-publish`, `GET /pilot/roots/quorum-status` | Publish an N-of-M operator-attested root snapshot (with automatic disagreement halt) or inspect tenant quorum policies and latest root heads |
+| `POST /pilot/roots/quorum-publish`, `/quorum-clear-halt`, `GET /pilot/roots/quorum-status` | Publish an N-of-M operator-attested root snapshot (with automatic disagreement halt), clear a durable halt after review, or inspect tenant quorum policies and latest root heads |
 | `POST /pilot/sanctions/rescreen` | Re-screen active tenant enrollments and transfer sessions against updated raw hex sanctions addresses (`tenant:admin`) |
 
 Proving jobs require explicit `proof:generate`, `policy:read` and `evidence:decrypt` roles, PostgreSQL and an independently configured worker. The API does not start a prover. Queue limits apply across workers; a full queue returns `429` with `Retry-After`. A running cancellation keeps its slot until cleanup is acknowledged. Completed results are rechecked against current enrollment, policy, approved roots and time before retrieval; completion never consumes authorization. See the [proving jobs runbook](https://github.com/repfigit/clearproof/blob/main/docs/operations/pilot-proving-jobs.md) for configuration, retry and recovery.

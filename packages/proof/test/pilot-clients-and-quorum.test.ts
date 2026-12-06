@@ -8,6 +8,7 @@ import {
   assetContractBigInt,
   cancelProofJob,
   canonicalBytes,
+  clearQuorumRootHalt,
   createTenantApiKey,
   createTransferSession,
   exportEvidenceBundle,
@@ -164,6 +165,7 @@ describe('requestPilotApi, GET routes, and typed pilot clients', () => {
     await exportEvidenceBundle(ctx, { receipt_id: 'a'.repeat(64), reviewer_id: 'rev-1' });
     await activatePolicy(ctx, { activation: { policy_digest: 'a'.repeat(64) }, idempotency_key: 'act-1' });
     await publishQuorumRoots(ctx, { bundles: [] });
+    await clearQuorumRootHalt(ctx, { kind: 'sanctions-root', reason: 'verified' });
     await getQuorumRootStatus(ctx);
     await rescreenSanctionsDelta(ctx, { newly_sanctioned_wallets: [] });
     await createTenantApiKey(ctx, { label: 'ops' });
@@ -191,6 +193,7 @@ describe('requestPilotApi, GET routes, and typed pilot clients', () => {
       ['POST', '/pilot/evidence/export'],
       ['POST', '/pilot/policy/activate'],
       ['POST', '/pilot/roots/quorum-publish'],
+      ['POST', '/pilot/roots/quorum-clear-halt'],
       ['GET', '/pilot/roots/quorum-status'],
       ['POST', '/pilot/sanctions/rescreen'],
       ['POST', '/pilot/admin/api-keys'],
