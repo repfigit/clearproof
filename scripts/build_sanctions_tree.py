@@ -200,44 +200,59 @@ def _has_nonempty_child_text(parent: ET.Element, local_tag: str) -> bool:
     return any((child.text or "").strip() != "" for child in _direct_children(parent, local_tag))
 
 
-def _validate_ofac_sdn_xml(root: ET.Element) -> None:
-    """Validate OFAC SDN XML root, direct <sdnEntry> placement, and mandatory <uid>+<sdnType> fields."""
+def _validate_ofac_sdn_xml(root: ET.Element) -> list[ET.Element]:
+    """Validate OFAC SDN XML root, direct <sdnEntry> placement, and mandatory <uid>+<sdnType> on every entry."""
     if _xml_local_tag(root.tag) != "sdnlist":
         raise ValueError(f"Unexpected OFAC SDN XML root tag: {root.tag!r}")
     entries = _direct_children(root, "sdnentry")
-    if not entries or not any(
+    if not entries or not all(
         _has_nonempty_child_text(entry, "uid") and _has_nonempty_child_text(entry, "sdntype") for entry in entries
     ):
-        raise ValueError("OFAC SDN XML contains no valid <sdnEntry> elements with <uid> and <sdnType>")
+        raise ValueError("OFAC SDN XML contains missing or malformed <sdnEntry> elements")
+    return entries
 
 
-def _validate_ofac_consolidated_xml(root: ET.Element) -> None:
-    """Validate OFAC Enhanced Consolidated XML <Sanctions>/<DistinctParties>/<DistinctParty FixedRef=...>/<Profile>."""
+def _validate_ofac_consolidated_xml(root: ET.Element) -> list[ET.Element]:
+    """Validate every <DistinctParty FixedRef=...>/<Profile> inside the single <DistinctParties> container."""
     if _xml_local_tag(root.tag) != "sanctions":
         raise ValueError(f"Unexpected OFAC consolidated XML root tag: {root.tag!r}")
     containers = _direct_children(root, "distinctparties")
-    parties = [party for container in containers for party in _direct_children(container, "distinctparty")]
-    if not parties or not any(
+    if len(containers) != 1:
+        raise ValueError("OFAC consolidated XML must contain a single <DistinctParties> container")
+    parties = _direct_children(containers[0], "distinctparty")
+    if not parties or not all(
         bool(party.attrib.get("FixedRef", "").strip()) and bool(_direct_children(party, "profile")) for party in parties
     ):
-        raise ValueError(
-            "OFAC consolidated XML contains no valid <DistinctParties>/<DistinctParty FixedRef><Profile> entries"
-        )
+        raise ValueError("OFAC consolidated XML contains missing or malformed <DistinctParty> entries")
+    return parties
 
 
-def _validate_eu_sanctions_xml(root: ET.Element) -> None:
-    """Validate EU FSF XML <export>/<sanctionEntity logicalId|euReferenceNumber>/<nameAlias|subjectType>."""
+def _validate_eu_sanctions_xml(root: ET.Element) -> list[ET.Element]:
+    """Validate every direct <sanctionEntity logicalId|euReferenceNumber>/<nameAlias|subjectType> under <export>."""
     if _xml_local_tag(root.tag) != "export":
         raise ValueError(f"Unexpected EU sanctions XML root tag: {root.tag!r}")
     entities = _direct_children(root, "sanctionentity")
-    if not entities or not any(
+    if not entities or not all(
         (bool(entity.attrib.get("logicalId", "").strip()) or bool(entity.attrib.get("euReferenceNumber", "").strip()))
         and (bool(_direct_children(entity, "namealias")) or bool(_direct_children(entity, "subjecttype")))
         for entity in entities
     ):
-        raise ValueError(
-            "EU sanctions XML contains no valid <sanctionEntity> entries with identifier and subject/alias"
-        )
+        raise ValueError("EU sanctions XML contains missing or malformed <sanctionEntity> entries")
+    return entities
+
+
+def _extract_addresses_from_entries(entries: list[ET.Element], *, check_crypto_tags: bool) -> list[str]:
+    addresses: list[str] = []
+    for entry in entries:
+        for elem in entry.iter():
+            if check_crypto_tags and _xml_local_tag(elem.tag) in ("feature", "id"):
+                text_content = ET.tostring(elem, encoding="unicode", method="text")
+                if text_content and any(kw in text_content.lower() for kw in _CRYPTO_PROGRAM_KEYWORDS):
+                    addresses.extend(_extract_eth_addresses_from_text(text_content))
+            for text in (elem.text, elem.tail, *elem.attrib.values()):
+                if text and _ETH_ADDRESS_PREFIX in text.lower():
+                    addresses.extend(_extract_eth_addresses_from_text(text))
+    return addresses
 
 
 async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict[str, Any]]:
@@ -254,30 +269,8 @@ async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
-        _validate_ofac_sdn_xml(root)
-        ns = ""
-        if root.tag.startswith("{"):
-            ns = root.tag.split("}")[0] + "}"
-
-        for elem in root.iter():
-            tag_local = elem.tag.replace(ns, "") if ns else elem.tag
-            if tag_local.lower() in ("feature", "id"):
-                text_content = ET.tostring(elem, encoding="unicode", method="text")
-                if text_content:
-                    text_lower = text_content.lower()
-                    is_crypto = any(kw in text_lower for kw in _CRYPTO_PROGRAM_KEYWORDS)
-                    if is_crypto:
-                        found = _extract_eth_addresses_from_text(text_content)
-                        addresses.extend(found)
-            if elem.text and _ETH_ADDRESS_PREFIX in (elem.text or ""):
-                found = _extract_eth_addresses_from_text(elem.text)
-                addresses.extend(found)
-
-        raw_text = resp.text
-        for token in raw_text.split():
-            token = token.strip("\"'<>")
-            if _looks_like_eth_address(token):
-                addresses.append(token)
+        entries = _validate_ofac_sdn_xml(root)
+        addresses.extend(_extract_addresses_from_entries(entries, check_crypto_tags=True))
 
         meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
@@ -310,30 +303,8 @@ async def fetch_ofac_consolidated_xml(client: httpx.AsyncClient) -> tuple[list[s
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
-        _validate_ofac_consolidated_xml(root)
-        ns = ""
-        if root.tag.startswith("{"):
-            ns = root.tag.split("}")[0] + "}"
-
-        for elem in root.iter():
-            tag_local = elem.tag.replace(ns, "") if ns else elem.tag
-            if tag_local.lower() in ("feature", "id"):
-                text_content = ET.tostring(elem, encoding="unicode", method="text")
-                if text_content:
-                    text_lower = text_content.lower()
-                    is_crypto = any(kw in text_lower for kw in _CRYPTO_PROGRAM_KEYWORDS)
-                    if is_crypto:
-                        found = _extract_eth_addresses_from_text(text_content)
-                        addresses.extend(found)
-            if elem.text and _ETH_ADDRESS_PREFIX in (elem.text or ""):
-                found = _extract_eth_addresses_from_text(elem.text)
-                addresses.extend(found)
-
-        raw_text = resp.text
-        for token in raw_text.split():
-            token = token.strip("\"'<>")
-            if _looks_like_eth_address(token):
-                addresses.append(token)
+        parties = _validate_ofac_consolidated_xml(root)
+        addresses.extend(_extract_addresses_from_entries(parties, check_crypto_tags=True))
 
         meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
@@ -360,11 +331,8 @@ async def fetch_eu_sanctions_xml(client: httpx.AsyncClient) -> tuple[list[str], 
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
-        _validate_eu_sanctions_xml(root)
-        for elem in root.iter():
-            for text in (elem.text, elem.tail, *elem.attrib.values()):
-                if text and _ETH_ADDRESS_PREFIX in text.lower():
-                    addresses.extend(_extract_eth_addresses_from_text(text))
+        entities = _validate_eu_sanctions_xml(root)
+        addresses.extend(_extract_addresses_from_entries(entities, check_crypto_tags=False))
 
         meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))

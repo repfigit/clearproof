@@ -282,22 +282,26 @@ class ProofJobQueue:
                 return None
             await cur.execute(
                 """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
-                AND expires_at>%s AND attempts<3 ORDER BY created_at,job_id FOR UPDATE SKIP LOCKED LIMIT 1""",
+                AND expires_at>%s AND attempts<3
+                ORDER BY available_at,created_at,job_id FOR UPDATE SKIP LOCKED LIMIT 1""",
                 (now, now),
             )
             row = await cur.fetchone()
             if row is None:
                 return None
             # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
-            # transient KeyProviderUnavailableError defers this job without burning an
-            # attempt (preventing head-of-line blocking for jobs on healthy keys), while
-            # permanent RecordIntegrityError quarantines the job.
+            # transient KeyProviderUnavailableError defers this job from the post-failure
+            # DB clock (strictly beyond the worker's 30s max backoff) without burning an
+            # attempt, while permanent RecordIntegrityError quarantines the job.
             try:
                 snapshot = self._snapshot(row)
             except KeyProviderUnavailableError as exc:
+                post_now = await self._clock(cur)
                 await cur.execute(
-                    "UPDATE proof_jobs SET available_at=%s WHERE tenant_id=%s AND job_id=%s",
-                    (now + 5, row["tenant_id"], row["job_id"]),
+                    """UPDATE proof_jobs
+                    SET available_at=GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) + 35
+                    WHERE tenant_id=%s AND job_id=%s""",
+                    (post_now, row["tenant_id"], row["job_id"]),
                 )
                 deferred_error = exc
             except RecordIntegrityError:
@@ -322,6 +326,15 @@ class ProofJobQueue:
 
     async def heartbeat(self, claim: JobClaim) -> str:
         async with self._transaction() as cur:
+            # Acquire the row lock BEFORE evaluating the live DB clock so a competing
+            # transaction's lock-wait duration cannot make the CTE clock stale.
+            await cur.execute(
+                """SELECT 1 FROM proof_jobs WHERE tenant_id=%s AND job_id=%s
+                AND lease_token=%s AND status IN ('proving','cancelling') FOR UPDATE""",
+                (claim.snapshot.principal.tenant_id, claim.snapshot.job_id, claim.token),
+            )
+            if await cur.fetchone() is None:
+                raise LeaseLost("job_lease_lost")
             sampled = await self._clock(cur)
             await cur.execute(
                 """WITH clk AS (

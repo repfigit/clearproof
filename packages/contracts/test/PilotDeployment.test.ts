@@ -243,10 +243,13 @@ describe("Pilot deployment script (local Hardhat network)", function () {
     await expect(deployPilot(await context())).to.be.rejectedWith(/pre-broadcast intent/);
     expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
 
-    // 3. Concurrent OS kernel flock blocks overlapping invocations without broadcasting
+    // 3. Concurrent OS kernel flock blocks overlapping invocations (including via symlinked directory aliases!)
     const lockTarget = `${manifestPath}.lock`;
+    const symlinkDeployments = path.join(path.dirname(deployments), "deployments-alias");
+    fs.symlinkSync(deployments, symlinkDeployments);
     await withDeploymentLock(lockTarget, async () => {
       await expect(deployPilot(await context())).to.be.rejectedWith(/already held/);
+      await expect(deployPilot(await context({ deploymentsDir: symlinkDeployments }))).to.be.rejectedWith(/already held/);
       expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
     });
 

@@ -289,15 +289,15 @@ def _verify_published(
         if attested_events:
             if head_matches and is_current_now:
                 return {"receipt_outcome": "attested", "head_status": "current", "head_revision": revision}
-            if revision > snapshot.revision and is_current_now:
-                return {
-                    "receipt_outcome": "attested",
-                    "head_status": "superseded_current",
-                    "head_revision": revision,
-                }
             if head_matches and not is_current_now:
                 raise PublishError("Quorum head matched approval but is not current at receipt block")
-            return {"receipt_outcome": "pending", "head_status": "unchanged", "head_revision": revision}
+            # Without QuorumCheckpointPublished for snapshot.revision, even a higher head revision
+            # in the same block may be a revision jump for a different proposal; treat as pending.
+            return {
+                "receipt_outcome": "pending",
+                "head_status": "superseded" if revision > snapshot.revision else "unchanged",
+                "head_revision": revision,
+            }
         raise PublishError("Quorum attestation receipt did not record publication or operator attestation")
     else:
         digest, root, revision, *_ = contract.functions.head(tenant, scope).call(block_identifier=number)

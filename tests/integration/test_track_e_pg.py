@@ -101,22 +101,23 @@ async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, mo
     now_box[0] += 1  # ensure job-k1 is strictly oldest at FIFO head
     enq_healthy = await store.enqueue(principal, "job-k2", {"target_id": "t-healthy"}, expires_at=now_box[0] + 120)
 
-    # W2-#6: Transient KMS outage on job-k1 defers it (available_at = now + 5) WITHOUT burning an attempt
-    # or quarantining, AND does NOT head-of-line block job-k2 on a healthy key!
+    # W2-#6: Transient KMS outage on job-k1 defers it from post-failure DB clock (+35s)
+    # WITHOUT burning an attempt or quarantining, and ORDER BY available_at lets job-k2 run
+    # first even if a long pause exceeds the deferral window!
     fail_job_ids.add(enqueued.job_id)
     with pytest.raises(KeyProviderUnavailableError):
         await store.claim()
     listed = {row["job_id"]: row for row in await store.list_jobs(principal)}
     assert listed[enqueued.job_id]["status"] == "queued" and listed[enqueued.job_id]["attempts"] == 0
 
-    # While job-k1's KMS key is STILL failing, the very next claim() picks up healthy job-k2 immediately!
+    # Even if worker slept 40s (past the 35s deferral), job-k2 (earlier available_at) STILL wins!
+    now_box[0] += 40
     claim_healthy = await store.claim()
     assert claim_healthy is not None and claim_healthy.snapshot.job_id == enq_healthy.job_id
     assert await store.finish(claim_healthy, result={"ok": True}) == "completed"
 
-    # Once job-k1's backoff elapses and KMS recovers, job-k1 claims cleanly on attempt 1
+    # Once KMS recovers, job-k1 claims cleanly on attempt 1
     fail_job_ids.clear()
-    now_box[0] += 5
     claim = await store.claim()
     assert claim is not None and claim.snapshot.job_id == enqueued.job_id and claim.snapshot.attempts == 1
 
@@ -480,12 +481,17 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
     intent_m2 = await journal.reserve(binding_m2, raw_m, now=1788650205)
     assert intent_m2 != intent_m
 
-    # Verified internal abandon on intent1 works, while broadcast-claimed intent_m2 CANNOT
+    # Verified internal abandon on intent1 works (and is idempotent), while broadcast-claimed intent_m2 CANNOT
+    ab1 = await journal._abandon_unbroadcast(
+        intent1, observation_id=obs_valid1["observation_id"], capability=_ABANDONMENT_CAPTURE_CAPABILITY
+    )
+    assert ab1["status"] == "abandoned"
     assert (
         await journal._abandon_unbroadcast(
             intent1, observation_id=obs_valid1["observation_id"], capability=_ABANDONMENT_CAPTURE_CAPABILITY
         )
-    )["status"] == "abandoned"
+        == ab1
+    )
 
     async def _noop_reval(_b):
         return None
@@ -526,6 +532,44 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
 
     with pytest.raises(RecordConflict, match="abandoned"):
         await journal.broadcast_once(intent_race, revalidate=_abandon_mid_reval, send_raw=_send_ok)
+
+    # W2-#12 Round 4: Forward migration 41 upgrades a Round 1 DB that already has a legacy abandoned row
+    # (abandoned_observation_id IS NULL) cleanly, while STILL rejecting any new NULL-observation abandonment!
+    from psycopg.errors import CheckViolation
+
+    from src.storage.database import SCHEMA_VERSION
+
+    intent_leg = await journal.reserve(
+        binding1_code.model_copy(update={"phase": "publish", "expires_at": 1788650350}), raw1, now=1788650205
+    )
+    async with pg_db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publication_abandon_unbroadcast"
+        )
+        await conn.execute(
+            "ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publication_abandon_observation_fk"
+        )
+        await conn.execute("ALTER TABLE pilot_publications DROP COLUMN IF EXISTS abandoned_observation_id")
+        await conn.execute(
+            "UPDATE pilot_publications SET abandoned_at=1788650360, abandoned_reason='legacy_r1' "
+            "WHERE tenant_id=%s AND intent_id=%s",
+            (principal.tenant_id, intent_leg),
+        )
+        await conn.execute("DELETE FROM schema_migrations WHERE version=%s", (SCHEMA_VERSION,))
+    await pg_db.close()
+    await pg_db.connect()
+    leg_state = await recovery.abandon_expired_unbroadcast(intent_leg, now=1788650370)
+    assert leg_state["status"] == "abandoned" and leg_state["abandoned_observation_id"] is None
+    intent_new_chk = await journal.reserve(
+        binding1_code.model_copy(update={"phase": "publish", "expires_at": 1788650380}), raw1, now=1788650205
+    )
+    with pytest.raises(CheckViolation):
+        async with pg_db.connection() as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE pilot_publications SET abandoned_at=1788650390, abandoned_reason='forged' "
+                "WHERE tenant_id=%s AND intent_id=%s",
+                (principal.tenant_id, intent_new_chk),
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -719,6 +763,32 @@ async def test_w2_13_pg_custody_retry_and_fireblocks_same_ms_ingestion(pg_db):
         assert res["duplicate"] is False
     inv = await svc.investigate(scope_fb, now=FIREBLOCKS_NOW // 1000)
     assert inv.states["custody"] == "completed" and len(inv.timeline) == 3
+
+    # W2-#13 Round 4: Exact retry of a Round 1 scaled-sequence Fireblocks event replays as duplicate=True
+    raw_fb_leg = json.dumps(
+        {
+            **base,
+            "id": "fb-r1-scaled",
+            "eventType": "transaction.status.updated",
+            "data": {**base["data"], "status": "COMPLETED"},
+        }
+    ).encode()
+    ev_fb_new = fb_ver.verify(raw_fb_leg, sign_fireblocks(raw_fb_leg, key), fb_bind, now_ms=FIREBLOCKS_NOW)
+    ev_fb_r1 = ev_fb_new.model_copy(update={"source_sequence": ev_fb_new.source_sequence * 2048 + 768 + 12})
+    r_fb1 = await svc._ingest_with_evidence(
+        ev_fb_r1,
+        now=FIREBLOCKS_NOW // 1000,
+        evidence=({"schema_version": "clearproof-fireblocks-evidence-v1", "k": 1},),
+        method="fireblocks",
+    )
+    r_fb2 = await svc._ingest_with_evidence(
+        ev_fb_new,
+        now=FIREBLOCKS_NOW // 1000,
+        evidence=({"schema_version": "clearproof-fireblocks-evidence-v1", "k": 1},),
+        method="fireblocks",
+    )
+    assert r_fb1["duplicate"] is False and r_fb2["duplicate"] is True and r_fb1["event_id"] == r_fb2["event_id"]
+
     q = await svc.queue({}, now=1700000035)
     assert q.scanned_transfers == 2
 

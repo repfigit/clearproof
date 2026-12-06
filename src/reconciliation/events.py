@@ -141,8 +141,13 @@ def reconcile(
     latest = {}
 
     def _order_key(ev: TransferEvent) -> tuple[int, int, int, str]:
-        rank = _CUSTODY_TIEBREAK_RANK.get(ev.state, 0) if ev.source_id in allow_equal_sequence_sources else 0
-        return (ev.source_sequence, rank, ev.ingested_at, ev.source_event_id)
+        if ev.source_id in allow_equal_sequence_sources:
+            # Normalize legacy scaled Fireblocks sequences (created_ms * 2048 + ...) back to
+            # canonical epoch milliseconds so mixed-version events compare on a single scale.
+            seq = ev.source_sequence // 2048 if ev.source_sequence >= 10**15 else ev.source_sequence
+            rank = _CUSTODY_TIEBREAK_RANK.get(ev.state, 0)
+            return (seq, rank, ev.ingested_at, ev.source_event_id)
+        return (ev.source_sequence, 0, ev.ingested_at, ev.source_event_id)
 
     for event in timeline:
         stream = (event.dimension, event.source_id)

@@ -377,8 +377,9 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
     ]
     env = {"PILOT_PUBLISHER_PRIVATE_KEY": account.key.hex(), "SKIP_CONFIRM": "1"}
 
-    # 1. Pending 1-of-2 vote exits 2 (not 0!) even if configEpoch rotated between plan and inclusion
-    for mode in ("pending", "pending_epoch_rotated"):
+    # 1. Pending 1-of-2 vote exits 2 (not 0!), including when configEpoch rotated or a different
+    # proposal jumped head to revision N+1 in the same block without publishing revision N
+    for mode in ("pending", "pending_epoch_rotated", "attested_superseded_same_block"):
         rc_pending = publish_cli.main(base_argv, web3=Web3(_QuorumProvider(mode)), environ=env, clock=lambda: 150)
         out_pending = capsys.readouterr().out
         assert rc_pending == 2
@@ -391,12 +392,11 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
     assert rc_allow == 0
     assert "pending quorum attestation" in capsys.readouterr().out
 
-    # 3. Finalized 2-of-2 head (including same-block superseding revision N+1) exits 0 and pins blockHash
+    # 3. Finalized 2-of-2 head (including same-block superseding revision N+1 after THIS tx published N) exits 0
     for mode in (
         "published",
         "published_same_block_by_peer",
         "published_superseded_same_block",
-        "attested_superseded_same_block",
     ):
         prov = _QuorumProvider(mode)
         rc_pub = publish_cli.main(base_argv, web3=Web3(prov), environ=env, clock=lambda: 150)
@@ -495,10 +495,14 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
             zero_addrs, zero_meta = await fetcher(client)
         assert zero_addrs == [] and zero_meta["fetched"] is True and zero_meta["addresses_found"] == 0
 
-    # Malformed XML, wrong-root error XML, empty stub entries, and misplaced entries all fail closed
+    # Malformed XML, wrong-root error XML, empty stub entries, partially malformed feeds, and misplaced entries fail
     bad_cases = (
         (sanctions_builder.fetch_ofac_sdn_xml, b"<error>down</error>"),
         (sanctions_builder.fetch_ofac_sdn_xml, b"<sdnList><sdnEntry/></sdnList>"),
+        (
+            sanctions_builder.fetch_ofac_sdn_xml,
+            b"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry><sdnEntry/></sdnList>",
+        ),
         (
             sanctions_builder.fetch_ofac_sdn_xml,
             b"<sdnList><wrapper><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry></wrapper></sdnList>",
@@ -509,10 +513,21 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
             sanctions_builder.fetch_ofac_consolidated_xml,
             b"<Sanctions><DistinctParties><DistinctParty/></DistinctParties></Sanctions>",
         ),
+        (
+            sanctions_builder.fetch_ofac_consolidated_xml,
+            (
+                b'<Sanctions><DistinctParties><DistinctParty FixedRef="1"><Profile ID="1"/></DistinctParty>'
+                b"<DistinctParty/></DistinctParties></Sanctions>"
+            ),
+        ),
         (sanctions_builder.fetch_eu_sanctions_xml, b"<export><broken"),
         (sanctions_builder.fetch_eu_sanctions_xml, b"<error>maintenance</error>"),
         (sanctions_builder.fetch_eu_sanctions_xml, b"<export/>"),
         (sanctions_builder.fetch_eu_sanctions_xml, b"<export><sanctionEntity/></export>"),
+        (
+            sanctions_builder.fetch_eu_sanctions_xml,
+            b'<export><sanctionEntity logicalId="1"><nameAlias/></sanctionEntity><sanctionEntity/></export>',
+        ),
         (
             sanctions_builder.fetch_eu_sanctions_xml,
             b'<export><wrapper><sanctionEntity logicalId="1"><nameAlias/></sanctionEntity></wrapper></export>',
@@ -612,6 +627,23 @@ def test_w2_13_custody_resigned_retry_and_fireblocks_same_millisecond_events():
         allow_equal_sequence_sources=frozenset({"fireblocks-simulator"}),
     )
     assert report.states["custody"] == "completed" and len(report.timeline) == 4
+
+    # Historical scaled Fireblocks sequence (older createdAt * 2048 + ...) must NOT outrank a newer raw-ms event!
+    older_scaled = events[1].model_copy(
+        update={
+            "source_event_id": "evt-legacy-old",
+            "source_sequence": (1700000000000 - 1000) * 2048 + 768,
+            "occurred_at": 1700000000 - 1,
+            "state": "failed",
+        }
+    )
+    mixed_report = reconcile(
+        fb_binding.scope,
+        (older_scaled, events[0]),
+        now=FIREBLOCKS_NOW // 1000,
+        allow_equal_sequence_sources=frozenset({"fireblocks-simulator"}),
+    )
+    assert mixed_report.states["custody"] == "completed"
 
     # Non-string / empty event id fails closed
     bad_id = json.dumps({**base, "id": ""}).encode()

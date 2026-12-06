@@ -258,18 +258,11 @@ export function writeJsonAtomic(filePath: string, payload: unknown): void {
       fs.closeSync(fd);
     }
     fs.renameSync(temporary, filePath);
+    const dirFd = fs.openSync(parentDir, "r");
     try {
-      const dirFd = fs.openSync(parentDir, "r");
-      try {
-        fs.fsyncSync(dirFd);
-      } finally {
-        fs.closeSync(dirFd);
-      }
-    } catch (dirError) {
-      const code = (dirError as NodeJS.ErrnoException)?.code;
-      if (code !== "EPERM" && code !== "EINVAL" && code !== "EBADF") {
-        throw dirError;
-      }
+      fs.fsyncSync(dirFd);
+    } finally {
+      fs.closeSync(dirFd);
     }
   } catch (error) {
     fs.rmSync(temporary, { force: true });
@@ -350,13 +343,28 @@ async function acquireKernelFlock(
   });
 }
 
+/** Resolves symlinked ancestor directories so alias paths to the same manifest share one lock key. */
+export function canonicalLockKeyPath(lockTarget: string): string {
+  const resolved = path.resolve(lockTarget);
+  const trailing: string[] = [];
+  let cursor = resolved;
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    trailing.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  const realBase = fs.existsSync(cursor) ? fs.realpathSync(cursor) : cursor;
+  return trailing.length ? path.join(realBase, ...trailing) : realBase;
+}
+
 /**
  * Acquires an OS kernel `flock(2)` exclusive lock around manifest load, reconciliation, and broadcast.
  * Because the holder exits on stdin EOF when the parent exits or receives SIGKILL, the kernel releases
  * the lock automatically on crash so the next invocation can immediately load the manifest and reconcile.
  */
 export async function withDeploymentLock<T>(lockTarget: string, fn: () => Promise<T>): Promise<T> {
-  const key = createHash("sha256").update(path.resolve(lockTarget)).digest("hex");
+  const key = createHash("sha256").update(canonicalLockKeyPath(lockTarget)).digest("hex");
   const lockFile = path.join(os.tmpdir(), `clearproof-deploy-${key}.lock`);
   const lock = await acquireKernelFlock(lockTarget, lockFile);
   try {

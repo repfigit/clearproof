@@ -110,12 +110,14 @@ class PublicationRecoveryService:
         if retained is None:
             raise ValueError("Publication intent is unavailable")
         if retained["abandoned_at"] is not None:
-            return await journal._abandon_unbroadcast(
-                identity,
-                observation_id=retained["abandoned_observation_id"],
-                reason=reason,
-                capability=_ABANDONMENT_CAPTURE_CAPABILITY,
-            )
+            return {
+                "intent_id": identity,
+                "status": "abandoned",
+                "abandoned_at": retained["abandoned_at"],
+                "abandoned_reason": retained["abandoned_reason"],
+                "abandoned_observation_id": retained["abandoned_observation_id"],
+                "account_nonce": retained["account_nonce"],
+            }
         if retained["broadcast_claimed"] or retained["broadcast_attempts"] != 0:
             raise RecordConflict("Cannot abandon a publication intent that was already claimed for broadcast")
         binding = PublicationBinding.model_validate(retained["binding"])

@@ -284,7 +284,7 @@ ALTER TABLE pilot_publications
             AND abandoned_reason IS NOT NULL
             AND abandoned_observation_id IS NOT NULL
         )
-    );
+    ) NOT VALID;
 ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publication_abandon_observation_fk;
 ALTER TABLE pilot_publications
     ADD CONSTRAINT pilot_publication_abandon_observation_fk

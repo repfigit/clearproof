@@ -199,6 +199,18 @@ class EventIngestionService:
                 # delivery timestamp; accept retry only when every other event field AND
                 # the retained webhook evidence's (provider, raw_sha256) match verbatim.
                 content_matches = await self._matches_legacy_custody_retry(tx, previous, old, event, evidence)
+            elif (
+                not content_matches
+                and prior_provenance == "fireblocks"
+                and method == "fireblocks"
+                and previous.source_sequence >= 10**15
+                and previous.source_sequence // 2048 == event.source_sequence
+            ):
+                # Compatibility for historical scaled Fireblocks sequences (created_ms * 2048 + ...).
+                content_matches = (
+                    previous.model_copy(update={"source_sequence": event.source_sequence}).content_digest
+                    == event.content_digest
+                )
             if (
                 not content_matches
                 or bool(old.get("evidence_records", [])) != bool(evidence_ids)
