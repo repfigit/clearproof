@@ -18,7 +18,13 @@ from typing import Optional
 from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from src.api.config import AuthConfig, _request_app_state, get_siwe_auth, resolve_auth_config
+from src.api.config import (
+    AuthConfig,
+    _request_app_state,
+    get_siwe_auth,
+    register_auth_defaults_provider,
+    resolve_auth_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +37,19 @@ API_KEY: str = os.getenv("API_KEY", "")  # required when AUTH_MODE=api-key
 JWT_PUBLIC_KEY: Optional[str] = os.getenv("JWT_PUBLIC_KEY")  # PEM-encoded ES256 public key
 JWT_ISSUER: str = os.getenv("JWT_ISSUER", "zk-travel-rule")
 JWT_AUDIENCE: str = os.getenv("JWT_AUDIENCE", "zk-travel-rule-api")
+
+
+def _module_auth_defaults() -> dict:
+    return {
+        "auth_mode": AUTH_MODE,
+        "api_key": API_KEY,
+        "jwt_public_key": JWT_PUBLIC_KEY,
+        "jwt_issuer": JWT_ISSUER,
+        "jwt_audience": JWT_AUDIENCE,
+    }
+
+
+register_auth_defaults_provider(_module_auth_defaults)
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 

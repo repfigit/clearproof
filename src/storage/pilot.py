@@ -239,8 +239,8 @@ class PilotTransaction:
             _identifier(after)
         rows = await (
             await self._conn.execute(
-                "SELECT DISTINCT record_id FROM pilot_records WHERE tenant_id=%s AND kind=%s "
-                "AND record_id > %s ORDER BY record_id LIMIT %s",
+                'SELECT DISTINCT record_id COLLATE "C" FROM pilot_records WHERE tenant_id=%s AND kind=%s '
+                'AND record_id COLLATE "C" > %s COLLATE "C" ORDER BY record_id COLLATE "C" LIMIT %s',
                 (self.tenant_id, kind, after or "", limit),
             )
         ).fetchall()

@@ -229,3 +229,47 @@ def test_cli_verify_entry_uses_isolated_existing_list(tmp_path, monkeypatch):
 
 def test_committed_address_list_is_canonical():
     assert builder.verify_list(builder.OUTPUT_PATH) is True
+
+
+async def test_live_feed_failure_aborts_without_overwriting_existing_list(outputs, monkeypatch, capsys):
+    listing = outputs
+    await builder.main(offline=True)
+    before = listing.read_bytes()
+
+    def serve(request):
+        if str(request.url) == builder.EU_SANCTIONS_URL:
+            return httpx.Response(503, text="outage")
+        return httpx.Response(200, text=f"<root> {ADDRESS} </root>")
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        builder.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(transport=httpx.MockTransport(serve), **kwargs),
+    )
+    with pytest.raises(SystemExit) as result:
+        await builder.main(offline=False)
+    assert result.value.code == 1
+    assert "eu_sanctions_xml" in capsys.readouterr().err
+    assert listing.read_bytes() == before
+
+
+def test_atomic_write_json_cleans_up_temp_file_on_failure(tmp_path, monkeypatch):
+    work_dir = tmp_path / "atomic"
+    work_dir.mkdir()
+    target = work_dir / "sanctions_tree.json"
+    target.write_text('{"preserved": true}\n', encoding="utf-8")
+
+    def boom(_src, _dst):
+        raise OSError("synthetic rename failure")
+
+    monkeypatch.setattr(builder.os, "replace", boom)
+    with pytest.raises(OSError, match="synthetic rename failure"):
+        builder.atomic_write_json(str(target), {"preserved": False})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"preserved": True}
+    assert [p.name for p in work_dir.iterdir()] == ["sanctions_tree.json"]
+
+    # Also exercise cleanup path when failure happens before NamedTemporaryFile creates a file
+    monkeypatch.setattr(builder.tempfile, "NamedTemporaryFile", lambda **_kw: (_ for _ in ()).throw(OSError("no fd")))
+    with pytest.raises(OSError, match="no fd"):
+        builder.atomic_write_json(str(target), {"preserved": False})
