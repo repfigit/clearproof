@@ -310,4 +310,53 @@ describe("PilotQuorumCheckpoint (N-of-M on-chain root quorum & disagreement halt
     ).to.be.revertedWithCustomError(contract, "StaleRevision");
     expect(await contract.halted(TENANT)).to.equal(false);
   });
+
+  it("isolates pending votes and late attestations by predecessor expectedRevision (W2-#3)", async () => {
+    const { contract, op1, op2, op3 } = await deployFixture();
+    await contract.configureQuorum(TENANT, [op1.address, op2.address, op3.address], 2);
+    const now = await time.latest();
+    const validFrom = now - 10;
+    const validUntil = now + 3600;
+    const DIGEST_3 = ethers.keccak256(ethers.toUtf8Bytes("snap-3"));
+
+    // Publish revision 1 (predecessor 0)
+    const rev1 = inp(TENANT, SCOPE, DIGEST_1, 100n, 0, 1, validFrom, validUntil);
+    await contract.connect(op1).attest(rev1);
+    await expect(contract.connect(op2).attest(rev1)).to.emit(contract, "QuorumCheckpointPublished");
+
+    // op1 votes early for revision 3 against predecessor revision 1
+    await expect(
+      contract.connect(op1).attest(inp(TENANT, SCOPE, DIGEST_3, 300n, 1, 3, validFrom, validUntil))
+    ).to.emit(contract, "OperatorAttested");
+
+    // op2 & op3 publish revision 2 (predecessor 1)
+    const rev2 = inp(TENANT, SCOPE, DIGEST_2, 200n, 1, 2, validFrom, validUntil);
+    await contract.connect(op2).attest(rev2);
+    await expect(contract.connect(op3).attest(rev2)).to.emit(contract, "QuorumCheckpointPublished");
+    expect((await contract.head(TENANT, SCOPE)).revision).to.equal(2n);
+
+    // op2 now votes for revision 3 against predecessor revision 2 — MUST NOT combine with op1's stale predecessor-1 vote!
+    await expect(
+      contract.connect(op2).attest(inp(TENANT, SCOPE, DIGEST_3, 300n, 2, 3, validFrom, validUntil))
+    ).to.emit(contract, "OperatorAttested");
+    expect((await contract.head(TENANT, SCOPE)).revision).to.equal(2n);
+
+    // A second fresh vote for predecessor 2 (from op3) finalizes revision 3 cleanly
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_3, 300n, 2, 3, validFrom, validUntil))
+    ).to.emit(contract, "QuorumCheckpointPublished");
+    expect((await contract.head(TENANT, SCOPE)).revision).to.equal(3n);
+
+    // Late attestation for revision 3 carrying stale expectedRevision=1 (instead of published predecessor 2) reverts StaleRevision
+    await expect(
+      contract.connect(op1).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 1, 3, validFrom, validUntil))
+    ).to.be.revertedWithCustomError(contract, "StaleRevision");
+    expect(await contract.halted(TENANT)).to.equal(false);
+
+    // Late conflicting attestation carrying the matching predecessor expectedRevision=2 still halts the tenant
+    await expect(
+      contract.connect(op1).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 2, 3, validFrom, validUntil))
+    ).to.emit(contract, "QuorumDisagreementHalted");
+    expect(await contract.halted(TENANT)).to.equal(true);
+  });
 });

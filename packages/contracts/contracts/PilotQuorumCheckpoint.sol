@@ -64,6 +64,7 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
     mapping(bytes32 tenantHash => bool) public halted;
     mapping(bytes32 tenantHash => mapping(uint64 epoch => mapping(address operator => bool))) public isOperator;
     mapping(bytes32 key => Checkpoint) private _heads;
+    mapping(bytes32 key => uint64) private _headPredecessorRevisions;
     mapping(bytes32 proposalKey => PendingProposal) private _proposals;
     mapping(bytes32 proposalKey => mapping(address operator => bool)) public hasAttested;
 
@@ -157,7 +158,7 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
         bytes32 headKey = keccak256(abi.encode(input.tenantHash, input.rootScope));
         Checkpoint storage previous = _heads[headKey];
         if (previous.revision != 0 && input.approvalRevision == previous.revision && previous.configEpoch == epoch) {
-            return _lateAttestation(input, previous, epoch);
+            return _lateAttestation(input, previous, epoch, headKey);
         }
         if (input.expectedRevision != previous.revision || input.approvalRevision <= previous.revision) {
             revert StaleRevision();
@@ -169,7 +170,9 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
                 || input.validUntil > MAX_SAFE_INTEGER || input.validUntil - input.validFrom > 1 days
         ) revert InvalidApproval();
 
-        bytes32 proposalKey = keccak256(abi.encode(input.tenantHash, input.rootScope, epoch, input.approvalRevision));
+        bytes32 proposalKey = keccak256(
+            abi.encode(input.tenantHash, input.rootScope, epoch, input.expectedRevision, input.approvalRevision)
+        );
         if (hasAttested[proposalKey][msg.sender]) revert AlreadyAttested();
         PendingProposal storage proposal = _proposals[proposalKey];
 
@@ -204,6 +207,7 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
 
         if (proposal.count >= thresholds[input.tenantHash]) {
             proposal.finalized = true;
+            _headPredecessorRevisions[headKey] = input.expectedRevision;
             _heads[headKey] = Checkpoint(
                 input.snapshotDigest,
                 input.root,
@@ -235,17 +239,21 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
     /// attestation is rejected as stale (no state change), while a conflicting one records the
     /// operator's attestation for this revision and halts the tenant so a slower operator is heard
     /// once without being able to re-halt the same revision after admin recovery.
-    function _lateAttestation(AttestationInput calldata input, Checkpoint storage published, uint64 epoch)
-        private
-        returns (bool)
-    {
-        if (input.expectedRevision >= input.approvalRevision) revert StaleRevision();
+    function _lateAttestation(
+        AttestationInput calldata input,
+        Checkpoint storage published,
+        uint64 epoch,
+        bytes32 headKey
+    ) private returns (bool) {
+        if (input.expectedRevision != _headPredecessorRevisions[headKey]) revert StaleRevision();
         if (
             input.snapshotDigest == bytes32(0) || input.root >= SCALAR_FIELD || input.validFrom > block.timestamp
                 || input.validUntil <= block.timestamp || input.validUntil > MAX_SAFE_INTEGER
                 || input.validUntil - input.validFrom > 1 days
         ) revert InvalidApproval();
-        bytes32 proposalKey = keccak256(abi.encode(input.tenantHash, input.rootScope, epoch, input.approvalRevision));
+        bytes32 proposalKey = keccak256(
+            abi.encode(input.tenantHash, input.rootScope, epoch, input.expectedRevision, input.approvalRevision)
+        );
         if (hasAttested[proposalKey][msg.sender]) revert AlreadyAttested();
         if (
             published.snapshotDigest == input.snapshotDigest && published.root == input.root

@@ -209,3 +209,14 @@ CHECK (kind IN ('credential','proof','transfer','receipt','event','policy','revo
                'wallet-extension','wallet-revocation','enrollment-inventory','wallet-delegation-log',
                'trust-profile','transfer-session','root-quorum','root-quorum-halt'));
 """
+
+BILATERAL_INTENT_MIGRATION = """
+ALTER TABLE pilot_records DROP CONSTRAINT pilot_records_kind_check;
+ALTER TABLE pilot_records ADD CONSTRAINT pilot_records_kind_check
+CHECK (kind IN ('credential','proof','transfer','receipt','event','bilateral-intent','policy','revocation',
+               'issuance-root','issuer-root','sanctions-root','idempotency','root-source',
+               'provider-evidence','fact-evidence','policy-activation','authorization-evidence','observation',
+               'wallet-challenge','wallet-challenge-slot','wallet-quota','wallet-attestation',
+               'wallet-extension','wallet-revocation','enrollment-inventory','wallet-delegation-log',
+               'trust-profile','transfer-session','root-quorum','root-quorum-halt'));
+"""

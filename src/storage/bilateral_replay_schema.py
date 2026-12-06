@@ -12,3 +12,10 @@ CREATE TABLE IF NOT EXISTS pilot_bilateral_replay (
 CREATE INDEX IF NOT EXISTS idx_pilot_bilateral_replay_received
     ON pilot_bilateral_replay (received_at DESC);
 """
+
+BILATERAL_REPLAY_RESPONSE_CACHE_MIGRATION = """
+ALTER TABLE pilot_bilateral_replay
+    ADD COLUMN IF NOT EXISTS request_digest TEXT
+        CHECK (request_digest IS NULL OR (request_digest ~ '^[0-9a-f]{64}$' AND length(request_digest) = 64)),
+    ADD COLUMN IF NOT EXISTS response_json TEXT;
+"""

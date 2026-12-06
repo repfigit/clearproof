@@ -38,6 +38,7 @@ PILOT_RECORD_KINDS: dict[str, PilotRecordKindSpec] = {
     "transfer": PilotRecordKindSpec(write_role="proof:generate"),
     "receipt": PilotRecordKindSpec(write_role="proof:generate"),
     "event": PilotRecordKindSpec(write_role="events:ingest"),
+    "bilateral-intent": PilotRecordKindSpec(write_role="events:ingest", mutable=True),
     "provider-evidence": PilotRecordKindSpec(write_role="events:ingest"),
     "fact-evidence": PilotRecordKindSpec(write_role="facts:ingest"),
     "observation": PilotRecordKindSpec(write_role="observations:write"),
