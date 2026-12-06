@@ -110,19 +110,41 @@ class PublicationRecoveryService:
         if retained is None:
             raise ValueError("Publication intent is unavailable")
         if retained["abandoned_at"] is not None:
-            return await journal.abandon_unbroadcast(identity, now=now, reason=reason)
+            return await journal.abandon_unbroadcast(
+                identity, observation_id=retained["abandoned_observation_id"], reason=reason
+            )
         if retained["broadcast_claimed"] or retained["broadcast_attempts"] != 0:
             raise RecordConflict("Cannot abandon a publication intent that was already claimed for broadcast")
         binding = PublicationBinding.model_validate(retained["binding"])
         if type(now) is not int or now < binding.expires_at:
             raise RecordConflict("Cannot abandon a publication intent before its validity expires")
-        observed = await self.observe(identity, now=now)
-        if observed["observation"]["status"] != "not-found":
+        policy = self.reconciler.policy
+        observation = await self.reconciler.reconcile(identity, now=now)
+        if observation["status"] != "not-found":
             raise RecordConflict("Transaction was observed on-chain or pending; reconcile instead of abandoning")
         sender = Web3.to_checksum_address(binding.sender)
-        for tag in (observed["observation"]["anchor_number"], "pending"):
-            if await web3.eth.get_transaction_count(sender, tag) > retained["account_nonce"]:
-                raise RecordConflict(
-                    "Account nonce was already consumed or is pending on-chain; reconcile instead of abandoning"
-                )
-        return await journal.abandon_unbroadcast(identity, now=now, reason=reason)
+        latest = await web3.eth.get_block("latest")
+        if (
+            not 0 <= now - latest["timestamp"] <= policy.max_block_age
+            or latest["number"] < observation["anchor_number"]
+        ):
+            raise ValueError("Abandonment head is stale, ahead of clock, or behind anchor")
+        nonce_latest = await web3.eth.get_transaction_count(sender, latest["number"])
+        nonce_pending = await web3.eth.get_transaction_count(sender, "pending")
+        checked = await web3.eth.get_block(latest["number"])
+        if checked["hash"] != latest["hash"] or self.reconciler.policy != policy:
+            raise ValueError("Abandonment observation block or policy changed during nonce check")
+        policy_digest = record_digest("clearproof/publication-chain-policy/v1", policy.model_dump(mode="json"))
+        persisted_obs = await self.history.append(
+            identity,
+            {
+                **observation,
+                "sender_nonce_latest": nonce_latest,
+                "sender_nonce_pending": nonce_pending,
+            },
+            policy_digest=policy_digest,
+            observed_at=now,
+        )
+        return await journal.abandon_unbroadcast(
+            identity, observation_id=persisted_obs["observation_id"], reason=reason
+        )

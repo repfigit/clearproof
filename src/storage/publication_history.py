@@ -29,9 +29,13 @@ class PublicationObservation(Record):
     ]
     inclusion_number: Epoch | None = None
     inclusion_hash: Hex32 | None = None
+    sender_nonce_latest: Epoch | None = None
+    sender_nonce_pending: Epoch | None = None
 
     @model_validator(mode="after")
     def coherent(self):
+        if (self.sender_nonce_latest is None) != (self.sender_nonce_pending is None):
+            raise ValueError("Sender nonce observation requires both latest and pending counts")
         missing = self.status in ("not-found", "pending")
         unestablished = missing or self.status == "noncanonical"
         if missing != (self.inclusion_number is None and self.inclusion_hash is None):

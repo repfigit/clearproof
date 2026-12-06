@@ -186,14 +186,23 @@ class PublicationJournal:
                 "account_nonce": row["nonce"],
                 "abandoned_at": row["abandoned_at"],
                 "abandoned_reason": row["abandoned_reason"],
+                "abandoned_observation_id": row["abandoned_observation_id"],
                 "chain_outcome": "not-established",
             }
 
-    async def abandon_unbroadcast(self, identity: str, *, now: int, reason: str = "expired_unbroadcast") -> dict:
-        """Audit-abandon an expired intent that was never claimed for broadcast, freeing its nonce/phase slot."""
+    async def abandon_unbroadcast(
+        self, identity: str, *, observation_id: str, reason: str = "expired_unbroadcast"
+    ) -> dict:
+        """Audit-abandon an expired unbroadcast intent backed by the latest retained not-found observation."""
+        from src.storage.publication_history import PublicationHistory
+
         self._require()
-        if type(now) is not int or not 0 <= now < 2**53:
-            raise ValueError("Invalid publication abandonment clock")
+        if (
+            type(observation_id) is not str
+            or len(observation_id) != 64
+            or any(c not in "0123456789abcdef" for c in observation_id)
+        ):
+            raise ValueError("Expected canonical publication observation ID")
         if type(reason) is not str or not _PRINTABLE_ASCII_RE.fullmatch(reason):
             raise ValueError("Abandonment reason must be 1-256 printable ASCII characters")
         async with self.store.transaction() as tx:
@@ -208,23 +217,48 @@ class PublicationJournal:
                     "status": "abandoned",
                     "abandoned_at": row["abandoned_at"],
                     "abandoned_reason": row["abandoned_reason"],
+                    "abandoned_observation_id": row["abandoned_observation_id"],
                     "account_nonce": row["nonce"],
                 }
             if row["broadcast_claimed"] or row["broadcast_attempts"] != 0:
                 raise RecordConflict("Cannot abandon a publication intent that was already claimed for broadcast")
-            if now < binding.expires_at:
+            async with tx._conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    "SELECT * FROM pilot_publication_observations "
+                    "WHERE tenant_id=%s AND intent_id=%s ORDER BY sequence DESC LIMIT 1",
+                    (tx.tenant_id, identity),
+                )
+                obs_row = await cur.fetchone()
+            if obs_row is None or obs_row["observation_id"] != observation_id:
+                raise ValueError("Abandonment requires the latest retained publication observation")
+            observed = PublicationHistory(self)._open(obs_row)
+            obs = observed["observation"]
+            observed_at = observed["observed_at"]
+            if obs["status"] != "not-found":
+                raise RecordConflict("Cannot abandon a publication intent without a not-found chain observation")
+            if observed_at < binding.expires_at:
                 raise RecordConflict("Cannot abandon a publication intent before its validity expires")
+            nonce_latest = obs.get("sender_nonce_latest")
+            nonce_pending = obs.get("sender_nonce_pending")
+            if nonce_latest is None:
+                raise RecordConflict("Abandonment observation must include sender nonce counts")
+            if nonce_latest > row["nonce"] or nonce_pending > row["nonce"]:
+                raise RecordConflict(
+                    "Cannot abandon a publication intent whose account nonce is already used or pending"
+                )
             await tx._conn.execute(
-                "UPDATE pilot_publications SET abandoned_at=%s, abandoned_reason=%s "
+                "UPDATE pilot_publications "
+                "SET abandoned_at=%s, abandoned_reason=%s, abandoned_observation_id=%s "
                 "WHERE tenant_id=%s AND intent_id=%s AND NOT broadcast_claimed "
                 "AND broadcast_attempts=0 AND abandoned_at IS NULL",
-                (now, reason, tx.tenant_id, identity),
+                (observed_at, reason, observation_id, tx.tenant_id, identity),
             )
             return {
                 "intent_id": identity,
                 "status": "abandoned",
-                "abandoned_at": now,
+                "abandoned_at": observed_at,
                 "abandoned_reason": reason,
+                "abandoned_observation_id": observation_id,
                 "account_nonce": row["nonce"],
             }
 

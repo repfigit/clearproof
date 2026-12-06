@@ -551,10 +551,36 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
       expect(resumed.contracts.PilotQuorumCheckpoint).to.equal(manifest.contracts.PilotQuorumCheckpoint);
       expect(resumed.contracts.PilotGovernedRegistry).to.not.equal(manifest.contracts.PilotGovernedRegistry);
 
-      await expect(deployPilotGoverned(ethers, { networkName: "ethereum-mainnet", skipConfirm: true })).to.be.rejectedWith(/mainnet/i);
-      await expect(deployPilotGoverned(ethers, { networkName: "hardhat", minTimelockSeconds: 0, skipConfirm: true })).to.be.rejectedWith(
-        /positive integer/i
-      );
+      // W2-#11: Concurrent lockfile blocks overlapping governed deployment
+      const lockPath = `${manifestPath}.lock`;
+      fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid }));
+      try {
+        await expect(
+          deployPilotGoverned(ethers, {
+            networkName: "hardhat",
+            minTimelockSeconds: 3600,
+            manifestOutPath: manifestPath,
+            skipConfirm: true,
+          })
+        ).to.be.rejectedWith(/already held/);
+      } finally {
+        fs.rmSync(lockPath, { force: true });
+      }
+
+      await expect(
+        deployPilotGoverned(ethers, { networkName: "ethereum-mainnet", manifestOutPath: manifestPath, skipConfirm: true })
+      ).to.be.rejectedWith(/mainnet/i);
+      await expect(
+        deployPilotGoverned(ethers, {
+          networkName: "hardhat",
+          minTimelockSeconds: 0,
+          manifestOutPath: manifestPath,
+          skipConfirm: true,
+        })
+      ).to.be.rejectedWith(/positive integer/i);
+      await expect(
+        deployPilotGoverned(ethers, { networkName: "hardhat", manifestOutPath: "   ", skipConfirm: true })
+      ).to.be.rejectedWith(/manifestOutPath/i);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

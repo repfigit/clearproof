@@ -188,6 +188,18 @@ def _extract_eth_addresses_from_text(text: str) -> list[str]:
     return results
 
 
+def _xml_local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _validate_feed_xml(root: ET.Element, *, expected_root: str, expected_entry: str, feed_name: str) -> None:
+    """Reject well-formed HTTP 200 error/maintenance XML documents lacking expected feed structure."""
+    if _xml_local_tag(root.tag) != expected_root:
+        raise ValueError(f"Unexpected {feed_name} XML root tag: {root.tag!r}")
+    if not any(_xml_local_tag(elem.tag) == expected_entry for elem in root.iter()):
+        raise ValueError(f"{feed_name} XML contains no <{expected_entry}> entries")
+
+
 async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict[str, Any]]:
     addresses: list[str] = []
     meta: dict[str, Any] = {"source": OFAC_SDN_XML_URL, "fetched": False, "error": None}
@@ -202,6 +214,7 @@ async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
+        _validate_feed_xml(root, expected_root="sdnlist", expected_entry="sdnentry", feed_name="OFAC SDN")
         ns = ""
         if root.tag.startswith("{"):
             ns = root.tag.split("}")[0] + "}"
@@ -257,6 +270,9 @@ async def fetch_ofac_consolidated_xml(client: httpx.AsyncClient) -> tuple[list[s
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
+        _validate_feed_xml(
+            root, expected_root="sanctions", expected_entry="distinctparty", feed_name="OFAC consolidated"
+        )
         ns = ""
         if root.tag.startswith("{"):
             ns = root.tag.split("}")[0] + "}"
@@ -306,6 +322,7 @@ async def fetch_eu_sanctions_xml(client: httpx.AsyncClient) -> tuple[list[str], 
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
+        _validate_feed_xml(root, expected_root="export", expected_entry="sanctionentity", feed_name="EU sanctions")
         for elem in root.iter():
             for text in (elem.text, elem.tail, *elem.attrib.values()):
                 if text and _ETH_ADDRESS_PREFIX in text.lower():

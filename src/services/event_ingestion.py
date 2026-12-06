@@ -190,8 +190,14 @@ class EventIngestionService:
         if old is not None:
             previous = TransferEvent.model_validate_json(json.dumps(old["event"]))
             prior_provenance = await self._resolve_event_provenance(tx, old)
+            content_matches = previous.content_digest == event.content_digest
+            if not content_matches and prior_provenance == "custody" and method == "custody":
+                # Pre-upgrade custody retries: legacy evidence_digest hashed the volatile
+                # delivery timestamp; accept retry only when every other event field AND
+                # the retained webhook evidence's (provider, raw_sha256) match verbatim.
+                content_matches = await self._matches_legacy_custody_retry(tx, previous, old, event, evidence)
             if (
-                previous.content_digest != event.content_digest
+                not content_matches
                 or bool(old.get("evidence_records", [])) != bool(evidence_ids)
                 or prior_provenance != method
             ):
@@ -217,7 +223,16 @@ class EventIngestionService:
                 "evidence_records": evidence_ids,
             },
         )
-        await tx.index_event(identity, event.scope.digest, stream, event.source_sequence)
+        if method == "fireblocks":
+            await tx.index_event(
+                identity,
+                event.scope.digest,
+                stream,
+                event.source_sequence,
+                allow_equal_sequence=True,
+            )
+        else:
+            await tx.index_event(identity, event.scope.digest, stream, event.source_sequence)
         await tx.append_worm_audit(
             event_type="transfer_event_ingested",
             transfer_ref=event.scope.transfer_id,
@@ -232,6 +247,36 @@ class EventIngestionService:
         )
         return {"event_id": identity, "ingested_at": event.ingested_at, "duplicate": False}
 
+    async def _matches_legacy_custody_retry(
+        self,
+        tx,
+        previous: TransferEvent,
+        old_record: dict,
+        incoming: TransferEvent,
+        incoming_evidence: tuple[dict, ...],
+    ) -> bool:
+        if (
+            previous.model_copy(update={"evidence_digest": incoming.evidence_digest}).content_digest
+            != incoming.content_digest
+        ):
+            return False
+        new_ev = next(
+            (ev for ev in incoming_evidence if ev.get("schema_version") == "clearproof-custody-webhook-evidence-v1"),
+            None,
+        )
+        if new_ev is None:
+            return False
+        for ref in old_record.get("evidence_records") or ():
+            stored_ev = await tx.get("provider-evidence", ref)
+            if (
+                isinstance(stored_ev, dict)
+                and stored_ev.get("schema_version") == "clearproof-custody-webhook-evidence-v1"
+                and stored_ev.get("provider") == new_ev.get("provider")
+                and stored_ev.get("raw_sha256") == new_ev.get("raw_sha256")
+            ):
+                return True
+        return False
+
     async def investigate(self, scope: TransferScope, *, now: int):
         self.principal.require("evidence:read")
         self.principal.require("evidence:decrypt")
@@ -239,8 +284,8 @@ class EventIngestionService:
         if scope.tenant_id != self.principal.tenant_id:
             raise EventAuthorityError("Investigation is outside the authenticated tenant")
         async with self.store.transaction() as tx:
-            events = await self._load_events(tx, scope.digest)
-        report = reconcile(scope, events, now=now)
+            events, _, unsequenced = await self._load_events_detailed(tx, scope.digest)
+        report = reconcile(scope, events, now=now, allow_equal_sequence_sources=unsequenced)
         return report.model_copy(
             update={"provider_links": self.links.for_events(self.principal.tenant_id, scope.digest, events)}
         )
@@ -257,9 +302,12 @@ class EventIngestionService:
                     return inferred
         return "internal"
 
-    async def _load_events_detailed(self, tx, scope_digest: str) -> tuple[tuple[TransferEvent, ...], int]:
+    async def _load_events_detailed(
+        self, tx, scope_digest: str
+    ) -> tuple[tuple[TransferEvent, ...], int, frozenset[str]]:
         events = []
         quarantined = 0
+        unsequenced: set[str] = set()
         for record_id in await tx.event_ids(scope_digest):
             value = await tx.get("event", record_id)
             if value is None:
@@ -300,12 +348,10 @@ class EventIngestionService:
                     quarantined += 1
                     continue
                 raise ValueError("Retained event provenance does not match configured source authority")
+            if provenance == "fireblocks":
+                unsequenced.add(event.source_id)
             events.append(event)
-        return tuple(events), quarantined
-
-    async def _load_events(self, tx, scope_digest: str) -> tuple[TransferEvent, ...]:
-        events, _ = await self._load_events_detailed(tx, scope_digest)
-        return events
+        return tuple(events), quarantined, frozenset(unsequenced)
 
     async def queue(self, request: QueueRequest, *, now: int) -> QueuePage:
         self.principal.require("evidence:read")
@@ -315,12 +361,12 @@ class EventIngestionService:
         async with self.store.transaction() as tx:
             scopes = await tx.event_scopes(after=request.after, limit=request.limit)
             for digest in scopes[: request.limit]:
-                events, quarantined = await self._load_events_detailed(tx, digest)
+                events, quarantined, unsequenced = await self._load_events_detailed(tx, digest)
                 if not events:
                     if quarantined > 0:
                         continue
                     raise ValueError("Indexed transfer has no events")
-                report = reconcile(events[0].scope, events, now=now)
+                report = reconcile(events[0].scope, events, now=now, allow_equal_sequence_sources=unsequenced)
                 findings = tuple(f for f in report.findings if f.age_seconds >= request.minimum_age_seconds)
                 if findings:
                     items.append(

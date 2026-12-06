@@ -392,8 +392,24 @@ async def test_attempt_migration_preserves_existing_claims_and_unclaimed_intents
         assert (await (await conn.execute("SELECT max(version) FROM schema_migrations")).fetchone())[0] == len(
             _SCHEMA_MIGRATIONS
         )
+        await conn.execute(
+            "ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publication_abandon_unbroadcast"
+        )
+        await conn.execute(
+            "ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publication_abandon_observation_fk"
+        )
+        await conn.execute("DROP INDEX IF EXISTS pilot_publications_active_nonce_idx")
+        await conn.execute("DROP INDEX IF EXISTS pilot_publications_active_phase_idx")
+        await conn.execute(
+            "ALTER TABLE pilot_publications "
+            "DROP COLUMN IF EXISTS abandoned_at, "
+            "DROP COLUMN IF EXISTS abandoned_reason, "
+            "DROP COLUMN IF EXISTS abandoned_observation_id"
+        )
         await conn.execute("ALTER TABLE pilot_publications DROP CONSTRAINT pilot_publication_attempt_bounds")
         await conn.execute("ALTER TABLE pilot_publications DROP COLUMN broadcast_attempts")
+        await conn.execute("DROP INDEX IF EXISTS pilot_event_index_unique_seq_idx")
+        await conn.execute("ALTER TABLE pilot_event_index DROP COLUMN IF EXISTS allow_equal_sequence")
         await conn.execute("DELETE FROM pilot_records WHERE kind='enrollment-inventory'")
         await conn.execute("DROP TABLE pilot_enrollment_index")
         await conn.execute(OBSERVATION_MIGRATION)

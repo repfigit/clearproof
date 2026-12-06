@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from eth_abi import decode as abi_decode
 from eth_abi import encode as abi_encode
+from hexbytes import HexBytes
 from web3 import Web3
 
 from src.chain.pilot_checkpoint import tenant_checkpoint_hash
@@ -119,6 +121,49 @@ PILOT_QUORUM_CHECKPOINT_ABI = [
         "stateMutability": "view",
         "type": "function",
     },
+    {
+        "anonymous": False,
+        "inputs": [
+            {"indexed": True, "internalType": "bytes32", "name": "tenantHash", "type": "bytes32"},
+            {"indexed": True, "internalType": "bytes32", "name": "rootScope", "type": "bytes32"},
+            {"indexed": True, "internalType": "uint64", "name": "revision", "type": "uint64"},
+            {"indexed": False, "internalType": "address", "name": "operator", "type": "address"},
+            {"indexed": False, "internalType": "bytes32", "name": "snapshotDigest", "type": "bytes32"},
+            {"indexed": False, "internalType": "uint256", "name": "root", "type": "uint256"},
+            {"indexed": False, "internalType": "uint8", "name": "count", "type": "uint8"},
+        ],
+        "name": "OperatorAttested",
+        "type": "event",
+    },
+    {
+        "anonymous": False,
+        "inputs": [
+            {"indexed": True, "internalType": "bytes32", "name": "tenantHash", "type": "bytes32"},
+            {"indexed": True, "internalType": "bytes32", "name": "rootScope", "type": "bytes32"},
+            {"indexed": True, "internalType": "bytes32", "name": "snapshotDigest", "type": "bytes32"},
+            {"indexed": False, "internalType": "uint256", "name": "root", "type": "uint256"},
+            {"indexed": False, "internalType": "uint64", "name": "revision", "type": "uint64"},
+            {"indexed": False, "internalType": "uint64", "name": "validFrom", "type": "uint64"},
+            {"indexed": False, "internalType": "uint64", "name": "validUntil", "type": "uint64"},
+            {"indexed": False, "internalType": "uint64", "name": "configEpoch", "type": "uint64"},
+            {"indexed": False, "internalType": "uint8", "name": "attestationCount", "type": "uint8"},
+        ],
+        "name": "QuorumCheckpointPublished",
+        "type": "event",
+    },
+    {
+        "anonymous": False,
+        "inputs": [
+            {"indexed": True, "internalType": "bytes32", "name": "tenantHash", "type": "bytes32"},
+            {"indexed": True, "internalType": "bytes32", "name": "rootScope", "type": "bytes32"},
+            {"indexed": True, "internalType": "uint64", "name": "revision", "type": "uint64"},
+            {"indexed": False, "internalType": "uint256", "name": "expectedRoot", "type": "uint256"},
+            {"indexed": False, "internalType": "uint256", "name": "conflictingRoot", "type": "uint256"},
+            {"indexed": False, "internalType": "address", "name": "reportingOperator", "type": "address"},
+        ],
+        "name": "QuorumDisagreementHalted",
+        "type": "event",
+    },
 ]
 
 
@@ -155,6 +200,19 @@ class OnChainQuorumHead:
     halted: bool
 
 
+def _eth_call_at_canonical_hash(
+    w3: Web3,
+    contract,
+    fn_name: str,
+    args: list,
+    output_types: list[str],
+    block_ref: dict[str, object],
+):
+    calldata = contract.encode_abi(fn_name, args=args)
+    raw = w3.manager.request_blocking("eth_call", [{"to": contract.address, "data": calldata}, block_ref])
+    return abi_decode(output_types, bytes(HexBytes(raw)))
+
+
 def read_quorum_checkpoint(
     w3: Web3,
     contract_address: str,
@@ -163,7 +221,7 @@ def read_quorum_checkpoint(
     root_scope_id: str,
     block_identifier: int | str = "latest",
 ) -> OnChainQuorumHead:
-    """Read current N-of-M quorum root checkpoint and halt status pinned to a single block."""
+    """Read current N-of-M quorum root checkpoint and halt status bound to one canonical block hash (EIP-1898)."""
     checksum = Web3.to_checksum_address(contract_address)
     contract = w3.eth.contract(address=checksum, abi=PILOT_QUORUM_CHECKPOINT_ABI)
     t_hash = tenant_checkpoint_hash(tenant_id)
@@ -173,9 +231,17 @@ def read_quorum_checkpoint(
     block = w3.eth.get_block(block_identifier)
     pin = block["number"]
     block_hash = bytes(block["hash"])
-    raw = contract.functions.head(t_hash, s_hash).call(block_identifier=pin)
-    current = bool(contract.functions.isCurrent(t_hash, s_hash).call(block_identifier=pin))
-    is_halted = bool(contract.functions.halted(t_hash).call(block_identifier=pin))
+    block_ref = {"blockHash": "0x" + block_hash.hex(), "requireCanonical": True}
+    (raw,) = _eth_call_at_canonical_hash(
+        w3,
+        contract,
+        "head",
+        [t_hash, s_hash],
+        ["(bytes32,uint256,uint64,uint64,uint64,uint64,uint64,uint8)"],
+        block_ref,
+    )
+    (current,) = _eth_call_at_canonical_hash(w3, contract, "isCurrent", [t_hash, s_hash], ["bool"], block_ref)
+    (is_halted,) = _eth_call_at_canonical_hash(w3, contract, "halted", [t_hash], ["bool"], block_ref)
     confirmed = w3.eth.get_block(pin)
     if bytes(confirmed["hash"]) != block_hash:
         raise ValueError("Quorum checkpoint block changed during read")
@@ -188,8 +254,8 @@ def read_quorum_checkpoint(
         published_at=int(raw[5]),
         config_epoch=int(raw[6]),
         attestation_count=int(raw[7]),
-        is_current=current,
-        halted=is_halted,
+        is_current=bool(current),
+        halted=bool(is_halted),
     )
 
 

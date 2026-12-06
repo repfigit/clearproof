@@ -241,6 +241,55 @@ const runtimeHashes = (code: string) => ({
   runtimeSha256: createHash("sha256").update(Buffer.from(code.slice(2), "hex")).digest("hex"),
 });
 
+/** Atomically writes JSON to disk via exclusive temp file + fsync + rename. */
+export function writeJsonAtomic(filePath: string, payload: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const temporary = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const data = JSON.stringify(payload, null, 2) + "\n";
+  try {
+    const fd = fs.openSync(temporary, "wx", 0o600);
+    try {
+      fs.writeSync(fd, data, 0, "utf8");
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temporary, filePath);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+/** Acquires an exclusive cross-process lockfile around manifest load, reconciliation, and broadcast. */
+export async function withDeploymentLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
+  const lockDir = path.dirname(lockPath);
+  const dirExisted = fs.existsSync(lockDir);
+  fs.mkdirSync(lockDir, { recursive: true });
+  let fd: number;
+  try {
+    fd = fs.openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
+      throw new Error(
+        `Deployment lock ${lockPath} is already held by another process; wait or inspect the manifest before retrying.`
+      );
+    }
+    throw error;
+  }
+  try {
+    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`, 0, "utf8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    return await fn();
+  } finally {
+    fs.rmSync(lockPath, { force: true });
+    if (!dirExisted && fs.existsSync(lockDir) && fs.readdirSync(lockDir).length === 0) {
+      fs.rmdirSync(lockDir);
+    }
+  }
+}
+
 /**
  * Read-only check of a manifest against the chain: every recorded contract's runtime
  * code hash, the verifier's profile, assurance, manifest digest and key commitment,
@@ -310,149 +359,143 @@ export async function deployPilot(context: PilotDeployContext): Promise<PilotDep
     verificationKeyCommitment: artifacts.verificationKeyCommitment,
     admins: { PilotCurrentRegistry: config.registryAdmin, PilotRootCheckpoint: config.checkpointAdmin },
   };
-  const resumed = fs.existsSync(manifestPath);
-  const now = () => new Date().toISOString();
-  let manifest: PilotDeploymentManifest;
-  if (resumed) {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    for (const [field, expected] of Object.entries(identity)) {
-      if (JSON.stringify((manifest as unknown as Record<string, unknown>)[field]) !== JSON.stringify(expected)) {
-        throw new Error(`Existing manifest ${manifestPath} records a different deployment (${field}). It is never ` +
-          "overwritten: review it, and move it aside deliberately before starting a new deployment.");
-      }
-    }
-  } else {
-    manifest = { ...identity, status: "in-progress", deployer: deployer.address,
-      gitCommit: context.git(["rev-parse", "HEAD"]).trim(),
-      gitDirty: context.git(["status", "--porcelain"]).trim() !== "",
-      createdAt: now(), updatedAt: now(), contracts: {} };
-  }
-  const save = () => {
-    manifest.updatedAt = now();
-    fs.mkdirSync(context.deploymentsDir, { recursive: true });
-    const temporary = `${manifestPath}.${process.pid}.tmp`;
-    try {
-      fs.writeFileSync(temporary, JSON.stringify(manifest, null, 2) + "\n");
-      fs.renameSync(temporary, manifestPath);
-    } catch (error) {
-      fs.rmSync(temporary, { force: true });
-      throw error;
-    }
-  };
-  /** Records the receipt and runtime code hashes of a deployment transaction already in the manifest. */
-  const finalize = async (name: PilotContractName, entry: PilotContractRecord) => {
-    if (!entry.deployTxHash) {
-      const code = await ethers.provider.getCode(entry.address);
-      if (code !== "0x") {
-        Object.assign(entry, runtimeHashes(code));
-        save();
-        log(`  ${name}: ${entry.address} (reconciled pre-broadcast intent from on-chain code)`);
-        return;
-      }
-      if (entry.deployNonce !== undefined) {
-        const pendingNonce = await ethers.provider.getTransactionCount(manifest.deployer, "pending");
-        if (pendingNonce > entry.deployNonce) {
-          throw new Error(
-            `${name} pre-broadcast intent at ${entry.address} (nonce ${entry.deployNonce}) is recorded in ` +
-              `${manifestPath} and that nonce is already pending or used on-chain without code at ${entry.address}. ` +
-              "Reconcile before retrying; nothing was redeployed."
-          );
+  return await withDeploymentLock(`${manifestPath}.lock`, async () => {
+    const resumed = fs.existsSync(manifestPath);
+    const now = () => new Date().toISOString();
+    let manifest: PilotDeploymentManifest;
+    if (resumed) {
+      manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      for (const [field, expected] of Object.entries(identity)) {
+        if (JSON.stringify((manifest as unknown as Record<string, unknown>)[field]) !== JSON.stringify(expected)) {
+          throw new Error(`Existing manifest ${manifestPath} records a different deployment (${field}). It is never ` +
+            "overwritten: review it, and move it aside deliberately before starting a new deployment.");
         }
       }
-      throw new Error(
-        `${name} pre-broadcast intent at ${entry.address} is recorded in ${manifestPath} without a transaction hash ` +
-          "and no code is deployed yet. Inspect deployer nonce/history before retrying; nothing was redeployed."
-      );
+    } else {
+      manifest = { ...identity, status: "in-progress", deployer: deployer.address,
+        gitCommit: context.git(["rev-parse", "HEAD"]).trim(),
+        gitDirty: context.git(["status", "--porcelain"]).trim() !== "",
+        createdAt: now(), updatedAt: now(), contracts: {} };
     }
-    const receipt = await ethers.provider.getTransactionReceipt(entry.deployTxHash);
-    const code = receipt ? await ethers.provider.getCode(entry.address) : "0x";
-    if (!receipt || receipt.status !== 1 || receipt.contractAddress?.toLowerCase() !== entry.address.toLowerCase() ||
-        code === "0x") {
-      throw new Error(`${name} deployment ${entry.deployTxHash} is recorded in ${manifestPath} but is not confirmed ` +
-        `with code at ${entry.address}. Run this command again once it is mined; nothing was redeployed.`);
-    }
-    Object.assign(entry, { blockNumber: receipt.blockNumber, ...runtimeHashes(code) });
-    save();
-    log(`  ${name}: ${entry.address} (block ${entry.blockNumber}, tx ${entry.deployTxHash})`);
-  };
+    const save = () => {
+      manifest.updatedAt = now();
+      writeJsonAtomic(manifestPath, manifest);
+    };
+    /** Records the receipt and runtime code hashes of a deployment transaction already in the manifest. */
+    const finalize = async (name: PilotContractName, entry: PilotContractRecord) => {
+      if (!entry.deployTxHash) {
+        const code = await ethers.provider.getCode(entry.address);
+        if (code !== "0x") {
+          Object.assign(entry, runtimeHashes(code));
+          save();
+          log(`  ${name}: ${entry.address} (reconciled pre-broadcast intent from on-chain code)`);
+          return;
+        }
+        if (entry.deployNonce !== undefined) {
+          const pendingNonce = await ethers.provider.getTransactionCount(manifest.deployer, "pending");
+          if (pendingNonce > entry.deployNonce) {
+            throw new Error(
+              `${name} pre-broadcast intent at ${entry.address} (nonce ${entry.deployNonce}) is recorded in ` +
+                `${manifestPath} and that nonce is already pending or used on-chain without code at ${entry.address}. ` +
+                "Reconcile before retrying; nothing was redeployed."
+            );
+          }
+        }
+        throw new Error(
+          `${name} pre-broadcast intent at ${entry.address} is recorded in ${manifestPath} without a transaction hash ` +
+            "and no code is deployed yet. Inspect deployer nonce/history before retrying; nothing was redeployed."
+        );
+      }
+      const receipt = await ethers.provider.getTransactionReceipt(entry.deployTxHash);
+      const code = receipt ? await ethers.provider.getCode(entry.address) : "0x";
+      if (!receipt || receipt.status !== 1 || receipt.contractAddress?.toLowerCase() !== entry.address.toLowerCase() ||
+          code === "0x") {
+        throw new Error(`${name} deployment ${entry.deployTxHash} is recorded in ${manifestPath} but is not confirmed ` +
+          `with code at ${entry.address}. Run this command again once it is mined; nothing was redeployed.`);
+      }
+      Object.assign(entry, { blockNumber: receipt.blockNumber, ...runtimeHashes(code) });
+      save();
+      log(`  ${name}: ${entry.address} (block ${entry.blockNumber}, tx ${entry.deployTxHash})`);
+    };
 
-  // Recorded contracts are checked against the chain before anything is sent.
-  const missing: PilotContractName[] = [];
-  for (const name of PILOT_CONTRACTS) {
-    const entry = manifest.contracts[name];
-    if (!entry) missing.push(name);
-    else if (entry.runtimeCodeHash === undefined) await finalize(name, entry);
-    else {
-      mismatch(`${name} runtime code hash at ${entry.address}`,
-        runtimeHashes(await ethers.provider.getCode(entry.address)).runtimeCodeHash, entry.runtimeCodeHash);
-    }
-  }
-
-  if (missing.length > 0) {
-    if (missing.includes("PilotGroth16Verifier") && manifest.contracts.PilotCurrentRegistry) {
-      throw new Error(`Existing manifest ${manifestPath} records a registry without its verifier; ` +
-        "a new verifier cannot be attached to it. Review the manifest.");
-    }
-    if (resumed) {
-      const commit = context.git(["rev-parse", "HEAD"]).trim();
-      if (manifest.deployer !== deployer.address || manifest.gitCommit !== commit) {
-        throw new Error(`Existing manifest ${manifestPath} was started by ${manifest.deployer} at commit ` +
-          `${manifest.gitCommit}; resume the remaining deployments with that account and commit ` +
-          `(now ${deployer.address} at ${commit}).`);
+    // Recorded contracts are checked against the chain before anything is sent.
+    const missing: PilotContractName[] = [];
+    for (const name of PILOT_CONTRACTS) {
+      const entry = manifest.contracts[name];
+      if (!entry) missing.push(name);
+      else if (entry.runtimeCodeHash === undefined) await finalize(name, entry);
+      else {
+        mismatch(`${name} runtime code hash at ${entry.address}`,
+          runtimeHashes(await ethers.provider.getCode(entry.address)).runtimeCodeHash, entry.runtimeCodeHash);
       }
     }
-    if (await ethers.provider.getBalance(deployer.address) === 0n) {
-      throw new Error(`Deployer ${deployer.address} has no balance on "${networkName}"`);
-    }
-    log(`Pilot deployment (${PILOT_PROFILE}, assurance ${PILOT_ASSURANCE})`);
-    log(`  network:           ${networkName} (chain ${chainId})`);
-    log(`  deployer:          ${deployer.address}`);
-    log(`  registry admin:    ${config.registryAdmin}`);
-    log(`  checkpoint admin:  ${config.checkpointAdmin}`);
-    log(`  manifest digest:   ${artifacts.manifestDigest}`);
-    log(`  key commitment:    ${artifacts.verificationKeyCommitment}`);
-    log(`  git commit:        ${manifest.gitCommit}${manifest.gitDirty ? " (uncommitted changes)" : ""}`);
-    log(`  to deploy:         ${missing.join(", ")}`);
-    log(`  manifest:          ${manifestPath}`);
-    if (env.SKIP_CONFIRM !== "1" &&
-        (await context.confirm('Type "deploy" to send these deployment transactions: ')).trim() !== "deploy") {
-      throw new Error("Aborted: deployment was not confirmed; no transaction was sent.");
-    }
-    for (const name of missing) {
-      const constructorArguments: unknown[] =
-        name === "PilotGroth16Verifier" ? [artifacts.key, "0x" + artifacts.manifestDigest]
-          : name === "PilotCurrentRegistry"
-            ? [config.registryAdmin, (manifest.contracts.PilotGroth16Verifier as PilotContractRecord).address]
-            : [config.checkpointAdmin];
-      const deployNonce = await ethers.provider.getTransactionCount(deployer.address, "pending");
-      const predictedAddress = getCreateAddress({ from: deployer.address, nonce: deployNonce });
-      const entry: PilotContractRecord = {
-        address: predictedAddress,
-        deployNonce,
-        constructorArguments,
-      };
-      // Persist deterministic pre-broadcast intent BEFORE sending any transaction so a crash
-      // during RPC submission never causes a silent duplicate deployment on retry.
-      manifest.contracts[name] = entry;
-      manifest.status = "in-progress";
-      save();
-      const factory = await ethers.getContractFactory(name, deployer);
-      const contract = await factory.deploy(...constructorArguments, { nonce: deployNonce });
-      entry.address = await contract.getAddress();
-      entry.deployTxHash = contract.deploymentTransaction()!.hash;
-      save();
-      await contract.waitForDeployment();
-      await finalize(name, entry);
-    }
-  }
 
-  await verifyPilotDeployment(ethers, manifest);
-  if (manifest.status !== "complete") {
-    manifest.status = "complete";
-    save();
-  }
-  log(missing.length > 0 ? `Pilot deployment complete and verified. Saved to ${manifestPath}`
-    : `Existing pilot deployment verified against ${manifestPath}; no transaction was sent.`);
-  log("Publishers are not assigned: each admin must call setPublisher(tenant, publisher) per tenant.");
-  return manifest;
+    if (missing.length > 0) {
+      if (missing.includes("PilotGroth16Verifier") && manifest.contracts.PilotCurrentRegistry) {
+        throw new Error(`Existing manifest ${manifestPath} records a registry without its verifier; ` +
+          "a new verifier cannot be attached to it. Review the manifest.");
+      }
+      if (resumed) {
+        const commit = context.git(["rev-parse", "HEAD"]).trim();
+        if (manifest.deployer !== deployer.address || manifest.gitCommit !== commit) {
+          throw new Error(`Existing manifest ${manifestPath} was started by ${manifest.deployer} at commit ` +
+            `${manifest.gitCommit}; resume the remaining deployments with that account and commit ` +
+            `(now ${deployer.address} at ${commit}).`);
+        }
+      }
+      if (await ethers.provider.getBalance(deployer.address) === 0n) {
+        throw new Error(`Deployer ${deployer.address} has no balance on "${networkName}"`);
+      }
+      log(`Pilot deployment (${PILOT_PROFILE}, assurance ${PILOT_ASSURANCE})`);
+      log(`  network:           ${networkName} (chain ${chainId})`);
+      log(`  deployer:          ${deployer.address}`);
+      log(`  registry admin:    ${config.registryAdmin}`);
+      log(`  checkpoint admin:  ${config.checkpointAdmin}`);
+      log(`  manifest digest:   ${artifacts.manifestDigest}`);
+      log(`  key commitment:    ${artifacts.verificationKeyCommitment}`);
+      log(`  git commit:        ${manifest.gitCommit}${manifest.gitDirty ? " (uncommitted changes)" : ""}`);
+      log(`  to deploy:         ${missing.join(", ")}`);
+      log(`  manifest:          ${manifestPath}`);
+      if (env.SKIP_CONFIRM !== "1" &&
+          (await context.confirm('Type "deploy" to send these deployment transactions: ')).trim() !== "deploy") {
+        throw new Error("Aborted: deployment was not confirmed; no transaction was sent.");
+      }
+      for (const name of missing) {
+        const constructorArguments: unknown[] =
+          name === "PilotGroth16Verifier" ? [artifacts.key, "0x" + artifacts.manifestDigest]
+            : name === "PilotCurrentRegistry"
+              ? [config.registryAdmin, (manifest.contracts.PilotGroth16Verifier as PilotContractRecord).address]
+              : [config.checkpointAdmin];
+        const deployNonce = await ethers.provider.getTransactionCount(deployer.address, "pending");
+        const predictedAddress = getCreateAddress({ from: deployer.address, nonce: deployNonce });
+        const entry: PilotContractRecord = {
+          address: predictedAddress,
+          deployNonce,
+          constructorArguments,
+        };
+        // Persist deterministic pre-broadcast intent BEFORE sending any transaction so a crash
+        // during RPC submission never causes a silent duplicate deployment on retry.
+        manifest.contracts[name] = entry;
+        manifest.status = "in-progress";
+        save();
+        const factory = await ethers.getContractFactory(name, deployer);
+        const contract = await factory.deploy(...constructorArguments, { nonce: deployNonce });
+        entry.address = await contract.getAddress();
+        entry.deployTxHash = contract.deploymentTransaction()!.hash;
+        save();
+        await contract.waitForDeployment();
+        await finalize(name, entry);
+      }
+    }
+
+    await verifyPilotDeployment(ethers, manifest);
+    if (manifest.status !== "complete") {
+      manifest.status = "complete";
+      save();
+    }
+    log(missing.length > 0 ? `Pilot deployment complete and verified. Saved to ${manifestPath}`
+      : `Existing pilot deployment verified against ${manifestPath}; no transaction was sent.`);
+    log("Publishers are not assigned: each admin must call setPublisher(tenant, publisher) per tenant.");
+    return manifest;
+  });
 }

@@ -44,9 +44,10 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from eth_account import Account  # noqa: E402
 from web3 import HTTPProvider, Web3  # noqa: E402
+from web3.logs import DISCARD  # noqa: E402
 
 from src.chain.pilot_checkpoint import tenant_checkpoint_hash  # noqa: E402
-from src.chain.pilot_quorum import PILOT_QUORUM_CHECKPOINT_ABI, quorum_attestation_input, quorum_proposal_key  # noqa: E402
+from src.chain.pilot_quorum import PILOT_QUORUM_CHECKPOINT_ABI, quorum_attestation_input  # noqa: E402
 from src.chain.pilot_sanctions_head import (  # noqa: E402
     CHECKPOINT_ABI,
     REGISTRY_ABI,
@@ -211,7 +212,7 @@ def _verify_published(
     snapshot,
     receipt,
     *,
-    quorum_context: tuple[str, int, int] | None = None,
+    operator: str | None = None,
 ) -> str:
     number = receipt["blockNumber"]
     if target == "registry":
@@ -220,24 +221,48 @@ def _verify_published(
         )
         matches = value == int(snapshot.root) and enabled
     elif target == "quorum":
-        if contract.functions.halted(tenant).call(block_identifier=number):
+        # Classify this transaction directly from its own receipt events so neither a
+        # config-epoch rotation between planning and inclusion nor a same-block halt+clear
+        # can misclassify a disagreement or valid attestation.
+        halted_events = contract.events.QuorumDisagreementHalted().process_receipt(receipt, errors=DISCARD)
+        if halted_events or contract.functions.halted(tenant).call(block_identifier=number):
             raise PublishError("Quorum checkpoint entered disagreement halt during attestation")
+        expected_digest = bytes.fromhex(snapshot.digest)
+        expected_root = int(snapshot.root)
+        published_events = [
+            ev
+            for ev in contract.events.QuorumCheckpointPublished().process_receipt(receipt, errors=DISCARD)
+            if (
+                bytes(ev["args"]["tenantHash"]) == tenant
+                and bytes(ev["args"]["rootScope"]) == scope
+                and bytes(ev["args"]["snapshotDigest"]) == expected_digest
+                and int(ev["args"]["root"]) == expected_root
+                and int(ev["args"]["revision"]) == snapshot.revision
+            )
+        ]
+        attested_events = [
+            ev
+            for ev in contract.events.OperatorAttested().process_receipt(receipt, errors=DISCARD)
+            if (
+                bytes(ev["args"]["tenantHash"]) == tenant
+                and bytes(ev["args"]["rootScope"]) == scope
+                and int(ev["args"]["revision"]) == snapshot.revision
+                and bytes(ev["args"]["snapshotDigest"]) == expected_digest
+                and int(ev["args"]["root"]) == expected_root
+                and (operator is None or ev["args"]["operator"].lower() == operator.lower())
+            )
+        ]
         digest, root, revision, *_ = contract.functions.head(tenant, scope).call(block_identifier=number)
-        if bytes(digest).hex() == snapshot.digest and root == int(snapshot.root) and revision == snapshot.revision:
-            return "published"
-        if quorum_context is None:
-            raise PublishError("Quorum checkpoint head was not updated after attestation")
-        operator, config_epoch, expected_revision = quorum_context
-        proposal_key = quorum_proposal_key(
-            tenant,
-            scope,
-            config_epoch=config_epoch,
-            expected_revision=expected_revision,
-            approval_revision=snapshot.revision,
+        head_matches = (
+            bytes(digest).hex() == snapshot.digest and root == expected_root and revision == snapshot.revision
         )
-        if not contract.functions.hasAttested(proposal_key, operator).call(block_identifier=number):
-            raise PublishError("Quorum attestation was neither finalized nor recorded on-chain")
-        return "pending"
+        if published_events:
+            if not head_matches:
+                raise PublishError("Published quorum head does not match the approval after inclusion")
+            return "published"
+        if attested_events:
+            return "published" if head_matches else "pending"
+        raise PublishError("Quorum attestation receipt did not record publication or operator attestation")
     else:
         digest, root, revision, *_ = contract.functions.head(tenant, scope).call(block_identifier=number)
         matches = root == int(snapshot.root) and revision == snapshot.revision
@@ -275,13 +300,13 @@ def main(
         if not key:
             raise PublishError("PILOT_PUBLISHER_PRIVATE_KEY is required to broadcast")
         account = Account.from_key(key)
-        quorum_context: tuple[str, int, int] | None = None
+        operator_address: str | None = None
         if args.target == "quorum":
             contract, tenant, _scope = prepared["verify"]
             epoch = contract.functions.configEpochs(tenant).call(block_identifier=plan["block"])
             if not contract.functions.isOperator(tenant, epoch, account.address).call(block_identifier=plan["block"]):
                 raise PublishError("Signing key is not an active quorum operator for this tenant")
-            quorum_context = (account.address, epoch, plan["current_revision"])
+            operator_address = account.address
         elif account.address.lower() != plan["publisher"]:
             raise PublishError("Signing key is not the configured tenant publisher")
         if environ.get("SKIP_CONFIRM") != "1" and prompt("Type 'publish' to broadcast: ").strip() != "publish":
@@ -300,7 +325,7 @@ def main(
         if receipt["status"] != 1:
             raise PublishError("Publication transaction reverted")
         outcome = _verify_published(
-            args.target, *prepared["verify"], signed.snapshot, receipt, quorum_context=quorum_context
+            args.target, *prepared["verify"], signed.snapshot, receipt, operator=operator_address
         )
         if outcome == "pending":
             print(

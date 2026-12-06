@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -17,7 +19,10 @@ from scripts import build_sanctions_tree as sanctions_builder
 from scripts import publish_pilot_sanctions_head as publish_cli
 from src.adapters.custody_webhook import CustodyWebhookBinding, CustodyWebhookVerifier
 from src.adapters.fireblocks import FireblocksError, FireblocksVerifier
+from src.chain.pilot_checkpoint import tenant_checkpoint_hash
 from src.chain.pilot_quorum import quorum_proposal_key, read_quorum_checkpoint
+from src.protocol.root_snapshot import root_scope_id
+from src.prover.proof_job_worker import ProofJobWorker
 from src.reconciliation.events import TransferEvent, TransferScope, reconcile
 from src.storage.key_provider import (
     KeyProviderError,
@@ -92,6 +97,32 @@ def test_w2_6_vault_transient_vs_permanent_and_cipher_propagation():
         bad_cipher.open("t1", "proof-job-request", "job-1", {**sealed, "revision": 1})
 
 
+async def test_w2_6_proof_job_worker_backs_off_on_kms_outage_without_crashing(monkeypatch):
+    calls = 0
+    stop = asyncio.Event()
+    waits: list[float] = []
+
+    class _StubQueue:
+        async def claim(self):
+            nonlocal calls
+            calls += 1
+            if calls <= 2:
+                raise KeyProviderUnavailableError("vault unreachable")
+            stop.set()
+            return None
+
+    async def _fake_wait_for(coro, timeout):
+        waits.append(timeout)
+        coro.close()
+        raise TimeoutError
+
+    monkeypatch.setattr(asyncio, "wait_for", _fake_wait_for)
+    worker = ProofJobWorker(SimpleNamespace(queue=_StubQueue()))
+    await worker.run(stop)
+    assert calls == 3
+    assert waits == [1.0, 2.0, 1.0]
+
+
 # ---------------------------------------------------------------------------
 # W2-#9 & W2-#14: Quorum sanctions publication verification & pinned block reads
 # ---------------------------------------------------------------------------
@@ -113,16 +144,64 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
     PAUSED = selector("paused()")
     HAS_ATTESTED = selector("hasAttested(bytes32,address)")
 
+    t_hash = tenant_checkpoint_hash(signed.snapshot.tenant_id)
+    s_hash = bytes.fromhex(root_scope_id(signed.snapshot))
+    op_attested_topic = Web3.keccak(text="OperatorAttested(bytes32,bytes32,uint64,address,bytes32,uint256,uint8)").hex()
+    published_topic = Web3.keccak(
+        text="QuorumCheckpointPublished(bytes32,bytes32,bytes32,uint256,uint64,uint64,uint64,uint64,uint8)"
+    ).hex()
+    halted_topic = Web3.keccak(text="QuorumDisagreementHalted(bytes32,bytes32,uint64,uint256,uint256,address)").hex()
+
+    def _log(topics: list[str], data_hex: str, index: int = 0) -> dict:
+        return {
+            "address": Web3.to_checksum_address(CONTRACT),
+            "topics": [t if t.startswith("0x") else "0x" + t for t in topics],
+            "data": "0x" + data_hex,
+            "blockNumber": "0x8",
+            "transactionHash": "0x" + "cd" * 32,
+            "transactionIndex": "0x0",
+            "blockHash": "0x" + "ef" * 32,
+            "logIndex": hex(index),
+            "removed": False,
+        }
+
+    def _op_attested_log(index: int = 0) -> dict:
+        snap = signed.snapshot
+        rev_topic = encode(["uint64"], [snap.revision]).hex()
+        data = encode(
+            ["address", "bytes32", "uint256", "uint8"],
+            [account.address, bytes.fromhex(snap.digest), int(snap.root), 1],
+        ).hex()
+        return _log([op_attested_topic, t_hash.hex(), s_hash.hex(), rev_topic], data, index=index)
+
+    def _published_log(index: int = 1) -> dict:
+        snap = signed.snapshot
+        data = encode(
+            ["uint256", "uint64", "uint64", "uint64", "uint64", "uint8"],
+            [int(snap.root), snap.revision, snap.issued_at, snap.expires_at, 1, 2],
+        ).hex()
+        return _log([published_topic, t_hash.hex(), s_hash.hex(), snap.digest], data, index=index)
+
+    def _halted_log(index: int = 0) -> dict:
+        snap = signed.snapshot
+        rev_topic = encode(["uint64"], [snap.revision]).hex()
+        data = encode(
+            ["uint256", "uint256", "address"],
+            [int(snap.root), int(snap.root) + 1, account.address],
+        ).hex()
+        return _log([halted_topic, t_hash.hex(), s_hash.hex(), rev_topic], data, index=index)
+
     class _QuorumProvider(BaseProvider):
         def __init__(self, mode: str):
             super().__init__()
             self.mode = mode
             self.block_hash_calls = 0
-            self.call_blocks: list[str] = []
+            self.call_blocks: list = []
             self.reorg = False
             self.head = [bytes(32), 0, 0, 0, 0, 0, 0, 0]
             self.is_halted = False
-            self.attested = False
+            self.config_epoch = 1
+            self.receipt_logs: list[dict] = []
 
         def make_request(self, method, params):
             if method == "eth_chainId":
@@ -147,13 +226,13 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
                 elif data.startswith(THRESHOLDS):
                     res = "0x" + encode(["uint8"], [2]).hex()
                 elif data.startswith(CONFIG_EPOCHS):
-                    res = "0x" + encode(["uint64"], [1]).hex()
+                    res = "0x" + encode(["uint64"], [self.config_epoch]).hex()
                 elif data.startswith(IS_OPERATOR):
                     res = "0x" + encode(["bool"], [True]).hex()
                 elif data.startswith(PAUSED):
                     res = "0x" + encode(["bool"], [False]).hex()
                 elif data.startswith(HAS_ATTESTED):
-                    res = "0x" + encode(["bool"], [self.attested]).hex()
+                    res = "0x" + encode(["bool"], [False]).hex()
                 else:  # pragma: no cover
                     raise AssertionError(f"Unexpected call {data[:10]}")
             elif method == "eth_getTransactionCount":
@@ -161,8 +240,8 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
             elif method in ("eth_estimateGas", "eth_maxPriorityFeePerGas", "eth_gasPrice"):
                 res = "0x5208"
             elif method == "eth_sendRawTransaction":
+                snap = signed.snapshot
                 if self.mode == "published":
-                    snap = signed.snapshot
                     self.head = [
                         bytes.fromhex(snap.digest),
                         int(snap.root),
@@ -173,13 +252,35 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
                         1,
                         2,
                     ]
-                    self.attested = True
+                    self.receipt_logs = [_op_attested_log(0), _published_log(1)]
+                elif self.mode == "published_same_block_by_peer":
+                    self.head = [
+                        bytes.fromhex(snap.digest),
+                        int(snap.root),
+                        snap.revision,
+                        snap.issued_at,
+                        snap.expires_at,
+                        150,
+                        1,
+                        2,
+                    ]
+                    self.receipt_logs = [_op_attested_log(0)]
+                elif self.mode == "published_head_mismatch":
+                    self.receipt_logs = [_published_log(0)]
                 elif self.mode == "pending":
-                    self.attested = True
+                    self.receipt_logs = [_op_attested_log(0)]
+                elif self.mode == "pending_epoch_rotated":
+                    self.config_epoch = 2
+                    self.receipt_logs = [_op_attested_log(0)]
                 elif self.mode == "halted":
                     self.is_halted = True
+                    self.receipt_logs = [_halted_log(0)]
+                elif self.mode == "halted_then_cleared_same_block":
+                    # halted(tenant) at block end is False, yet receipt emitted QuorumDisagreementHalted!
+                    self.is_halted = False
+                    self.receipt_logs = [_halted_log(0)]
                 elif self.mode == "unrecorded":
-                    self.attested = False
+                    self.receipt_logs = []
                 res = "0x" + "cd" * 32
             elif method == "eth_getTransactionReceipt":
                 res = {
@@ -187,7 +288,7 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
                     "status": "0x1",
                     "blockNumber": "0x8",
                     "blockHash": "0x" + "ef" * 32,
-                    "logs": [],
+                    "logs": self.receipt_logs,
                     "transactionIndex": "0x0",
                     "cumulativeGasUsed": "0x1",
                     "gasUsed": "0x1",
@@ -220,11 +321,12 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
     ]
     env = {"PILOT_PUBLISHER_PRIVATE_KEY": account.key.hex(), "SKIP_CONFIRM": "1"}
 
-    # 1. Pending 1-of-2 vote exits 2 (not 0!) and never claims "Published sanctions head"
-    rc_pending = publish_cli.main(base_argv, web3=Web3(_QuorumProvider("pending")), environ=env, clock=lambda: 150)
-    out_pending = capsys.readouterr().out
-    assert rc_pending == 2
-    assert "pending quorum attestation" in out_pending and "Published sanctions head" not in out_pending
+    # 1. Pending 1-of-2 vote exits 2 (not 0!) even if configEpoch rotated between plan and inclusion
+    for mode in ("pending", "pending_epoch_rotated"):
+        rc_pending = publish_cli.main(base_argv, web3=Web3(_QuorumProvider(mode)), environ=env, clock=lambda: 150)
+        out_pending = capsys.readouterr().out
+        assert rc_pending == 2
+        assert "pending quorum attestation" in out_pending and "Published sanctions head" not in out_pending
 
     # 2. --allow-pending exits 0 with explicit pending message
     rc_allow = publish_cli.main(
@@ -233,33 +335,28 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
     assert rc_allow == 0
     assert "pending quorum attestation" in capsys.readouterr().out
 
-    # 3. Finalized 2-of-2 head prints "Published sanctions head" and exits 0
-    rc_pub = publish_cli.main(base_argv, web3=Web3(_QuorumProvider("published")), environ=env, clock=lambda: 150)
-    assert rc_pub == 0
-    assert "Published sanctions head" in capsys.readouterr().out
+    # 3. Finalized 2-of-2 head (via QuorumCheckpointPublished or peer finalization in same block) exits 0
+    for mode in ("published", "published_same_block_by_peer"):
+        rc_pub = publish_cli.main(base_argv, web3=Web3(_QuorumProvider(mode)), environ=env, clock=lambda: 150)
+        assert rc_pub == 0
+        assert "Published sanctions head" in capsys.readouterr().out
 
-    # 4. Disagreement halt and unrecorded attestation both fail closed with exit 1
-    assert publish_cli.main(base_argv, web3=Web3(_QuorumProvider("halted")), environ=env, clock=lambda: 150) == 1
-    assert "disagreement halt" in capsys.readouterr().err
-    assert publish_cli.main(base_argv, web3=Web3(_QuorumProvider("unrecorded")), environ=env, clock=lambda: 150) == 1
-    assert "neither finalized nor recorded" in capsys.readouterr().err
+    # 4. Disagreement halt (even if cleared later in same block!), head mismatch, and unrecorded fail closed (exit 1)
+    for mode, expected_err in (
+        ("halted", "disagreement halt"),
+        ("halted_then_cleared_same_block", "disagreement halt"),
+        ("published_head_mismatch", "does not match the approval"),
+        ("unrecorded", "did not record publication or operator attestation"),
+    ):
+        assert publish_cli.main(base_argv, web3=Web3(_QuorumProvider(mode)), environ=env, clock=lambda: 150) == 1
+        assert expected_err in capsys.readouterr().err
 
-    # Direct _verify_published with quorum_context=None fails closed when head didn't update
-    p_unupd = _QuorumProvider("pending")
-    w3_unupd = Web3(p_unupd)
-    contract = w3_unupd.eth.contract(
-        address=Web3.to_checksum_address(CONTRACT), abi=publish_cli.PILOT_QUORUM_CHECKPOINT_ABI
-    )
-    with pytest.raises(publish_cli.PublishError, match="head was not updated"):
-        publish_cli._verify_published(
-            "quorum", contract, b"\x01" * 32, b"\x02" * 32, signed.snapshot, {"blockNumber": 8}
-        )
-
-    # W2-#14: read_quorum_checkpoint pins all 3 eth_call RPCs to block 0x7 and detects mid-read reorg
+    # W2-#14: read_quorum_checkpoint pins all 3 eth_call RPCs to canonical blockHash (EIP-1898) and detects reorg
     p_read = _QuorumProvider("published")
     head = read_quorum_checkpoint(Web3(p_read), CONTRACT, tenant_id="tenant-a", root_scope_id="11" * 32)
     assert head.is_current is True and head.halted is False
-    assert p_read.call_blocks == ["0x7", "0x7", "0x7"]
+    expected_ref = {"blockHash": "0x" + "ab" * 32, "requireCanonical": True}
+    assert p_read.call_blocks == [expected_ref, expected_ref, expected_ref]
     assert (
         len(quorum_proposal_key(b"\x01" * 32, b"\x02" * 32, config_epoch=1, expected_revision=0, approval_revision=1))
         == 32
@@ -281,8 +378,8 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
     addr_attr = "0x2222222222222222222222222222222222222222"
     addr_tail = "0x3333333333333333333333333333333333333333"
     valid_xml = (
-        f"<export><entity><remark>{addr_text}</remark>"
-        f'<identification number="{addr_attr}"/>{addr_tail}</entity></export>'
+        f"<export><sanctionEntity><remark>{addr_text}</remark>"
+        f'<identification number="{addr_attr}"/>{addr_tail}</sanctionEntity></export>'
     ).encode()
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=valid_xml))
@@ -291,12 +388,13 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
     assert meta["fetched"] is True and meta["error"] is None
     assert set(addresses) == {addr_text, addr_attr, addr_tail}
 
-    # Malformed XML HTTP 200 must leave fetched=False and report parse error
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=b"<export><broken"))
-    ) as client:
-        bad_addrs, bad_meta = await sanctions_builder.fetch_eu_sanctions_xml(client)
-    assert bad_addrs == [] and bad_meta["fetched"] is False and bad_meta["error"]
+    # Malformed XML, wrong-root XML error page, and empty feed XML on HTTP 200 must leave fetched=False
+    for bad_body in (b"<export><broken", b"<error>maintenance</error>", b"<export/>"):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _req, b=bad_body: httpx.Response(200, content=b))
+        ) as client:
+            bad_addrs, bad_meta = await sanctions_builder.fetch_eu_sanctions_xml(client)
+        assert bad_addrs == [] and bad_meta["fetched"] is False and bad_meta["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -367,19 +465,24 @@ def test_w2_13_custody_resigned_retry_and_fireblocks_same_millisecond_events():
     base = json.loads(FIREBLOCKS_FIXTURE.read_bytes())
     events = []
     for eid, etype, st in (
+        ("evt-0", "transaction.status.updated", "COMPLETED"),
         ("evt-1", "transaction.created", "SUBMITTED"),
         ("evt-2", "transaction.status.updated", "BROADCASTING"),
         ("evt-3", "transaction.status.updated", "CONFIRMING"),
-        ("evt-4", "transaction.status.updated", "COMPLETED"),
     ):
         payload = {**base, "id": eid, "eventType": etype, "data": {**base["data"], "status": st}}
         body = json.dumps(payload).encode()
         ev = fb_verifier.verify(body, sign_fireblocks(body, key), fb_binding, now_ms=FIREBLOCKS_NOW)
         events.append(TransferEvent(**ev.model_dump(), ingested_at=FIREBLOCKS_NOW // 1000))
     seqs = [e.source_sequence for e in events]
-    assert seqs == sorted(seqs) and len(set(seqs)) == 4
-    report = reconcile(fb_binding.scope, tuple(events), now=FIREBLOCKS_NOW // 1000)
-    assert report.states["custody"] == "completed"
+    assert seqs == [1700000000000] * 4
+    report = reconcile(
+        fb_binding.scope,
+        tuple(events),
+        now=FIREBLOCKS_NOW // 1000,
+        allow_equal_sequence_sources=frozenset({"fireblocks-simulator"}),
+    )
+    assert report.states["custody"] == "completed" and len(report.timeline) == 4
 
     # Non-string / empty event id fails closed
     bad_id = json.dumps({**base, "id": ""}).encode()

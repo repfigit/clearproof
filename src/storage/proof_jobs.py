@@ -319,11 +319,13 @@ class ProofJobQueue:
             now = await self._clock(cur)
             if row is None or row["lease_expires_at"] <= now:
                 raise LeaseLost("job_lease_lost")
+            if row["expires_at"] <= now:
+                return "job_expired"
             await cur.execute(
                 "UPDATE proof_jobs SET lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s",
                 (now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
             )
-            return "job_expired" if row["expires_at"] <= now else row["status"]
+            return row["status"]
 
     async def cancel(self, principal: Principal, job_id: str) -> str:
         authorize(principal)
@@ -396,7 +398,8 @@ class ProofJobQueue:
             now = await self._clock(cur)
             if row is None or row["lease_expires_at"] <= now:
                 raise LeaseLost("job_lease_lost")
-            seal = {"key_id": None, "content_tag": None, "nonce": None, "ciphertext": None}
+            empty_seal = {"key_id": None, "content_tag": None, "nonce": None, "ciphertext": None}
+            seal = empty_seal
             if row["status"] == "cancelling":
                 status, error = "cancelled", None
             elif row["expires_at"] <= now:
@@ -404,6 +407,13 @@ class ProofJobQueue:
             elif result is not None:
                 status = "completed"
                 seal = self._cipher.seal(row["tenant_id"], "proof-job-result", row["job_id"], 1, result)
+                # Re-check lease & job deadlines AFTER potentially slow KMS wrap_dek.
+                commit_now = await self._clock(cur)
+                if row["lease_expires_at"] <= commit_now:
+                    raise LeaseLost("job_lease_lost")
+                if row["expires_at"] <= commit_now:
+                    status, error, seal = "failed", "job_expired", empty_seal
+                now = commit_now
             elif retryable and row["attempts"] < 3:
                 status = "queued"
             else:
@@ -411,7 +421,8 @@ class ProofJobQueue:
             await cur.execute(
                 """UPDATE proof_jobs SET status=%s,last_error=%s,available_at=%s,
                 lease_token=NULL,lease_expires_at=NULL,result_key_id=%s,result_content_tag=%s,
-                result_nonce=%s,result_ciphertext=%s WHERE tenant_id=%s AND job_id=%s""",
+                result_nonce=%s,result_ciphertext=%s WHERE tenant_id=%s AND job_id=%s
+                AND lease_token=%s AND lease_expires_at>%s""",
                 (
                     status,
                     error,
@@ -422,6 +433,8 @@ class ProofJobQueue:
                     seal["ciphertext"],
                     row["tenant_id"],
                     row["job_id"],
+                    claim.token,
+                    now,
                 ),
             )
             return status

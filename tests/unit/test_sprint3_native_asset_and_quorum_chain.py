@@ -112,19 +112,22 @@ def test_read_quorum_checkpoint_reader():
     w3 = MagicMock()
     contract = MagicMock()
     w3.eth.contract.return_value = contract
+    from eth_abi import encode as abi_encode
+
     snap_bytes = bytes.fromhex("ab" * 32)
-    contract.functions.head.return_value.call.return_value = (
-        snap_bytes,
-        123456,
-        3,
-        1000,
-        2000,
-        1005,
-        2,
-        2,
-    )
-    contract.functions.isCurrent.return_value.call.return_value = True
-    contract.functions.halted.return_value.call.return_value = False
+    block_hash = bytes.fromhex("ef" * 32)
+    w3.eth.get_block.return_value = {"number": 42, "hash": block_hash}
+    contract.address = "0x" + "1" * 40
+    contract.encode_abi.return_value = "0x1234"
+    w3.manager.request_blocking.side_effect = [
+        "0x"
+        + abi_encode(
+            ["(bytes32,uint256,uint64,uint64,uint64,uint64,uint64,uint8)"],
+            [(snap_bytes, 123456, 3, 1000, 2000, 1005, 2, 2)],
+        ).hex(),
+        "0x" + abi_encode(["bool"], [True]).hex(),
+        "0x" + abi_encode(["bool"], [False]).hex(),
+    ]
 
     head = read_quorum_checkpoint(
         w3,

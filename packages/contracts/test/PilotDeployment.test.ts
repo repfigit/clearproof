@@ -241,5 +241,15 @@ describe("Pilot deployment script (local Hardhat network)", function () {
     const blockBefore = await ethers.provider.getBlockNumber();
     await expect(deployPilot(await context())).to.be.rejectedWith(/pre-broadcast intent/);
     expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
+
+    // 3. Concurrent deployment lockfile blocks overlapping invocations without broadcasting
+    const lockPath = `${manifestPath}.lock`;
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid }));
+    try {
+      await expect(deployPilot(await context())).to.be.rejectedWith(/already held/);
+      expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
+    } finally {
+      fs.rmSync(lockPath, { force: true });
+    }
   });
 });
