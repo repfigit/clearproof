@@ -25,7 +25,11 @@ from src.storage.pilot_cipher import RecordCipher
 QUORUM_HEAD_KIND = "root-quorum"
 QUORUM_HALT_KIND = "root-quorum-halt"
 _PRINTABLE_ASCII_RE = re.compile(r"^[\x20-\x7e]{1,256}$")
-_MAX_RESOLVED_DIGESTS = 128
+
+
+def quorum_resolved_record_id(halt_id: str, digest: str) -> str:
+    """Canonical 64-hex O(1) resolution marker key for one cleared conflicting snapshot digest."""
+    return record_digest("clearproof/root-quorum-resolved/v1", {"halt_id": halt_id, "digest": digest})
 
 
 def quorum_halt_record_id(
@@ -94,6 +98,10 @@ class QuorumRootService:
             issuer_did=issuer_did,
         )
 
+    async def _is_digest_resolved(self, tx, halt_id: str, digest: str) -> bool:
+        marker = await tx.read(QUORUM_HALT_KIND, quorum_resolved_record_id(halt_id, digest))
+        return bool(marker is not None and marker.value.get("resolved"))
+
     async def _write_disagreement_halt_on_tx(
         self,
         tx,
@@ -106,7 +114,6 @@ class QuorumRootService:
         issuer_did: str | None,
         now: int,
     ) -> None:
-        prior_resolved = list(existing_halt.value.get("resolved_digests", ())) if existing_halt is not None else []
         payload: dict[str, Any] = {
             "halted": True,
             "kind": self._policy.kind,
@@ -116,7 +123,6 @@ class QuorumRootService:
             "revision": revision,
             "conflicting_roots": list(conflicting_roots),
             "conflicting_digests": list(conflicting_digests),
-            "resolved_digests": prior_resolved[-_MAX_RESOLVED_DIGESTS:],
         }
         if issuer_did is not None:
             payload["issuer_did"] = issuer_did
@@ -164,11 +170,15 @@ class QuorumRootService:
                 if self._policy.kind == "issuance-root" and issuer_did is None:
                     raise ValueError("Clearing an issuance-root halt requires issuer_did")
                 return {"status": "not_halted", "kind": self._policy.kind}
-            resolved = list(
-                dict.fromkeys(
-                    (*existing.value.get("resolved_digests", ()), *existing.value.get("conflicting_digests", ()))
+            for digest in existing.value.get("conflicting_digests", ()):
+                marker_id = quorum_resolved_record_id(halt_id, digest)
+                prior_marker = await tx.read(QUORUM_HALT_KIND, marker_id)
+                await tx.put(
+                    QUORUM_HALT_KIND,
+                    marker_id,
+                    {"resolved": True, "kind": self._policy.kind, "cleared_at": now},
+                    expected_revision=prior_marker.revision if prior_marker else None,
                 )
-            )[-_MAX_RESOLVED_DIGESTS:]
             payload: dict[str, Any] = {
                 "halted": False,
                 "kind": self._policy.kind,
@@ -176,7 +186,6 @@ class QuorumRootService:
                 "registry_address": self._policy.registry_address,
                 "cleared_at": now,
                 "reason": reason,
-                "resolved_digests": resolved,
             }
             if issuer_did is not None:
                 payload["issuer_did"] = issuer_did
@@ -221,8 +230,9 @@ class QuorumRootService:
         except QuorumDisagreementError as exc:
             async with self._store.transaction() as tx:
                 existing_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
-                resolved = set(existing_halt.value.get("resolved_digests", ())) if existing_halt is not None else set()
-                if exc.conflicting_digests and set(exc.conflicting_digests).issubset(resolved):
+                if exc.conflicting_digests and all(
+                    [await self._is_digest_resolved(tx, halt_id, d) for d in exc.conflicting_digests]
+                ):
                     raise RecordConflict("Conflicting quorum snapshots were already resolved") from None
                 await self._write_disagreement_halt_on_tx(
                     tx,
@@ -247,6 +257,15 @@ class QuorumRootService:
                     conflicting_digests=tuple(halt.value.get("conflicting_digests", ())),
                     revision=halt.value.get("revision"),
                 )
+            if issuer_did is not None:
+                legacy_halt = await tx.read(QUORUM_HALT_KIND, self._halt_id(issuer_did=None))
+                if legacy_halt is not None and legacy_halt.value.get("halted"):
+                    raise QuorumDisagreementError(
+                        "Root quorum is halted after operator disagreement; clear halt before publishing",
+                        conflicting_roots=tuple(legacy_halt.value.get("conflicting_roots", ())),
+                        conflicting_digests=tuple(legacy_halt.value.get("conflicting_digests", ())),
+                        revision=legacy_halt.value.get("revision"),
+                    )
             rid = quorum_head_record_id(approved)
             previous = await tx.read(QUORUM_HEAD_KIND, rid)
             if previous is None:
@@ -256,8 +275,7 @@ class QuorumRootService:
                 prev_raw = previous.value.get("snapshot", {})
                 prev_snap = RootSnapshot.model_validate(prev_raw)
                 if approved.revision == previous.revision and approved.digest != prev_snap.digest:
-                    resolved = set(halt.value.get("resolved_digests", ())) if halt is not None else set()
-                    if approved.digest in resolved:
+                    if await self._is_digest_resolved(tx, halt_id, approved.digest):
                         raise RecordConflict("Conflicting quorum snapshot was already resolved")
                     conflicting_roots = tuple(sorted({prev_snap.root, approved.root}))
                     conflicting_digests = tuple(sorted({prev_snap.digest, approved.digest}))
@@ -327,12 +345,12 @@ class QuorumRootService:
             cached_digests = tuple(result["conflicting_digests"])
             async with self._store.transaction() as tx:
                 current_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
-            resolved = (
-                set(current_halt.value.get("resolved_digests", ()))
-                if current_halt is not None and not current_halt.value.get("halted")
-                else set()
-            )
-            if set(cached_digests).issubset(resolved):
+                all_resolved = (
+                    current_halt is not None
+                    and not current_halt.value.get("halted")
+                    and all([await self._is_digest_resolved(tx, halt_id, d) for d in cached_digests])
+                )
+            if all_resolved:
                 raise RecordConflict("Conflicting quorum snapshot was already resolved")
             raise QuorumDisagreementError(
                 "Multi-operator root disagreement detected against published revision; halting publication",

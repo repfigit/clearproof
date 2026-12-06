@@ -787,9 +787,11 @@ async def test_issuance_scoping_resolved_replay_protection_and_status_pagination
             == 200
         )
 
-    # Pre-upgrade legacy issuer-less issuance halt is clearable via issuer_did=None
+    # Pre-upgrade legacy issuer-less issuance halt blocks publication AND is clearable via issuer_did=None
     legacy_halt_id = quorum_halt_record_id("issuance-root", 11155111, "0x" + "1" * 40)
     shared_records[(QUORUM_HALT_KIND, legacy_halt_id)] = (1, {"halted": True, "kind": "issuance-root"})
+    with pytest.raises(QuorumDisagreementError, match="halted"):
+        await svc_full.publish(QuorumPublishRequest(candidates=(b_a1,), idempotency_key="blocked-by-legacy"), now=1020)
     cleared_legacy = await svc_full.clear_halt(now=1021, reason="legacy_migrated")
     assert cleared_legacy["status"] == "cleared"
     assert shared_records[(QUORUM_HALT_KIND, legacy_halt_id)][1]["halted"] is False
