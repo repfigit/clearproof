@@ -249,7 +249,11 @@ def _extract_addresses_from_entries(entries: list[ET.Element], *, check_crypto_t
                 text_content = ET.tostring(elem, encoding="unicode", method="text")
                 if text_content and any(kw in text_content.lower() for kw in _CRYPTO_PROGRAM_KEYWORDS):
                     addresses.extend(_extract_eth_addresses_from_text(text_content))
-            for text in (elem.text, elem.tail, *elem.attrib.values()):
+            # Exclude entry.tail because ElementTree attaches text following </entry> (container text) to it.
+            texts = (
+                (elem.text, *elem.attrib.values()) if elem is entry else (elem.text, elem.tail, *elem.attrib.values())
+            )
+            for text in texts:
                 if text and _ETH_ADDRESS_PREFIX in text.lower():
                     addresses.extend(_extract_eth_addresses_from_text(text))
     return addresses

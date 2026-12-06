@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -120,6 +121,92 @@ async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, mo
     fail_job_ids.clear()
     claim = await store.claim()
     assert claim is not None and claim.snapshot.job_id == enqueued.job_id and claim.snapshot.attempts == 1
+
+    # W2-#6 Round 5: Slow synchronous KMS unwrap that exceeds the worker's 5s claim timeout
+    # STILL commits its deferral via shielded _defer_kms_unavailable() even under cancellation!
+    assert await store.finish(claim, result={"ok": True}) == "completed"
+    enq_slow = await store.enqueue(principal, "job-slow-kms", {"target_id": "t-slow"}, expires_at=now_box[0] + 200)
+    now_box[0] += 1
+    enq_fast = await store.enqueue(principal, "job-fast-kms", {"target_id": "t-fast"}, expires_at=now_box[0] + 200)
+    slow_sleep = [True]
+    cancel_on_defer_clock = [None]
+
+    orig_unwrap = _FlakyKP.unwrap_dek
+
+    def _slow_unwrap(self_kp, wrapped, *, aad: bytes):
+        if slow_sleep[0] and enq_slow.job_id.encode("ascii") in aad:
+            time.sleep(0.08)
+            raise KeyProviderUnavailableError("slow vault timeout")
+        return orig_unwrap(self_kp, wrapped, aad=aad)
+
+    monkeypatch.setattr(_FlakyKP, "unwrap_dek", _slow_unwrap)
+    orig_clock_fn = store._clock
+    defer_clock_arm = [False]
+
+    async def _clock_with_cancel(cur):
+        if defer_clock_arm[0] and cancel_on_defer_clock[0] is not None:
+            task = cancel_on_defer_clock[0]
+            cancel_on_defer_clock[0] = None
+            task.cancel()
+            await asyncio.sleep(0)
+        return await orig_clock_fn(cur)
+
+    monkeypatch.setattr(store, "_clock", _clock_with_cancel)
+
+    async def _timed_claim():
+        async with asyncio.timeout(0.05):
+            return await store.claim()
+
+    with pytest.raises(TimeoutError):
+        await asyncio.create_task(_timed_claim())
+
+    # Also cover cancellation delivered while shielded _defer_kms_unavailable is in-flight
+    slow_sleep[0] = False
+    fail_job_ids.add(enq_slow.job_id)
+    now_box[0] += 40
+    # Re-test deferral directly on enq_slow while enq_fast is temporarily paused via future available_at
+    async with pg_db.connection() as conn, conn.transaction():
+        await conn.execute("UPDATE proof_jobs SET available_at=%s WHERE job_id=%s", (now_box[0] + 10, enq_fast.job_id))
+    orig_defer = store._defer_kms_unavailable
+
+    async def _defer_arm(tid, jid):
+        defer_clock_arm[0] = True
+        try:
+            await orig_defer(tid, jid)
+        finally:
+            defer_clock_arm[0] = False
+
+    monkeypatch.setattr(store, "_defer_kms_unavailable", _defer_arm)
+    claim_task2 = asyncio.create_task(store.claim())
+    cancel_on_defer_clock[0] = claim_task2
+    with pytest.raises(asyncio.CancelledError):
+        await claim_task2
+    monkeypatch.setattr(store, "_defer_kms_unavailable", orig_defer)
+    # Also cover pre-snapshot cancellation (before any KMS failure occurs)
+    defer_clock_arm[0] = True
+    claim_task3 = asyncio.create_task(store.claim())
+    cancel_on_defer_clock[0] = claim_task3
+    with pytest.raises(asyncio.CancelledError):
+        await claim_task3
+    defer_clock_arm[0] = False
+    monkeypatch.setattr(store, "_clock", orig_clock_fn)
+
+    # Because deferral STILL committed despite timeout/cancellation, enq_fast claims immediately at now+10!
+    now_box[0] += 10
+    claim_fast = await store.claim()
+    assert claim_fast is not None and claim_fast.snapshot.job_id == enq_fast.job_id
+    assert await store.finish(claim_fast, result={"ok": True}) == "completed"
+    fail_job_ids.clear()
+    async with pg_db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE proof_jobs SET status='failed', last_error='job_expired' WHERE job_id=%s",
+            (enq_slow.job_id,),
+        )
+
+    # Enqueue a fresh job for W2-#7 heartbeat/finish lease-expiry checks
+    enq_w7 = await store.enqueue(principal, "job-w7", {"target_id": "t-w7"}, expires_at=now_box[0] + 120)
+    claim = await store.claim()
+    assert claim is not None and claim.snapshot.job_id == enq_w7.job_id
 
     # W2-#7: Heartbeat and finish enforce deadlines atomically inside SQL UPDATE via live DB clock
     assert await store.heartbeat(claim) == "proving"

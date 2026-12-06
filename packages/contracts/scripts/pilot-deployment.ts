@@ -22,7 +22,6 @@
 import { spawn } from "child_process";
 import { createHash } from "crypto";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { AbiCoder, ZeroAddress, getAddress, getCreateAddress, isAddress, keccak256 } from "ethers";
 import { NETWORKS } from "./networks";
@@ -359,13 +358,14 @@ export function canonicalLockKeyPath(lockTarget: string): string {
 }
 
 /**
- * Acquires an OS kernel `flock(2)` exclusive lock around manifest load, reconciliation, and broadcast.
- * Because the holder exits on stdin EOF when the parent exits or receives SIGKILL, the kernel releases
- * the lock automatically on crash so the next invocation can immediately load the manifest and reconcile.
+ * Acquires an OS kernel `flock(2)` exclusive lock directly beside the canonical manifest path
+ * (immune to per-process TMPDIR differences and symlink directory aliases). Because the holder
+ * exits on stdin EOF when the parent exits or receives SIGKILL, the kernel releases the lock
+ * automatically on crash so the next invocation can immediately load the manifest and reconcile.
  */
 export async function withDeploymentLock<T>(lockTarget: string, fn: () => Promise<T>): Promise<T> {
-  const key = createHash("sha256").update(canonicalLockKeyPath(lockTarget)).digest("hex");
-  const lockFile = path.join(os.tmpdir(), `clearproof-deploy-${key}.lock`);
+  const lockFile = canonicalLockKeyPath(lockTarget);
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
   const lock = await acquireKernelFlock(lockTarget, lockFile);
   try {
     return await fn();
@@ -443,6 +443,17 @@ export async function deployPilot(context: PilotDeployContext): Promise<PilotDep
     verificationKeyCommitment: artifacts.verificationKeyCommitment,
     admins: { PilotCurrentRegistry: config.registryAdmin, PilotRootCheckpoint: config.checkpointAdmin },
   };
+  let preConfirmed = false;
+  if (!fs.existsSync(manifestPath)) {
+    if (await ethers.provider.getBalance(deployer.address) === 0n) {
+      throw new Error(`Deployer ${deployer.address} has no balance on "${networkName}"`);
+    }
+    if (env.SKIP_CONFIRM !== "1" &&
+        (await context.confirm('Type "deploy" to send these deployment transactions: ')).trim() !== "deploy") {
+      throw new Error("Aborted: deployment was not confirmed; no transaction was sent.");
+    }
+    preConfirmed = true;
+  }
   return await withDeploymentLock(`${manifestPath}.lock`, async () => {
     const resumed = fs.existsSync(manifestPath);
     const now = () => new Date().toISOString();
@@ -540,7 +551,7 @@ export async function deployPilot(context: PilotDeployContext): Promise<PilotDep
       log(`  git commit:        ${manifest.gitCommit}${manifest.gitDirty ? " (uncommitted changes)" : ""}`);
       log(`  to deploy:         ${missing.join(", ")}`);
       log(`  manifest:          ${manifestPath}`);
-      if (env.SKIP_CONFIRM !== "1" &&
+      if (!preConfirmed && env.SKIP_CONFIRM !== "1" &&
           (await context.confirm('Type "deploy" to send these deployment transactions: ')).trim() !== "deploy") {
         throw new Error("Aborted: deployment was not confirmed; no transaction was sent.");
       }

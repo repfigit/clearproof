@@ -457,9 +457,10 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
     addr_text = "0x1111111111111111111111111111111111111111"
     addr_attr = "0x2222222222222222222222222222222222222222"
     addr_tail = "0x3333333333333333333333333333333333333333"
+    addr_outside = "0x4444444444444444444444444444444444444444"
     valid_xml = (
         f'<export><sanctionEntity logicalId="42"><nameAlias wholeName="Synthetic"/><remark>{addr_text}</remark>'
-        f'<identification number="{addr_attr}"/>{addr_tail}</sanctionEntity></export>'
+        f'<identification number="{addr_attr}"/>{addr_tail}</sanctionEntity>{addr_outside}</export>'
     ).encode()
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=valid_xml))
@@ -467,6 +468,7 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
         addresses, meta = await sanctions_builder.fetch_eu_sanctions_xml(client)
     assert meta["fetched"] is True and meta["error"] is None
     assert set(addresses) == {addr_text, addr_attr, addr_tail}
+    assert addr_outside not in addresses
 
     # Valid EU/OFAC feeds with zero ETH addresses are still accepted (fetched=True, addresses_found=0)
     for fetcher, valid_zero_eth in (
@@ -628,22 +630,31 @@ def test_w2_13_custody_resigned_retry_and_fireblocks_same_millisecond_events():
     )
     assert report.states["custody"] == "completed" and len(report.timeline) == 4
 
-    # Historical scaled Fireblocks sequence (older createdAt * 2048 + ...) must NOT outrank a newer raw-ms event!
+    # Historical scaled Fireblocks sequence (same-second older created_ms * 2048 + ...) must NOT outrank
+    # a newer raw-ms event in EITHER custody state OR report.timeline ordering!
     older_scaled = events[1].model_copy(
         update={
             "source_event_id": "evt-legacy-old",
-            "source_sequence": (1700000000000 - 1000) * 2048 + 768,
-            "occurred_at": 1700000000 - 1,
+            "source_sequence": 1700000000100 * 2048 + 768,
+            "occurred_at": 1700000000,
             "state": "failed",
+        }
+    )
+    newer_raw = events[0].model_copy(
+        update={
+            "source_event_id": "evt-new-raw",
+            "source_sequence": 1700000000200,
+            "occurred_at": 1700000000,
         }
     )
     mixed_report = reconcile(
         fb_binding.scope,
-        (older_scaled, events[0]),
+        (older_scaled, newer_raw),
         now=FIREBLOCKS_NOW // 1000,
         allow_equal_sequence_sources=frozenset({"fireblocks-simulator"}),
     )
     assert mixed_report.states["custody"] == "completed"
+    assert [e.source_event_id for e in mixed_report.timeline] == ["evt-legacy-old", "evt-new-raw"]
 
     # Non-string / empty event id fails closed
     bad_id = json.dumps({**base, "id": ""}).encode()

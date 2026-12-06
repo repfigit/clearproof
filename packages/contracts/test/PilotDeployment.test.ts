@@ -253,11 +253,8 @@ describe("Pilot deployment script (local Hardhat network)", function () {
       expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
     });
 
-    // 4. SIGKILL of a process holding the lock releases the kernel flock automatically so next run recovers!
-    const lockFile = path.join(
-      os.tmpdir(),
-      `clearproof-deploy-${createHash("sha256").update(path.resolve(lockTarget)).digest("hex")}.lock`
-    );
+    // 4. SIGKILL of a process holding the lock beside the canonical manifest releases the kernel flock automatically!
+    const lockFile = fs.realpathSync(deployments) + "/" + path.basename(lockTarget);
     const holder = spawn(
       "python3",
       [

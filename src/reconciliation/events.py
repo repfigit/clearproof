@@ -135,19 +135,25 @@ def reconcile(
             sequence[seq] = event.content_digest
         if previous is None or event.ingested_at < previous.ingested_at:
             unique[identity] = event
+
+    def _normalized_sequence(ev: TransferEvent) -> int:
+        # Normalize legacy scaled Fireblocks sequences (created_ms * 2048 + ...) back to
+        # canonical epoch milliseconds so timeline and latest-state selection share one scale.
+        if ev.source_id in allow_equal_sequence_sources and ev.source_sequence >= 10**15:
+            return ev.source_sequence // 2048
+        return ev.source_sequence
+
     timeline = tuple(
-        sorted(unique.values(), key=lambda e: (e.occurred_at, e.source_id, e.source_sequence, e.source_event_id))
+        sorted(
+            unique.values(),
+            key=lambda e: (e.occurred_at, e.source_id, _normalized_sequence(e), e.source_event_id),
+        )
     )
     latest = {}
 
     def _order_key(ev: TransferEvent) -> tuple[int, int, int, str]:
-        if ev.source_id in allow_equal_sequence_sources:
-            # Normalize legacy scaled Fireblocks sequences (created_ms * 2048 + ...) back to
-            # canonical epoch milliseconds so mixed-version events compare on a single scale.
-            seq = ev.source_sequence // 2048 if ev.source_sequence >= 10**15 else ev.source_sequence
-            rank = _CUSTODY_TIEBREAK_RANK.get(ev.state, 0)
-            return (seq, rank, ev.ingested_at, ev.source_event_id)
-        return (ev.source_sequence, 0, ev.ingested_at, ev.source_event_id)
+        rank = _CUSTODY_TIEBREAK_RANK.get(ev.state, 0) if ev.source_id in allow_equal_sequence_sources else 0
+        return (_normalized_sequence(ev), rank, ev.ingested_at, ev.source_event_id)
 
     for event in timeline:
         stream = (event.dimension, event.source_id)
