@@ -173,6 +173,88 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
     with pytest.raises(WalletOwnershipError, match="eth_chainId failed"):
         await svc_err._probe_delegation("0x" + "11" * 20, now=100)
 
+    # Fresh cached delegation result still validates RPC chain_id, and force=True bypasses the cache.
+    current_chain = [31337]
+    probe_calls = []
+
+    async def _dyn_chain_id():
+        return current_chain[0]
+
+    async def _dyn_code(_addr):
+        probe_calls.append(_addr)
+        return b""
+
+    class _DynEth:
+        @property
+        def chain_id(self):
+            return _dyn_chain_id()
+
+        get_code = staticmethod(_dyn_code)
+
+    req_dyn = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(wallet_web3=SimpleNamespace(eth=_DynEth()), wallet_ownership_config=cfg)
+        )
+    )
+    dyn_probe = wallet_route.account_probe(req_dyn)
+    assert await dyn_probe.check_chain_id() == 31337
+
+    log_rows: dict[tuple[str, str], tuple[int, dict]] = {}
+
+    class _MiniTx:
+        async def read(self, kind, rid):
+            item = log_rows.get((kind, rid))
+            return RecordSnapshot(*item) if item else None
+
+        async def put(self, kind, rid, val, *, expected_revision=None):
+            rev = (expected_revision or 0) + 1
+            log_rows[(kind, rid)] = (rev, val)
+            return rev
+
+    class _MiniStore:
+        def transaction(self):
+            class _Ctx:
+                async def __aenter__(self):
+                    return _MiniTx()
+
+                async def __aexit__(self, *args):
+                    return False
+
+            return _Ctx()
+
+    svc_dyn = WalletOwnershipService(
+        SimpleNamespace(),
+        cipher,
+        principal,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        account_probe=dyn_probe,
+        delegation_recheck_seconds=3600,
+    )
+    svc_dyn.store = _MiniStore()
+    fake_att = SimpleNamespace(
+        attestation_id="aa" * 32,
+        delegation={"checked": True, "delegated": False, "delegate": None, "checked_at": 1000, "reason": None},
+        challenge=SimpleNamespace(credential=SimpleNamespace(subject_wallet="0x" + "11" * 20)),
+    )
+
+    # Cached fresh check succeeds while RPC stays on chain 31337 (no eth_getCode call).
+    cached_ok = await svc_dyn._recheck_delegation(fake_att, now=1010)
+    assert cached_ok["delegation"]["checked"] is True
+    assert probe_calls == []
+
+    # RPC switches to chain 1 -> cached fresh delegation check MUST fail closed!
+    current_chain[0] = 1
+    with pytest.raises(WalletOwnershipError, match="does not match expected chain_id 31337"):
+        await svc_dyn._recheck_delegation(fake_att, now=1015)
+
+    # Restore chain 31337 -> explicit force=True (delegation-check) bypasses cache and runs live probe!
+    current_chain[0] = 31337
+    forced = await svc_dyn._recheck_delegation(fake_att, now=1020, force=True)
+    assert forced["delegation"]["checked"] is True
+    assert len(probe_calls) == 1
+    assert len(forced["history"]) == 1
+
 
 def test_validate_retained_authorized_proof_rejects_malformed_and_mismatched():
     with pytest.raises(ValueError, match="missing required fields"):

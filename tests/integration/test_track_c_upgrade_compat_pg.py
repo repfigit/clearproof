@@ -372,6 +372,23 @@ async def test_w3_2_legacy_quorum_head_inspection_halt_and_adoption_pg(db):
                 legacy_record_id=legacy_id,
                 revision=9,
             )
+        # Cannot adopt with an invalid payload or a payload whose revision/predecessor disagrees with revision=3!
+        with pytest.raises(RecordConflict, match="payload is invalid"):
+            await tx.adopt_quorum_head(
+                canon_id,
+                {"schema_version": "clearproof-root-quorum-v1"},
+                legacy_kind="sanctions-root",
+                legacy_record_id=legacy_id,
+                revision=3,
+            )
+        with pytest.raises(RecordConflict, match="does not extend legacy root"):
+            await tx.adopt_quorum_head(
+                canon_id,
+                b2.model_dump(mode="json"),
+                legacy_kind="sanctions-root",
+                legacy_record_id=legacy_id,
+                revision=3,
+            )
         # Cannot adopt from a non-quorum single-operator root record!
         non_q_scope = "9" * 64
         non_q_canon = record_digest("clearproof/root-quorum-head/v1", {"kind": "issuer-root", "scope": non_q_scope})

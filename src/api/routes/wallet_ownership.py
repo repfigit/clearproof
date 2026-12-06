@@ -58,7 +58,7 @@ def account_probe(request: Optional[Request] = None, *, expected_chain_id: Optio
     delegation indicator. Unconfigured is a supported deployment posture:
     attestation records record the check as not performed instead of guessing.
     """
-    from src.chain.wallet_account import account_code, delegation_indicator
+    from src.chain.wallet_account import account_code, assert_rpc_chain_id, delegation_indicator
 
     w3 = get_wallet_web3(request)
     if w3 is None:
@@ -71,6 +71,10 @@ def account_probe(request: Optional[Request] = None, *, expected_chain_id: Optio
         result["has_code"] = len(code) > 2
         return result
 
+    async def check_chain_id() -> int:
+        return await assert_rpc_chain_id(w3, chain_id)
+
+    probe.check_chain_id = check_chain_id
     return probe
 
 

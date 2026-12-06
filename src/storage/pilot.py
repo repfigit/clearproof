@@ -18,7 +18,9 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from psycopg.rows import dict_row
 
 from src.auth.principal import Principal
-from src.protocol.canonical import record_digest
+from src.protocol.canonical import canonical_bytes, record_digest
+from src.protocol.root_quorum import QuorumAttestedRoot
+from src.protocol.root_snapshot import root_scope_id
 from src.storage.database import Database
 from src.storage.pilot_cipher import RecordCipher
 from src.storage.pilot_kinds import MUTABLE_PILOT_RECORD_KINDS, WRITE_ROLES
@@ -310,6 +312,30 @@ class PilotTransaction:
         legacy_value = self._cipher.open(self._principal.tenant_id, legacy_kind, legacy_record_id, legacy)
         if not isinstance(legacy_value, dict) or legacy_value.get("schema_version") != "clearproof-root-quorum-v1":
             raise RecordConflict("Legacy record is not a quorum-attested root")
+        try:
+            legacy_bundle = QuorumAttestedRoot.model_validate_json(canonical_bytes(legacy_value))
+            new_bundle = QuorumAttestedRoot.model_validate_json(canonical_bytes(value))
+        except (ValueError, TypeError):
+            raise RecordConflict("Adopted or legacy quorum root payload is invalid") from None
+        legacy_snap = legacy_bundle.snapshot
+        new_snap = new_bundle.snapshot
+        if (
+            legacy_snap.tenant_id != self._principal.tenant_id
+            or legacy_snap.kind != legacy_kind
+            or legacy_snap.revision != legacy["revision"]
+            or root_scope_id(legacy_snap) != legacy_record_id
+            or new_snap.tenant_id != self._principal.tenant_id
+            or new_snap.kind != legacy_kind
+            or root_scope_id(new_snap) != legacy_record_id
+            or new_snap.revision != revision
+            or new_snap.previous_digest != legacy_snap.digest
+            or new_snap.issued_at < legacy_snap.issued_at
+            or new_snap.chain_id != legacy_snap.chain_id
+            or new_snap.registry_address != legacy_snap.registry_address
+            or new_snap.tree_depth != legacy_snap.tree_depth
+            or new_snap.issuer_did != legacy_snap.issuer_did
+        ):
+            raise RecordConflict("Adopted quorum head payload does not extend legacy root")
         sealed = self._cipher.seal(self._principal.tenant_id, "root-quorum", record_id, revision, value)
         await self._conn.execute(
             """INSERT INTO pilot_records
