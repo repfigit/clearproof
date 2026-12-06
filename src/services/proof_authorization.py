@@ -12,6 +12,7 @@ from src.protocol.decision_attestation import DecisionSigner, DecisionTrustStore
 from src.protocol.information_approval import InformationTrustStore, SignedInformationApproval
 from src.protocol.transfer_information import validate_transfer_information
 from src.prover.pilot_current import expected_current_signals
+from src.prover.pilot_roots import verify_pilot_roots
 from src.prover.pilot_verifier import PilotProof, public_signals
 from src.sar.pilot_envelope import MAX_PAYLOAD_BYTES, RecipientTrustStore, seal_pilot_envelope
 from src.services.authorization_evidence import retain_authorization_evidence
@@ -126,11 +127,17 @@ class ProofAuthorizationService(ProofInspectionService):
             # live clock at commit (and again after all writes, including the idempotency
             # insert) so proof, approval, root, valuation, fact, policy, recipient, and
             # decision-authority validity are enforced through transaction commit.
+            # Sample PostgreSQL's live clock BEFORE the paired subsecond application clock so
+            # any network round-trip lag strictly tightens (never relaxes) the translated DB deadline.
+            tx_start_db = await tx.db_clock_seconds()
+            anchor_mono = time.monotonic()
             commit_now, commit_now_float = _sample_commit_clock(effective_commit_clock, lower_bound=now)
             if commit_now >= int(signals[5]):
                 raise AuthorizationRejected("Proof expired before the authorization committed")
             commit_state["commit_now"] = commit_now
-            commit_state["tx_start_db"] = await tx.db_clock_seconds()
+            commit_state["commit_now_float"] = commit_now_float
+            commit_state["anchor_mono"] = anchor_mono
+            commit_state["tx_start_db"] = tx_start_db
             if await tx.is_consumed(nullifier):
                 raise ReplayConflict("Authorization is already consumed")
             if await tx.is_transfer_authorized(self._context.transfer_digest):
@@ -189,6 +196,15 @@ class ProofAuthorizationService(ProofInspectionService):
                 tenant_id=self._principal.tenant_id,
                 now=commit_now,
             )
+            roots_valid_until = verify_pilot_roots(
+                trust=self._inputs["root_trust"],
+                pins=self._pins,
+                context=self._context,
+                issuance=self._inputs["issuance"],
+                issuers=self._inputs["issuers"],
+                sanctions=self._inputs["sanctions"],
+                now=commit_now,
+            ).valid_until
             deadlines = [
                 int(signals[5]),
                 information_approval.approval.expires_at,
@@ -200,7 +216,7 @@ class ProofAuthorizationService(ProofInspectionService):
                 *(source.valid_until for source in policy.sources),
                 valuation_valid_until,
                 facts_valid_until,
-                *(self._inputs[name].snapshot.expires_at for name in ("issuance", "issuers", "sanctions")),
+                roots_valid_until,
             ]
             if decision_signer.authority.compromised_at is not None:
                 deadlines.append(decision_signer.authority.compromised_at)
@@ -312,14 +328,19 @@ class ProofAuthorizationService(ProofInspectionService):
                 if post_read_now != final_now:
                     raise AuthorizationRejected("Authorization clock advanced during final revalidation")
                 final_now_float = post_read_float
-            # Database-side commit boundary: atomically assert remaining subsecond validity budget
-            # against PostgreSQL clock_timestamp() (anchored once to paired subsecond commit time)
-            # and arm transaction-local transaction_timeout + statement_timeout.
+            # Database-side commit boundary: translate any synthetic clock jump beyond real elapsed
+            # monotonic time into the conservative DB-clock deadline, then atomically evaluate
+            # deadline_db - clock_timestamp() inside PostgreSQL (automatically charging round-trip
+            # latency) and arm transaction-local transaction_timeout + statement_timeout.
+            final_mono = time.monotonic()
+            synthetic_jump = max(
+                0.0,
+                (final_now_float - commit_state["commit_now_float"])
+                - max(0.0, final_mono - commit_state["anchor_mono"]),
+            )
+            effective_deadline_db = commit_state["deadline_db"] - synthetic_jump
             try:
-                await tx.enforce_commit_deadline(
-                    deadline_db=commit_state["deadline_db"],
-                    max_remaining_seconds=float(commit_state["deadline_epoch"]) - final_now_float,
-                )
+                await tx.enforce_commit_deadline(deadline_db=effective_deadline_db)
             except (TimeoutError, ValueError):
                 raise AuthorizationRejected("Proof or authority deadline expired at database commit boundary") from None
 

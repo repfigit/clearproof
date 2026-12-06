@@ -962,3 +962,104 @@ async def test_w2_4_post_http_response_clock_and_bounded_clock_skew():
                 now=now,
                 response_clock=bad_clk,
             )
+
+
+def test_w1_7_root_quorum_and_single_authority_valid_until_cutoffs():
+    from src.protocol.root_quorum import (
+        QuorumAttestedRoot,
+        RootQuorumPolicy,
+        sign_operator_attestation,
+        verify_root_quorum_with_validity,
+    )
+    from src.protocol.root_snapshot import RootAuthority, RootSnapshot, RootTrustStore, sign_root
+
+    now = 1788650000
+    keys = [Ed25519PrivateKey.generate() for _ in range(3)]
+    reg = "0x" + "11" * 20
+    snap = RootSnapshot(
+        tenant_id="tenant-a",
+        chain_id=11155111,
+        registry_address=reg,
+        kind="sanctions-root",
+        root="123456789",
+        tree_depth=20,
+        source_digest="aa" * 32,
+        revision=1,
+        issued_at=now,
+        expires_at=now + 3600,
+        key_id=RootAuthority(
+            public_key=keys[0].public_key().public_bytes_raw().hex(),
+            tenant_id="tenant-a",
+            chain_id=11155111,
+            registry_address=reg,
+            kinds=("sanctions-root",),
+            not_before=now,
+            not_after=now + 7200,
+        ).key_id,
+    )
+    # 1. Quorum loss cutoff (2-of-3): signer cutoffs [now+1000, now+120 (compromised_at), now+60 (not_after)]
+    # -> at now+60 two signers remain; at now+120 only one remains, so exclusive valid_until == now + 120.
+    auths = (
+        RootAuthority(
+            public_key=keys[0].public_key().public_bytes_raw().hex(),
+            tenant_id="tenant-a",
+            chain_id=11155111,
+            registry_address=reg,
+            kinds=("sanctions-root",),
+            not_before=now,
+            not_after=now + 1000,
+        ),
+        RootAuthority(
+            public_key=keys[1].public_key().public_bytes_raw().hex(),
+            tenant_id="tenant-a",
+            chain_id=11155111,
+            registry_address=reg,
+            kinds=("sanctions-root",),
+            not_before=now,
+            not_after=now + 1000,
+            compromised_at=now + 120,
+        ),
+        RootAuthority(
+            public_key=keys[2].public_key().public_bytes_raw().hex(),
+            tenant_id="tenant-a",
+            chain_id=11155111,
+            registry_address=reg,
+            kinds=("sanctions-root",),
+            not_before=now,
+            not_after=now + 60,
+        ),
+    )
+    bundle = QuorumAttestedRoot(
+        snapshot=snap,
+        attestations=tuple(sign_operator_attestation(snap, k, signed_at=now) for k in keys),
+    )
+    policy_loss = RootQuorumPolicy(
+        tenant_id="tenant-a",
+        chain_id=11155111,
+        registry_address=reg,
+        kind="sanctions-root",
+        threshold=2,
+        max_staleness_seconds=600,
+        authorities=auths,
+    )
+    verified_snap, valid_until = verify_root_quorum_with_validity(bundle, policy_loss, now=now)
+    assert verified_snap == snap and valid_until == now + 120
+
+    # 2. Tighter max_staleness_seconds cutoff dominates quorum loss cutoff
+    policy_stale = policy_loss.model_copy(update={"max_staleness_seconds": 30})
+    _, stale_until = verify_root_quorum_with_validity(bundle, policy_stale, now=now)
+    assert stale_until == now + 31
+
+    # 3. Single-authority RootTrustStore.current_valid_until reflects scheduled compromised_at
+    single_auth = RootAuthority(
+        public_key=keys[0].public_key().public_bytes_raw().hex(),
+        tenant_id="tenant-a",
+        chain_id=11155111,
+        registry_address=reg,
+        kinds=("sanctions-root",),
+        not_before=now,
+        not_after=now + 7200,
+        compromised_at=now + 45,
+    )
+    signed = sign_root(snap, keys[0])
+    assert RootTrustStore([single_auth]).current_valid_until(signed, now=now) == now + 45

@@ -93,14 +93,18 @@ def sign_operator_attestation(
     return OperatorRootAttestation(key_id=key_id, signature=sig, signed_at=signed_at)
 
 
-def verify_root_quorum(
+def verify_root_quorum_with_validity(
     bundle: QuorumAttestedRoot,
     policy: RootQuorumPolicy,
     *,
     now: int,
     verified_at: int | None = None,
-) -> RootSnapshot:
-    """Verify N-of-M independent operator signatures and fail-closed staleness bounds."""
+) -> tuple[RootSnapshot, int]:
+    """Verify N-of-M signatures and return ``(snapshot, exclusive_valid_until)``.
+
+    ``exclusive_valid_until`` is the earliest epoch at which the snapshot expires,
+    exceeds ``max_staleness_seconds``, or loses quorum due to signer expiry/compromise.
+    """
     bundle = QuorumAttestedRoot.model_validate(bundle)
     policy = RootQuorumPolicy.model_validate(policy)
     if type(now) is not int or now < 0:
@@ -123,7 +127,7 @@ def verify_root_quorum(
 
     auth_by_key = {a.key_id: a for a in policy.authorities}
     seen_keys: set[str] = set()
-    valid_signers = 0
+    signer_cutoffs: list[int] = []
     signing_bytes = snap.signing_bytes()
 
     for att in bundle.attestations:
@@ -146,13 +150,28 @@ def verify_root_quorum(
             Ed25519PublicKey.from_public_bytes(bytes.fromhex(auth.public_key)).verify(
                 bytes.fromhex(att.signature), signing_bytes
             )
-            valid_signers += 1
+            cutoff = auth.not_after if auth.compromised_at is None else min(auth.not_after, auth.compromised_at)
+            signer_cutoffs.append(cutoff)
         except InvalidSignature:
             continue
 
-    if valid_signers < policy.threshold:
-        raise QuorumError(f"Insufficient valid operator attestations ({valid_signers} < {policy.threshold})")
-    return snap
+    if len(signer_cutoffs) < policy.threshold:
+        raise QuorumError(f"Insufficient valid operator attestations ({len(signer_cutoffs)} < {policy.threshold})")
+    quorum_loss_at = sorted(signer_cutoffs, reverse=True)[policy.threshold - 1]
+    valid_until = min(snap.expires_at, snap.issued_at + policy.max_staleness_seconds + 1, quorum_loss_at)
+    return snap, valid_until
+
+
+def verify_root_quorum(
+    bundle: QuorumAttestedRoot,
+    policy: RootQuorumPolicy,
+    *,
+    now: int,
+    verified_at: int | None = None,
+) -> RootSnapshot:
+    """Verify N-of-M independent operator signatures and fail-closed staleness bounds."""
+    snapshot, _ = verify_root_quorum_with_validity(bundle, policy, now=now, verified_at=verified_at)
+    return snapshot
 
 
 def reconcile_quorum_candidates(
