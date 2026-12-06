@@ -69,7 +69,7 @@ async def create_api_key(
         return await store.create(principal, body, now=api_key_time(), cipher=cipher)
     except ApiKeyScopeError:
         raise HTTPException(
-            status_code=403, detail="API key scope exceeds the caller's own roles or issuer scopes"
+            status_code=403, detail="API key actor or scope exceeds the caller's delegation policy"
         ) from None
     except ValueError:
         raise HTTPException(status_code=422, detail="API key creation parameters rejected") from None
@@ -133,7 +133,7 @@ async def rotate_api_key(
         return await store.rotate(principal, key_id, now=api_key_time(), expires_at=body.expires_at, cipher=cipher)
     except ApiKeyScopeError:
         raise HTTPException(
-            status_code=403, detail="API key scope exceeds the caller's own roles or issuer scopes"
+            status_code=403, detail="API key actor or scope exceeds the caller's delegation policy"
         ) from None
     except ApiKeyNotFound:
         raise HTTPException(status_code=404, detail="Tenant API key not found") from None

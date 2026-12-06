@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from dataclasses import dataclass
 
@@ -82,8 +83,16 @@ async def receive_custody_webhook(
         ) from None
 
     service = event_service(request, principal, ingestion=True)
+    evidence = {
+        "schema_version": "clearproof-custody-webhook-evidence-v1",
+        "integration_id": integration_id,
+        "provider": runtime.binding.provider,
+        "timestamp": timestamp,
+        "signature": sig_headers[0],
+        "raw_sha256": hashlib.sha256(raw).hexdigest(),
+    }
     try:
-        retained = await service.ingest(source_event, now=now)
+        retained = await service._ingest_with_evidence(source_event, now=now, evidence=(evidence,), method="custody")
     except EventAuthorityError:
         raise HTTPException(status_code=403, detail="Relay actor is outside the configured source authority") from None
     except RecordConflict:

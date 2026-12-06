@@ -82,6 +82,7 @@ async def test_sprint1_pg_api_keys_auto_worm_and_kms(pg_db):
             "usage:read",
         ),
         issuer_dids=("did:web:issuer.example",),
+        delegable_actors=("custody-bot",),
     )
 
     # 1. Durable tenant API key create -> authenticate -> rotate -> revoke (all auto-WORM audited)
@@ -199,6 +200,7 @@ async def test_sprint1_pg_api_keys_auto_worm_and_kms(pg_db):
         source_id="anchorage-src",
         actors=("custody-bot",),
         dimensions=("custody",),
+        methods=("custody",),
         valid_from=now - 60,
         valid_until=now + 3600,
     )

@@ -1331,6 +1331,7 @@ async def test_fireblocks_verified_bytes_retained_atomically_and_private(db):
         source_id=binding.source_id,
         actors=("adapter-a",),
         dimensions=("custody",),
+        methods=("fireblocks",),
         valid_from=0,
         valid_until=now // 1000 + 1000,
     )
@@ -1417,6 +1418,7 @@ async def test_fireblocks_relay_requires_jwt_signature_and_operator_binding(db, 
         source_id=binding.source_id,
         actors=("actor-a",),
         dimensions=("custody",),
+        methods=("fireblocks",),
         valid_from=0,
         valid_until=now // 1000 + 1000,
     )

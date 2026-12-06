@@ -43,10 +43,10 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
     ledger_a = WormAuditLedger(pg_db, ciph, principal_a)
     ledger_b = WormAuditLedger(pg_db, ciph, principal_b)
 
-    # Append 3 chained entries on tenant A
+    # Append 3 chained caller-authored entries on tenant A
     e1 = await ledger_a.append(
         WormAuditAppendRequest(
-            event_type="credential-enrolled",
+            event_type="external-review-opened",
             transfer_ref="tx-w-1",
             occurred_at=1788650000,
             metadata={"issuer": "did:web:issuer.example"},
@@ -86,8 +86,9 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
             )
         await conn.rollback()
 
-    # Chain verification & tenant isolation
+    # Chain verification (including multi-page) & tenant isolation
     check_a = await ledger_a.verify_chain()
+    assert await ledger_a.verify_chain(page_size=2) == check_a
     assert check_a["valid"] is True and check_a["entry_count"] == 3 and check_a["head_hash"] == e3["entry_hash"]
     check_b = await ledger_b.verify_chain()
     assert check_b["valid"] is True and check_b["entry_count"] == 0

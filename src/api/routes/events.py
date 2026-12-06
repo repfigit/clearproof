@@ -28,11 +28,12 @@ def event_service(request: Request, principal: Principal, *, ingestion: bool) ->
         config = get_event_config(request)
         if not isinstance(config, EventConfig):
             raise RuntimeError("Pilot event configuration is not installed on app.state")
-        authorities = ()
         if ingestion:
             if config.authorities is None:
                 raise KeyError("PILOT_EVENT_AUTHORITIES")
             authorities = config.authorities
+        else:
+            authorities = config.authorities or ()
         links = () if ingestion else config.links
         cipher = require_record_cipher(request)
         return EventIngestionService(db, cipher, principal, authorities=authorities, links=links)

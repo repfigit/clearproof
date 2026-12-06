@@ -1,6 +1,7 @@
 """Authorized internal event ingestion; provider signature adapters are separate."""
 
 import json
+from typing import Literal
 
 from pydantic import Field, model_validator
 
@@ -11,6 +12,9 @@ from src.reconciliation.events import Dimension, SourceEvent, TransferEvent, Tra
 from src.reconciliation.provider_links import ProviderLinkCatalog
 from src.reconciliation.queue import QueueItem, QueuePage, QueueRequest
 from src.storage.pilot import PilotStore, RecordConflict
+
+IngestionMethod = Literal["internal", "fireblocks", "custody", "bilateral"]
+_VALID_INGESTION_METHODS = frozenset({"internal", "fireblocks", "custody", "bilateral"})
 
 
 class EventAuthorityError(ValueError):
@@ -24,6 +28,7 @@ class EventAuthority(Record):
     source_id: OpaqueId
     actors: tuple[OpaqueId, ...] = Field(min_length=1, max_length=16)
     dimensions: tuple[Dimension, ...] = Field(min_length=1, max_length=6)
+    methods: tuple[IngestionMethod, ...] = Field(default=("internal",), min_length=1, max_length=4)
     valid_from: Epoch
     valid_until: Epoch
 
@@ -33,6 +38,8 @@ class EventAuthority(Record):
             self.valid_from >= self.valid_until
             or len(set(self.actors)) != len(self.actors)
             or len(set(self.dimensions)) != len(self.dimensions)
+            or len(set(self.methods)) != len(self.methods)
+            or ("internal" in self.methods and len(self.methods) > 1)
         ):
             raise ValueError("Invalid event authority")
         TransferScope(
@@ -51,38 +58,87 @@ class EventIngestionService:
         if type(authorities) is not tuple or len(authorities) > 256:
             raise ValueError("Configure a bounded authority inventory")
         self.authorities = tuple(EventAuthority.model_validate(a) for a in authorities)
+        methods_by_source: dict[tuple[str, str, str, str], set[str]] = {}
+        for authority in self.authorities:
+            key = (authority.tenant_id, authority.chain_id, authority.registry_address, authority.source_id)
+            seen = methods_by_source.setdefault(key, set())
+            seen.update(authority.methods)
+            if "internal" in seen and len(seen) > 1:
+                raise ValueError("Source authority cannot mix internal and provider-signed ingestion methods")
         self.store = PilotStore(db, cipher, self.principal)
 
-    async def ingest(self, source_event: SourceEvent, *, now: int) -> dict:
-        return await self._ingest_with_evidence(source_event, now=now, evidence=())
-
-    async def _ingest_with_evidence(self, source_event: SourceEvent, *, now: int, evidence: tuple[dict, ...]) -> dict:
-        event, evidence_ids = self._prepare_ingestion(source_event, now=now, evidence=evidence)
-        async with self.store.transaction() as tx:
-            return await self._ingest_transaction(tx, event, evidence=evidence, evidence_ids=evidence_ids)
-
-    def _prepare_ingestion(self, source_event: SourceEvent, *, now: int, evidence: tuple[dict, ...]):
+    def require_authority(
+        self,
+        scope: TransferScope,
+        *,
+        source_id: str,
+        dimension: Dimension,
+        occurred_at: int,
+        now: int,
+        method: IngestionMethod,
+    ) -> None:
         self.principal.require("events:ingest")
         self.principal.require("evidence:decrypt")
-        source = SourceEvent.model_validate(source_event)
-        event = TransferEvent.model_validate({**source.model_dump(), "ingested_at": now})
-        if event.scope.tenant_id != self.principal.tenant_id or not any(
-            authority.tenant_id == event.scope.tenant_id
-            and authority.chain_id == event.scope.chain_id
-            and authority.registry_address == event.scope.registry_address
-            and authority.source_id == event.source_id
+        if scope.tenant_id != self.principal.tenant_id or not any(
+            authority.tenant_id == scope.tenant_id
+            and authority.chain_id == scope.chain_id
+            and authority.registry_address == scope.registry_address
+            and authority.source_id == source_id
             and self.principal.actor_id in authority.actors
-            and event.dimension in authority.dimensions
-            and authority.valid_from <= event.occurred_at <= now < authority.valid_until
+            and dimension in authority.dimensions
+            and method in authority.methods
+            and authority.valid_from <= occurred_at <= now < authority.valid_until
             for authority in self.authorities
         ):
             raise EventAuthorityError("Event source is outside the configured authority")
+
+    async def ingest(self, source_event: SourceEvent, *, now: int) -> dict:
+        return await self._ingest_with_evidence(source_event, now=now, evidence=(), method="internal")
+
+    async def _ingest_with_evidence(
+        self,
+        source_event: SourceEvent,
+        *,
+        now: int,
+        evidence: tuple[dict, ...],
+        method: IngestionMethod = "internal",
+    ) -> dict:
+        event, evidence_ids = self._prepare_ingestion(source_event, now=now, evidence=evidence, method=method)
+        async with self.store.transaction() as tx:
+            return await self._ingest_transaction(
+                tx, event, evidence=evidence, evidence_ids=evidence_ids, method=method
+            )
+
+    def _prepare_ingestion(
+        self,
+        source_event: SourceEvent,
+        *,
+        now: int,
+        evidence: tuple[dict, ...],
+        method: IngestionMethod = "internal",
+    ):
+        self.principal.require("events:ingest")
+        self.principal.require("evidence:decrypt")
+        if method not in _VALID_INGESTION_METHODS:
+            raise ValueError("Unsupported event ingestion method")
+        source = SourceEvent.model_validate(source_event)
+        event = TransferEvent.model_validate({**source.model_dump(), "ingested_at": now})
+        self.require_authority(
+            event.scope,
+            source_id=event.source_id,
+            dimension=event.dimension,
+            occurred_at=event.occurred_at,
+            now=now,
+            method=method,
+        )
         if type(evidence) is not tuple or len(evidence) > 33:
             raise ValueError("Provider evidence exceeds retention bounds")
+        if method != "internal" and not evidence:
+            raise ValueError("Signed provider ingestion requires verified evidence")
         evidence_ids = [record_digest("clearproof/provider-evidence/v1", value) for value in evidence]
         return event, evidence_ids
 
-    async def _ingest_transaction(self, tx, event, *, evidence, evidence_ids):
+    async def _ingest_transaction(self, tx, event, *, evidence, evidence_ids, method: IngestionMethod = "internal"):
         identity = record_digest(
             "clearproof/source-event-id/v1",
             {
@@ -102,8 +158,10 @@ class EventIngestionService:
         old = await tx.get("event", identity)
         if old is not None:
             previous = TransferEvent.model_validate_json(json.dumps(old["event"]))
-            if previous.content_digest != event.content_digest or bool(old.get("evidence_records", [])) != bool(
-                evidence_ids
+            if (
+                previous.content_digest != event.content_digest
+                or bool(old.get("evidence_records", [])) != bool(evidence_ids)
+                or old.get("provenance", "internal") != method
             ):
                 raise RecordConflict("Source event identity belongs to different content")
             return {"event_id": identity, "ingested_at": previous.ingested_at, "duplicate": True}
@@ -116,12 +174,13 @@ class EventIngestionService:
                 await tx.put("provider-evidence", evidence_id, value)
             elif existing != value:
                 raise RecordConflict("Provider evidence identity differs")
-        # Persist reviewer identity inside ciphertext, not the public index.
+        # Persist reviewer identity and adapter-assigned provenance inside ciphertext, not the public index.
         await tx.put(
             "event",
             identity,
             {
                 "actor_id": self.principal.actor_id,
+                "provenance": method,
                 "event": event.model_dump(mode="json"),
                 "evidence_records": evidence_ids,
             },
@@ -136,6 +195,7 @@ class EventIngestionService:
                 "source_id": event.source_id,
                 "dimension": event.dimension,
                 "state": event.state,
+                "provenance": method,
             },
         )
         return {"event_id": identity, "ingested_at": event.ingested_at, "duplicate": False}
@@ -174,6 +234,21 @@ class EventIngestionService:
                 or event.scope.tenant_id != self.principal.tenant_id
             ):
                 raise ValueError("Indexed event identity or scope differs")
+            provenance = value.get("provenance", "internal")
+            if provenance not in _VALID_INGESTION_METHODS:
+                raise ValueError("Retained event provenance is invalid")
+            if provenance != "internal" and not value.get("evidence_records"):
+                raise ValueError("Signed provider event is missing retained evidence")
+            matching_authorities = [
+                authority
+                for authority in self.authorities
+                if authority.tenant_id == event.scope.tenant_id
+                and authority.chain_id == event.scope.chain_id
+                and authority.registry_address == event.scope.registry_address
+                and authority.source_id == event.source_id
+            ]
+            if matching_authorities and not any(provenance in authority.methods for authority in matching_authorities):
+                raise ValueError("Retained event provenance does not match configured source authority")
             events.append(event)
         return tuple(events)
 

@@ -43,4 +43,6 @@ class FireblocksIntake:
             "binding": binding.model_dump(mode="json"),
         }
         # This is an internal adapter call, not a request-controlled storage hook.
-        return await self.events._ingest_with_evidence(event, now=now_ms // 1000, evidence=(*chunks, manifest))
+        return await self.events._ingest_with_evidence(
+            event, now=now_ms // 1000, evidence=(*chunks, manifest), method="fireblocks"
+        )

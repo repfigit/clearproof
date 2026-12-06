@@ -162,6 +162,17 @@ class BilateralTransportService:
         if record is None:
             raise BilateralProtocolError("Authorized proof evidence is unavailable for bilateral delivery")
 
+        # Resolve scope and verify outbound source authority BEFORE discovery, signing, or network disclosure.
+        scope = self._resolve_scope(record)
+        self.events.require_authority(
+            scope,
+            source_id=self.config.source_id,
+            dimension="counterparty",
+            occurred_at=now,
+            now=now,
+            method="bilateral",
+        )
+
         # Optional live .well-known/clearproof.json HPKE key continuity check before transmission.
         if self.config.discovery_client is not None:
             try:
@@ -225,7 +236,6 @@ class BilateralTransportService:
             "response": signed_resp.model_dump(mode="json"),
         }
         evidence_digest = record_digest("clearproof/provider-evidence/v1", evidence)
-        scope = self._resolve_scope(record)
         source_event = SourceEvent(
             scope=scope,
             source_id=self.config.source_id,
@@ -236,7 +246,9 @@ class BilateralTransportService:
             occurred_at=signed_resp.responded_at,
             evidence_digest=evidence_digest,
         )
-        retained = await self.events._ingest_with_evidence(source_event, now=now, evidence=(evidence,))
+        retained = await self.events._ingest_with_evidence(
+            source_event, now=now, evidence=(evidence,), method="bilateral"
+        )
         return {
             "schema_version": "clearproof-bilateral-delivery-v3",
             "request_id": signed_req.request_id,
@@ -342,7 +354,9 @@ class BilateralReceiverService:
                 occurred_at=now,
                 evidence_digest=record_digest("clearproof/provider-evidence/v1", evidence),
             )
-            await self.config.events._ingest_with_evidence(source_event, now=now, evidence=(evidence,))
+            await self.config.events._ingest_with_evidence(
+                source_event, now=now, evidence=(evidence,), method="bilateral"
+            )
         if self.config.replay_store is not None:
             claimed = await self.config.replay_store.claim(
                 self.config.recipient_did,

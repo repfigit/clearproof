@@ -39,13 +39,18 @@ def generate_api_key_secret() -> tuple[str, str, str]:
     return raw, raw[:16], hash_api_key(raw)
 
 
-def require_delegable_scope(principal: Principal, roles, issuer_dids) -> None:
-    """Refuse to hand out a key whose scope exceeds the administrator's own.
+def require_delegable_scope(principal: Principal, roles, issuer_dids, *, actor_id: str) -> None:
+    """Refuse to hand out a key whose actor or scope exceeds the administrator's delegation policy.
 
     ``tenant:admin`` manages keys; it is not a superuser grant. Without this
     check an admin lacking ``evidence:decrypt`` or ``proof:consume`` could mint
-    (or rotate into its hands) a key that holds them.
+    (or rotate into its hands) a key that holds them, or assume another actor's
+    identity to reach that actor's proof jobs, challenges, or source authorities.
     """
+    if actor_id != principal.actor_id and (
+        principal.delegated_by is not None or actor_id not in principal.delegable_actors
+    ):
+        raise ApiKeyScopeError("API key target actor is outside the caller's delegation policy")
     if not set(roles) <= set(principal.roles) or not set(issuer_dids) <= set(principal.issuer_dids):
         raise ApiKeyScopeError("API key scope exceeds the caller's own roles or issuer scopes")
 
@@ -101,7 +106,7 @@ class TenantApiKeyStore:
         principal = Principal.model_validate(principal)
         principal.require("tenant:admin")
         request = CreateApiKeyRequest.model_validate(request)
-        require_delegable_scope(principal, request.roles, request.issuer_dids)
+        require_delegable_scope(principal, request.roles, request.issuer_dids, actor_id=request.actor_id)
         if type(now) is not int or now < 0:
             raise ValueError("Invalid API key creation clock")
         if request.expires_at is not None and request.expires_at <= now:
@@ -142,7 +147,11 @@ class TenantApiKeyStore:
                         event_type="api_key_created",
                         transfer_ref=key_id,
                         occurred_at=now,
-                        metadata={"actor_id": request.actor_id, "role_count": len(request.roles)},
+                        metadata={
+                            "actor_id": request.actor_id,
+                            "delegated_by": principal.actor_id,
+                            "role_count": len(request.roles),
+                        },
                     ),
                 )
         return {
@@ -158,7 +167,7 @@ class TenantApiKeyStore:
         async with self._db.connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
-                    "SELECT tenant_id, actor_id, roles, issuer_dids, expires_at, revoked_at "
+                    "SELECT tenant_id, actor_id, roles, issuer_dids, expires_at, revoked_at, created_by "
                     "FROM tenant_api_keys WHERE key_hash = %s",
                     (key_hash,),
                 )
@@ -169,11 +178,13 @@ class TenantApiKeyStore:
             return None
         if row["expires_at"] is not None and now >= int(row["expires_at"]):
             return None
+        created_by = row.get("created_by")
         return Principal(
             tenant_id=row["tenant_id"],
             actor_id=row["actor_id"],
             roles=tuple(row["roles"]),
             issuer_dids=tuple(row["issuer_dids"]),
+            delegated_by=created_by if created_by and created_by != row["actor_id"] else None,
         )
 
     async def list_keys(self, principal: Principal) -> list[dict[str, Any]]:
@@ -267,8 +278,8 @@ class TenantApiKeyStore:
                     raise ApiKeyNotFound("Tenant API key not found")
                 if old["revoked_at"] is not None:
                     raise ApiKeyConflict("Cannot rotate an already revoked API key")
-                # Rotation returns a fresh secret for the old key's scope, so it is a delegation too.
-                require_delegable_scope(principal, old["roles"], old["issuer_dids"])
+                # Rotation returns a fresh secret for the old key's actor and scope, so it is a delegation too.
+                require_delegable_scope(principal, old["roles"], old["issuer_dids"], actor_id=old["actor_id"])
                 await cur.execute(
                     "UPDATE tenant_api_keys SET revoked_at = %s WHERE tenant_id = %s AND key_id = %s",
                     (now, principal.tenant_id, key_id),
@@ -305,7 +316,11 @@ class TenantApiKeyStore:
                         event_type="api_key_rotated",
                         transfer_ref=new_key_id,
                         occurred_at=now,
-                        metadata={"replaced_key_id": key_id, "actor_id": old["actor_id"]},
+                        metadata={
+                            "replaced_key_id": key_id,
+                            "actor_id": old["actor_id"],
+                            "delegated_by": principal.actor_id,
+                        },
                     ),
                 )
         return {

@@ -229,6 +229,7 @@ async def JWTAuthDependency(request: Request) -> dict:  # noqa: N802 — upperca
                     "actor_id": principal.actor_id,
                     "roles": list(principal.roles),
                     "issuer_dids": list(principal.issuer_dids),
+                    "delegated_by": principal.delegated_by,
                 }
             if not config.api_key:
                 raise HTTPException(status_code=401, detail="Invalid API key")

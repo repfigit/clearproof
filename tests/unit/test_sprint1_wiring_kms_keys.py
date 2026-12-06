@@ -517,7 +517,12 @@ async def test_tenant_admin_cannot_delegate_scope_it_does_not_hold():
     """tenant:admin manages keys but is not a superuser: it cannot mint or rotate into a wider scope."""
     db = _FakeApiKeysDB()
     store = TenantApiKeyStore(db)
-    narrow_admin = Principal(tenant_id="vasp-a", actor_id="admin-n", roles=("tenant:admin", "usage:read"))
+    narrow_admin = Principal(
+        tenant_id="vasp-a",
+        actor_id="admin-n",
+        roles=("tenant:admin", "usage:read"),
+        delegable_actors=("esc-1", "esc-2", "esc-3", "dec-bot"),
+    )
     for request in (
         CreateApiKeyRequest(actor_id="esc-1", roles=("evidence:decrypt",)),
         CreateApiKeyRequest(actor_id="esc-2", roles=("proof:consume", "usage:read")),
@@ -527,14 +532,47 @@ async def test_tenant_admin_cannot_delegate_scope_it_does_not_hold():
             await store.create(narrow_admin, request, now=1000)
 
     # A broader admin creates a decrypt key; the narrow admin may not rotate it into its own hands.
-    wide_admin = Principal(tenant_id="vasp-a", actor_id="admin-w", roles=("tenant:admin", "evidence:decrypt"))
+    wide_admin = Principal(
+        tenant_id="vasp-a",
+        actor_id="admin-w",
+        roles=("tenant:admin", "evidence:decrypt"),
+        delegable_actors=("dec-bot",),
+    )
     wide_key = await store.create(
         wide_admin, CreateApiKeyRequest(actor_id="dec-bot", roles=("evidence:decrypt",)), now=1000
     )
     with pytest.raises(ApiKeyScopeError):
         await store.rotate(narrow_admin, wide_key["key_id"], now=1100)
-    # The original key is untouched by the refused rotation.
-    assert await store.authenticate(wide_key["api_key"], now=1200) is not None
+    # Even an admin holding matching roles cannot mint or rotate a key for an undelegated actor (W1-#1).
+    other_wide_admin = Principal(
+        tenant_id="vasp-a",
+        actor_id="admin-other",
+        roles=("tenant:admin", "evidence:decrypt"),
+    )
+    with pytest.raises(ApiKeyScopeError):
+        await store.create(
+            other_wide_admin, CreateApiKeyRequest(actor_id="dec-bot", roles=("evidence:decrypt",)), now=1100
+        )
+    with pytest.raises(ApiKeyScopeError):
+        await store.rotate(other_wide_admin, wide_key["key_id"], now=1100)
+    # Delegated API key preserves created_by -> delegated_by and cannot re-delegate other actors.
+    delegated_principal = await store.authenticate(wide_key["api_key"], now=1200)
+    assert delegated_principal is not None and delegated_principal.delegated_by == "admin-w"
+    delegated_admin = Principal(
+        tenant_id="vasp-a",
+        actor_id="delegated-admin",
+        roles=("tenant:admin", "usage:read"),
+        delegable_actors=("sub-bot",),
+        delegated_by="admin-w",
+    )
+    with pytest.raises(ApiKeyScopeError):
+        await store.create(delegated_admin, CreateApiKeyRequest(actor_id="sub-bot", roles=("usage:read",)), now=1200)
+    # Self-key creation always works without delegable_actors and sets delegated_by=None.
+    self_key = await store.create(
+        other_wide_admin, CreateApiKeyRequest(actor_id="admin-other", roles=("evidence:decrypt",)), now=1200
+    )
+    self_auth = await store.authenticate(self_key["api_key"], now=1201)
+    assert self_auth is not None and self_auth.delegated_by is None
 
 
 @pytest.mark.asyncio
@@ -547,6 +585,7 @@ async def test_tenant_api_key_store_and_auth_middleware():
         actor_id="admin-1",
         roles=("tenant:admin", "evidence:decrypt", "proof:inspect", "usage:read"),
         issuer_dids=("did:web:issuer.example",),
+        delegable_actors=("svc-bot", "a", "b", "c", "mw-bot", "bot-1", "bot-2", "esc-bot", "dec-bot"),
     )
 
     created = await store.create(
@@ -670,6 +709,7 @@ def test_admin_api_keys_routes():
         actor_id="admin-1",
         roles=("tenant:admin", "evidence:decrypt", "proof:inspect", "usage:read"),
         issuer_dids=("did:web:issuer.example",),
+        delegable_actors=("svc-bot", "a", "b", "c", "mw-bot", "bot-1", "bot-2", "esc-bot", "dec-bot"),
     )
 
     app = FastAPI()
@@ -777,7 +817,7 @@ def test_custody_webhook_route_hmac_ed25519_and_errors():
         binding=binding,
     )
     principal = Principal(tenant_id="vasp-a", actor_id="relay-1", roles=("events:ingest", "evidence:decrypt"))
-    fake_events = SimpleNamespace(ingest=AsyncMock(return_value={"event_id": "e1", "duplicate": False}))
+    fake_events = SimpleNamespace(_ingest_with_evidence=AsyncMock(return_value={"event_id": "e1", "duplicate": False}))
 
     app = FastAPI()
     app.state.custody_integrations = {("vasp-a", "bitgo-main"): runtime}
@@ -811,6 +851,8 @@ def test_custody_webhook_route_hmac_ed25519_and_errors():
         )
         assert r.status_code == 200
         assert r.json()["provider"] == "bitgo" and r.json()["event_id"] == "e1"
+        assert fake_events._ingest_with_evidence.await_args.kwargs["method"] == "custody"
+        assert len(fake_events._ingest_with_evidence.await_args.kwargs["evidence"]) == 1
 
         # Error mappings
         assert client.post("/pilot/custody/bitgo-main?q=1", content=payload).status_code == 422
@@ -833,7 +875,7 @@ def test_custody_webhook_route_hmac_ed25519_and_errors():
             == 422
         )
 
-        fake_events.ingest = AsyncMock(side_effect=EventAuthorityError("denied"))
+        fake_events._ingest_with_evidence = AsyncMock(side_effect=EventAuthorityError("denied"))
         assert (
             client.post(
                 "/pilot/custody/bitgo-main",
@@ -842,7 +884,7 @@ def test_custody_webhook_route_hmac_ed25519_and_errors():
             ).status_code
             == 403
         )
-        fake_events.ingest = AsyncMock(side_effect=RecordConflict("dup"))
+        fake_events._ingest_with_evidence = AsyncMock(side_effect=RecordConflict("dup"))
         assert (
             client.post(
                 "/pilot/custody/bitgo-main",
@@ -851,7 +893,7 @@ def test_custody_webhook_route_hmac_ed25519_and_errors():
             ).status_code
             == 409
         )
-        fake_events.ingest = AsyncMock(side_effect=ValueError("cap"))
+        fake_events._ingest_with_evidence = AsyncMock(side_effect=ValueError("cap"))
         assert (
             client.post(
                 "/pilot/custody/bitgo-main",

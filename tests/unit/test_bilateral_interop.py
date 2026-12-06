@@ -383,6 +383,7 @@ def _make_fake_events(principal: Principal, store_records: dict):
     events = SimpleNamespace(
         principal=principal,
         store=store,
+        require_authority=MagicMock(),
         _ingest_with_evidence=AsyncMock(return_value={"event_id": "1" * 64}),
     )
     return events
@@ -595,6 +596,7 @@ def test_bilateral_route_http_error_mappings(monkeypatch):
         source_id="bilat-out",
         actors=("a-sender",),
         dimensions=("counterparty",),
+        methods=("bilateral",),
         valid_from=now - 100,
         valid_until=now + 3600,
     )
@@ -624,6 +626,10 @@ def test_bilateral_route_http_error_mappings(monkeypatch):
 
     with patch.object(BilateralTransportService, "send", new=AsyncMock(return_value={"outcome": "accepted"})):
         assert client.post("/pilot/bilateral/send", json=send_body).status_code == 200
+    from src.services.event_ingestion import EventAuthorityError
+
+    with patch.object(BilateralTransportService, "send", side_effect=EventAuthorityError("denied")):
+        assert client.post("/pilot/bilateral/send", json=send_body).status_code == 403
     with patch.object(BilateralTransportService, "send", side_effect=RecordConflict("dup")):
         assert client.post("/pilot/bilateral/send", json=send_body).status_code == 409
     with patch.object(BilateralTransportService, "send", side_effect=BilateralProtocolError("bad")):
