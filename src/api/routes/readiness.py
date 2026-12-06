@@ -9,10 +9,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from src.api.config import require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_readiness_limiter
 from src.api.routes.custody import CustodyIntegrationRuntime
-from src.api.routes.pilot_proof import InspectionTarget
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.root_quorum import RootQuorumPolicy
 from src.protocol.transfer import Epoch, OpaqueId, Record, VerificationContext
 from src.prover.pilot_native_prover import PilotNativeProver
@@ -21,9 +21,9 @@ from src.prover.pilot_roots import verify_pilot_roots
 from src.prover.pilot_verifier import PilotPairingVerifier
 from src.services.bilateral_transport import BilateralReceiverConfig, BilateralSenderConfig
 from src.services.proof_inspection import CurrentStatementConfiguration
-from src.services.proof_jobs import ProvingTarget
+from src.services.targets import InspectionTarget, ProvingTarget
 from src.services.trust_profile import OperatorRuntime
-from src.storage.database import SCHEMA_VERSION
+from src.storage.database import SCHEMA_VERSION, probe_database_readiness
 from src.storage.key_provider import KeyProvider
 
 router = APIRouter(
@@ -181,17 +181,7 @@ async def readiness(
     if db is not None and db.is_ready:
         try:
             async with asyncio.timeout(2):
-                async with db.connection() as conn, conn.transaction(), conn.cursor() as cur:
-                    await cur.execute("SET TRANSACTION READ ONLY")
-                    await cur.execute("SET LOCAL statement_timeout = '1500ms'")
-                    await cur.execute("SELECT 1")
-                    if await cur.fetchone() != (1,):
-                        raise ValueError("Database probe failed")
-                    checks["database"] = True
-                    await cur.execute(
-                        "SELECT version FROM schema_migrations ORDER BY version LIMIT %s", (SCHEMA_VERSION + 1,)
-                    )
-                    checks["migration_history"] = await cur.fetchall() == [(n,) for n in range(1, SCHEMA_VERSION + 1)]
+                checks["database"], checks["migration_history"] = await probe_database_readiness(db, SCHEMA_VERSION)
         except Exception:
             checks["migration_history"] = False
     try:
@@ -200,13 +190,13 @@ async def readiness(
         row = {**cipher.seal(principal.tenant_id, "readiness", "synthetic-probe", 1, value), "revision": 1}
         checks["storage_key"] = cipher.open(principal.tenant_id, "readiness", "synthetic-probe", row) == value
     except Exception:
-        pass
+        checks["storage_key"] = False
     now = int(time.time())
     try:
         check_target(request, principal, capability, target_id, now)
         checks["target_configuration"] = True
     except Exception:
-        pass
+        checks["target_configuration"] = False
     ready = all(checks.values())
     response.status_code = 200 if ready else 503
     response.headers["Cache-Control"] = "no-store"

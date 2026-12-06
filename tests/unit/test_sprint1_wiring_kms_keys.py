@@ -26,6 +26,7 @@ from src.adapters.custody_webhook import CustodyWebhookBinding, CustodyWebhookVe
 from src.api.config import AuthConfig
 from src.api.main import create_app
 from src.api.middleware import auth as auth_mod
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import admin_api_keys as admin_keys_route
 from src.api.routes import custody as custody_route
 from src.api.runtime_bootstrap import (
@@ -35,7 +36,7 @@ from src.api.runtime_bootstrap import (
     load_declarative_bilateral_senders,
     load_declarative_runtimes,
 )
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.bridges.trp_pilot import BilateralPeerAuthority, BilateralPeerTrustStore
 from src.protocol.decision_attestation import DecisionAuthority
 from src.reconciliation.events import TransferScope
@@ -45,6 +46,7 @@ from src.services.trust_profile import OperatorRuntime
 from src.storage.api_keys import (
     ApiKeyConflict,
     ApiKeyNotFound,
+    ApiKeyScopeError,
     CreateApiKeyRequest,
     TenantApiKeyStore,
     hash_api_key,
@@ -513,8 +515,6 @@ def test_multi_key_jwt_rotation():
 @pytest.mark.asyncio
 async def test_tenant_admin_cannot_delegate_scope_it_does_not_hold():
     """tenant:admin manages keys but is not a superuser: it cannot mint or rotate into a wider scope."""
-    from fastapi import HTTPException
-
     db = _FakeApiKeysDB()
     store = TenantApiKeyStore(db)
     narrow_admin = Principal(tenant_id="vasp-a", actor_id="admin-n", roles=("tenant:admin", "usage:read"))
@@ -523,18 +523,16 @@ async def test_tenant_admin_cannot_delegate_scope_it_does_not_hold():
         CreateApiKeyRequest(actor_id="esc-2", roles=("proof:consume", "usage:read")),
         CreateApiKeyRequest(actor_id="esc-3", roles=("credential:issue",), issuer_dids=("did:web:issuer.example",)),
     ):
-        with pytest.raises(HTTPException) as error:
+        with pytest.raises(ApiKeyScopeError):
             await store.create(narrow_admin, request, now=1000)
-        assert error.value.status_code == 403
 
     # A broader admin creates a decrypt key; the narrow admin may not rotate it into its own hands.
     wide_admin = Principal(tenant_id="vasp-a", actor_id="admin-w", roles=("tenant:admin", "evidence:decrypt"))
     wide_key = await store.create(
         wide_admin, CreateApiKeyRequest(actor_id="dec-bot", roles=("evidence:decrypt",)), now=1000
     )
-    with pytest.raises(HTTPException) as error:
+    with pytest.raises(ApiKeyScopeError):
         await store.rotate(narrow_admin, wide_key["key_id"], now=1100)
-    assert error.value.status_code == 403
     # The original key is untouched by the refused rotation.
     assert await store.authenticate(wide_key["api_key"], now=1200) is not None
 
@@ -706,6 +704,23 @@ def test_admin_api_keys_routes():
         # Rotate already-revoked -> 409; missing -> 404
         assert client.post(f"/pilot/admin/api-keys/{key_id}/rotate", content=b"{}").status_code == 409
         assert client.post("/pilot/admin/api-keys/missing/rotate", content=b"{}").status_code == 404
+
+        # Scope escalation via create or rotate translates ApiKeyScopeError -> HTTP 403
+        r_scope = client.post(
+            "/pilot/admin/api-keys",
+            json={"actor_id": "esc-bot", "roles": ["proof:consume"]},
+        )
+        assert r_scope.status_code == 403
+        r_dec = client.post(
+            "/pilot/admin/api-keys",
+            json={"actor_id": "dec-bot", "roles": ["evidence:decrypt"]},
+        )
+        assert r_dec.status_code == 201
+        dec_key_id = r_dec.json()["key_id"]
+        narrow_admin = Principal(tenant_id="vasp-a", actor_id="admin-narrow", roles=("tenant:admin", "usage:read"))
+        app.dependency_overrides[TenantPrincipalDependency] = lambda: narrow_admin
+        assert client.post(f"/pilot/admin/api-keys/{dec_key_id}/rotate", content=b"{}").status_code == 403
+        app.dependency_overrides[TenantPrincipalDependency] = lambda: admin
 
         # Revoke + missing 404
         assert client.post(f"/pilot/admin/api-keys/{newest_id}/revoke").status_code == 200

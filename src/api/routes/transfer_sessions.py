@@ -5,9 +5,10 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from src.api.config import require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_sessions_limiter
 from src.api.request_body import read_private_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.policy.model import PolicyTrustError
 from src.protocol.root_snapshot import RootTrustError
 from src.protocol.valuation_approval import ValuationTrustError

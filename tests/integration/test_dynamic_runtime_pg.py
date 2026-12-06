@@ -8,9 +8,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import transfer_sessions as sessions_route
 from src.api.routes import trust_profiles as profiles_route
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.transfer import Transfer, VerificationContext
 from src.services.transfer_session import CreateTransferSessionRequest, TransferSessionNotFound, TransferSessionService
 from src.services.trust_profile import (

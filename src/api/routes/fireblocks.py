@@ -7,10 +7,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from src.adapters.fireblocks import FireblocksError
 from src.api.config import FireblocksConfig, FireblocksIntegration, FireblocksIntegrations, get_fireblocks_config
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_fireblocks_limiter
 from src.api.request_body import read_private_body
 from src.api.routes.events import event_service
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.services.event_ingestion import EventAuthorityError
 from src.services.fireblocks_intake import FireblocksIntake
 from src.storage.pilot import RecordConflict

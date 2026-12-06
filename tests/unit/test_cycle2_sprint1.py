@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from src.adapters.custody_webhook import CustodyWebhookBinding, CustodyWebhookVerifier
 from src.api.middleware.auth import JWTAuthDependency
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import audit as audit_route
 from src.api.routes import policy as policy_route
 from src.api.routes import proof_jobs as jobs_route
@@ -36,7 +37,7 @@ from src.api.runtime_bootstrap import (
     load_declarative_runtimes,
     load_evidence_recipients,
 )
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.bridges.trp_pilot import BilateralProtocolError, build_trp_pilot_payload, sign_bilateral_request
 from src.protocol.root_quorum import RootQuorumPolicy
 from src.protocol.root_snapshot import RootAuthority

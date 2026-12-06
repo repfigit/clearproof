@@ -1,19 +1,20 @@
 """Current pilot-transfer-v3 inspection with operator-selected trust and no authorization writes."""
 
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 
 from src.api.config import require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_proof_limiter
 from src.api.request_body import read_private_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.policy.fact_approval import FactTrustStore
 from src.protocol.transfer import Hex32, OpaqueId, Record
 from src.prover.pilot_artifacts import strict_json
-from src.prover.pilot_verifier import PairingCapacityExceeded, PilotPairingVerifier, PilotProof, public_signals
+from src.prover.pilot_verifier import PairingCapacityExceeded, PilotProof, public_signals
 from src.services.enrollment import EnrollmentNotFound
 from src.services.observation_report import (
     ObservationCohort,
@@ -21,27 +22,15 @@ from src.services.observation_report import (
     list_observations,
     observation_cohort_report,
 )
-from src.services.proof_inspection import CurrentStatementConfiguration, ProofInspectionService
+from src.services.proof_inspection import ProofInspectionService
 from src.services.proof_observation import ProofObservationService, read_observation
+from src.services.targets import InspectionTarget
 from src.services.transfer_session import TransferSessionNotFound, TransferSessionService
 from src.services.trust_profile import OperatorRuntime
 from src.storage.pilot import RecordConflict
 from src.storage.pilot_cipher import RecordIntegrityError
 
 router = APIRouter(prefix="/pilot/proof", tags=["pilot-proof"], dependencies=[Depends(pilot_proof_limiter)])
-
-
-@dataclass(frozen=True, repr=False)
-class InspectionTarget:
-    """Provision in app.state.pilot_inspection_targets[(tenant_id, target_id)].
-
-    Only the operator can install targets. Request bodies cannot select artifact
-    paths, runtime executables, source keys, roots, policy pins or verifier clocks.
-    """
-
-    configuration: CurrentStatementConfiguration
-    verifier: PilotPairingVerifier
-    fact_trust: FactTrustStore | None = None
 
 
 class InspectionBody(Record):

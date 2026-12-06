@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from src.adapters.custody_webhook import CustodyWebhookBinding, CustodyWebhookError, CustodyWebhookVerifier
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_custody_limiter
 from src.api.request_body import read_private_body
 from src.api.routes.events import event_service
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.transfer import OpaqueId
 from src.services.event_ingestion import EventAuthorityError
 from src.storage.pilot import RecordConflict

@@ -7,9 +7,10 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from src.api.config import require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_quorum_limiter
 from src.api.request_body import read_private_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.root_quorum import QuorumDisagreementError, QuorumError, RootQuorumPolicy
 from src.protocol.root_snapshot import RootKind
 from src.prover.pilot_artifacts import strict_json

@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field
 
 from src.api.config import get_wallet_ownership_config, require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_credential_limiter
 from src.api.request_body import read_private_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.enrollment import EnrollmentConsent, EnrollmentError
 from src.protocol.transfer import OpaqueId, Record
 from src.prover.pilot_artifacts import strict_json

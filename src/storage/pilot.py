@@ -21,38 +21,10 @@ from src.auth.principal import Principal
 from src.protocol.canonical import record_digest
 from src.storage.database import Database
 from src.storage.pilot_cipher import RecordCipher
+from src.storage.pilot_kinds import MUTABLE_PILOT_RECORD_KINDS, WRITE_ROLES
 from src.storage.worm_audit import WormAuditAppendRequest, append_worm_entry_on_conn
 
-_WRITE_ROLES = {
-    "enrollment-inventory": "credential:issue",
-    "wallet-challenge": "credential:issue",
-    "wallet-challenge-slot": "credential:issue",
-    "wallet-quota": "credential:issue",
-    "wallet-attestation": "credential:issue",
-    "wallet-extension": "credential:issue",
-    "wallet-delegation-log": "credential:issue",
-    "wallet-revocation": "credential:revoke",
-    "credential": "credential:issue",
-    "issuance-root": "credential:issue",
-    "proof": "proof:generate",
-    "authorization-evidence": "proof:generate",
-    "transfer": "proof:generate",
-    "receipt": "proof:generate",
-    "event": "events:ingest",
-    "provider-evidence": "events:ingest",
-    "fact-evidence": "facts:ingest",
-    "observation": "observations:write",
-    "policy": "policy:approve",
-    "policy-activation": "policy:activate",
-    "revocation": "credential:revoke",
-    "issuer-root": "tenant:admin",
-    "sanctions-root": "tenant:admin",
-    "root-quorum": "tenant:admin",
-    "root-quorum-halt": "tenant:admin",
-    "root-source": "tenant:admin",
-    "trust-profile": "tenant:admin",
-    "transfer-session": "proof:generate",
-}
+_WRITE_ROLES = WRITE_ROLES
 _OPERATIONS = {
     "issue-credential": "credential:issue",
     "revoke-credential": "credential:revoke",
@@ -284,18 +256,7 @@ class PilotTransaction:
         if (row is None and expected_revision is not None) or (row and row["revision"] != expected_revision):
             raise RecordConflict("Record already exists or expected revision differs")
         # Proofs/events/receipts/revocations/idempotency results are append-only.
-        if row and kind not in (
-            "issuance-root",
-            "issuer-root",
-            "sanctions-root",
-            "policy-activation",
-            "wallet-quota",
-            "enrollment-inventory",
-            "wallet-delegation-log",
-            "trust-profile",
-            "root-quorum",
-            "root-quorum-halt",
-        ):
+        if row and kind not in MUTABLE_PILOT_RECORD_KINDS:
             raise RecordConflict("Pilot record is immutable")
         revision = (row["revision"] if row else 0) + 1
         sealed = self._cipher.seal(self._principal.tenant_id, kind, record_id, revision, value)

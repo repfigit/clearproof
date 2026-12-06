@@ -5,9 +5,10 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from src.api.config import require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_policy_limiter
 from src.api.request_body import read_private_body as read_policy_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.policy.diff import MAX_INPUT_BYTES, PolicyDiffRequest, compare_policies
 from src.protocol.transfer import OpaqueId, Record
 from src.prover.pilot_artifacts import strict_json

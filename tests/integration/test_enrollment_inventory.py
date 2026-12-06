@@ -465,8 +465,8 @@ async def test_page_and_backfill_routes_use_actual_postgresql_and_preserve_reado
     from fastapi import FastAPI
 
     from src.api.middleware.auth import JWTAuthDependency
+    from src.api.middleware.principal import TenantPrincipalDependency
     from src.api.routes.enrollment import router
-    from src.auth.principal import TenantPrincipalDependency
 
     monkeypatch.setenv("PII_MASTER_KEY", "61" * 32)
     monkeypatch.setenv("PILOT_CHAIN_ID", "31337")

@@ -8,7 +8,8 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from src.api.middleware.auth import JWTAuthDependency
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.api.middleware.principal import TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.storage.keyring import KeyRing, KeyVersion
 from src.storage.pilot_cipher import RecordCipher
 

@@ -11,8 +11,9 @@ from src.api.config import (
     get_wallet_web3,
     require_record_cipher,
 )
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import wallet_ownership_limiter
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.transfer import Hex32, Record
 from src.protocol.wallet_ownership import WalletOwnershipError
 from src.services.enrollment import EnrollmentIneligible, EnrollmentIntegrityError, EnrollmentNotFound
