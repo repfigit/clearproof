@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import time
 from collections.abc import Callable
 
 from src.policy.fact_approval import FactTrustStore
@@ -51,6 +52,12 @@ class ProofAuthorizationService(ProofInspectionService):
             self._principal.require(role)
         if type(now) is not int or not 0 <= now < 2**53:
             raise ValueError("Invalid authorization clock")
+        started_monotonic = time.monotonic()
+        effective_commit_clock: Callable[[], int] = (
+            commit_clock
+            if commit_clock is not None
+            else (lambda: now + int(max(0.0, time.monotonic() - started_monotonic)))
+        )
         if type(pii) is not bytes or not 1 <= len(pii) <= MAX_PAYLOAD_BYTES:
             raise ValueError("Expected 1–32768 payload bytes")
         validate_transfer_information(pii, self._inputs["transfer"], self._context)
@@ -99,9 +106,10 @@ class ProofAuthorizationService(ProofInspectionService):
 
         async def persist(tx):
             # ``now`` was captured before pairing and the tenant-lock wait. Re-read the
-            # clock at commit so proof, approval, root, valuation, fact, policy, recipient,
-            # and decision-authority validity are all enforced at commit time.
-            commit_now = now if commit_clock is None else commit_clock()
+            # live clock at commit (and again at the final persistence boundary) so proof,
+            # approval, root, valuation, fact, policy, recipient, and decision-authority
+            # validity are enforced through transaction commit.
+            commit_now = effective_commit_clock()
             if type(commit_now) is not int or not now <= commit_now < 2**53:
                 raise ValueError("Invalid authorization commit clock")
             if commit_now >= int(signals[5]):
@@ -205,6 +213,35 @@ class ProofAuthorizationService(ProofInspectionService):
                     "recipient_key_id": recipient_key_id,
                 },
             )
+            # Final persistence-boundary deadline check right before PostgreSQL commits
+            # the transaction so slow DB writes cannot commit past proof/trust expiry.
+            final_now = effective_commit_clock()
+            if type(final_now) is not int or not commit_now <= final_now < 2**53:
+                raise ValueError("Invalid authorization commit clock")
+            if final_now >= int(signals[5]):
+                raise AuthorizationRejected("Proof expired before the authorization committed")
+            if final_now > commit_now:
+                information_trust.verify(
+                    information_approval,
+                    pii,
+                    self._inputs["transfer"],
+                    self._context,
+                    credential_id=credential_id,
+                    now=final_now,
+                )
+                expected_final = expected_current_signals(
+                    artifacts=self._verifier.artifacts,
+                    credential=credential,
+                    signals=signals,
+                    now=final_now,
+                    **self._inputs,
+                )
+                if expected_final != signals:
+                    raise AuthorizationRejected("Current proof statement is no longer valid at commit")
+                _, final_decision = self._finish_evaluation(external, inspection, proof, signals, now=final_now)
+                if final_decision is None or final_decision.outcome != "ALLOW":
+                    raise AuthorizationRejected("Current proof and policy must yield ALLOW")
+                recipient_trust.select(recipient_key_id, self._inputs["transfer"], self._context, now=final_now)
             return {"receipt_id": receipt_id, **receipt}
 
         # Payload fingerprints stay inside the encrypted idempotency request digest;

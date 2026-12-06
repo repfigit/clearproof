@@ -47,7 +47,7 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
     e1 = await ledger_a.append(
         WormAuditAppendRequest(
             event_type="external-review-opened",
-            transfer_ref="tx-w-1",
+            transfer_ref="a" * 64,
             occurred_at=1788650000,
             metadata={"issuer_did": "did:web:issuer.example"},
         )
@@ -55,7 +55,7 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
     e2 = await ledger_a.append(
         WormAuditAppendRequest(
             event_type="proof-authorized",
-            transfer_ref="tx-w-1",
+            transfer_ref="b" * 64,
             occurred_at=1788650010,
             metadata={"outcome": "ALLOW", "sar_review_flag": True, "raw_pii": "DO-NOT-EXPORT"},
         )
@@ -63,9 +63,9 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
     e3 = await ledger_a.append(
         WormAuditAppendRequest(
             event_type="bilateral-accepted",
-            transfer_ref="tx-w-1",
+            transfer_ref="c" * 64,
             occurred_at=1788650020,
-            metadata={"source_id": "beneficiary-vasp"},
+            metadata={"outcome": "accepted"},
         )
     )
     assert (e1["sequence"], e2["sequence"], e3["sequence"]) == (1, 2, 3)

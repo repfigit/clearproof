@@ -533,5 +533,40 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
     const tooMany = signBundle(makeSnapshot(), [op1, op2]);
     const oversized = { ...tooMany, attestations: Array.from({ length: 65 }, () => tooMany.attestations[0]) };
     expect(verifyRootQuorumOffline(oversized, policy, 2100).reasons).toEqual(['malformed_bundle']);
+
+    // Authority kinds with duplicate or unknown values rejected as invalid_policy
+    expect(verifyRootQuorumOffline(signBundle(makeSnapshot(), [op1, op2]), makePolicy({
+      authorities: policy.authorities.map(a => ({ ...a, kinds: ['sanctions-root', 'sanctions-root'] })),
+    }), 2100).reasons).toEqual(['invalid_policy']);
+    expect(verifyRootQuorumOffline(signBundle(makeSnapshot(), [op1, op2]), makePolicy({
+      authorities: policy.authorities.map(a => ({ ...a, kinds: ['sanctions-root', 'bogus-root'] })),
+    }), 2100).reasons).toEqual(['invalid_policy']);
+
+    // Unknown attestation with malformed key_id, malformed signature, or extra field rejected even when quorum met
+    const valid2 = signBundle(makeSnapshot(), [op1, op2]);
+    expect(verifyRootQuorumOffline({
+      ...valid2,
+      attestations: [...valid2.attestations, { key_id: 'not-hex', signature: '0'.repeat(128), signed_at: 2050 }],
+    }, policy, 2100).reasons).toEqual(['malformed_attestation']);
+    expect(verifyRootQuorumOffline({
+      ...valid2,
+      attestations: [...valid2.attestations, { key_id: 'f'.repeat(64), signature: 'bad-sig', signed_at: 2050 }],
+    }, policy, 2100).reasons).toEqual(['malformed_attestation']);
+    expect(verifyRootQuorumOffline({
+      ...valid2,
+      attestations: [...valid2.attestations, { key_id: 'f'.repeat(64), signature: '0'.repeat(128), signed_at: 2050, extra: 1 }],
+    }, policy, 2100).reasons).toEqual(['malformed_attestation']);
+
+    // Python defaultable snapshot fields (schema_version, proof_profile, issuer_did, previous_digest) normalize cleanly
+    const fullSnap = makeSnapshot();
+    const fullBundle = signBundle(fullSnap, [op1, op2]);
+    const omittedSnap = { ...fullSnap } as Record<string, unknown>;
+    delete omittedSnap.schema_version;
+    delete omittedSnap.proof_profile;
+    delete omittedSnap.issuer_did;
+    delete omittedSnap.previous_digest;
+    const omittedBundle = { ...fullBundle, snapshot: omittedSnap };
+    expect(verifyRootQuorumOffline(omittedBundle, policy, 2100).valid).toBe(true);
+    expect(reconcileRootQuorumOffline([fullBundle, omittedBundle], policy, 2100).valid).toBe(true);
   });
 });

@@ -4,6 +4,7 @@ import { parseTarget } from './discovery-profile.js';
 import { isFieldElementString } from './field.js';
 import {
   HEX32_RE,
+  HEX64_RE,
   derivedKeyId,
   isNonNegativeSafeInt,
   isPlainObject,
@@ -33,6 +34,18 @@ const ROOT_SNAPSHOT_KEYS: ReadonlySet<string> = new Set([
   'expires_at',
   'key_id',
 ]);
+
+const ATTESTATION_KEYS: ReadonlySet<string> = new Set(['key_id', 'signature', 'signed_at']);
+
+function normalizeRootSnapshot(raw: Record<string, unknown>): Record<string, unknown> {
+  return {
+    schema_version: 'clearproof-root-snapshot-v1',
+    proof_profile: 'clearproof-credential-v1',
+    issuer_did: null,
+    previous_digest: null,
+    ...raw,
+  };
+}
 
 function isCanonicalDidWeb(value: unknown): value is string {
   if (typeof value !== 'string' || !value.startsWith('did:web:')) return false;
@@ -161,6 +174,10 @@ function parseQuorumPolicy(policy: unknown): ParsedQuorumPolicy | null {
       raw.chain_id !== chainId ||
       raw.registry_address !== registryAddress ||
       !Array.isArray(raw.kinds) ||
+      raw.kinds.length === 0 ||
+      raw.kinds.length > 3 ||
+      !raw.kinds.every((item): item is string => typeof item === 'string' && VALID_ROOT_KINDS.has(item)) ||
+      new Set(raw.kinds).size !== raw.kinds.length ||
       !raw.kinds.includes(kind) ||
       !isNonNegativeSafeInt(raw.not_before) ||
       !isPositiveSafeInt(raw.not_after) ||
@@ -219,7 +236,7 @@ export function verifyRootQuorumOffline(
   ) {
     return { valid: false, validSigners: 0, threshold: parsedPolicy.threshold, root: null, reasons: ['malformed_bundle'] };
   }
-  const snap = bundle.snapshot;
+  const snap = normalizeRootSnapshot(bundle.snapshot);
   if (!isValidRootSnapshot(snap)) {
     return { valid: false, validSigners: 0, threshold: parsedPolicy.threshold, root: null, reasons: ['malformed_snapshot'] };
   }
@@ -252,8 +269,11 @@ export function verifyRootQuorumOffline(
   for (const att of bundle.attestations) {
     if (
       !isPlainObject(att) ||
+      !Object.keys(att).every(key => ATTESTATION_KEYS.has(key)) ||
       typeof att.key_id !== 'string' ||
+      !HEX32_RE.test(att.key_id) ||
       typeof att.signature !== 'string' ||
+      !HEX64_RE.test(att.signature) ||
       !isNonNegativeSafeInt(att.signed_at)
     ) {
       return { valid: false, validSigners, threshold: parsedPolicy.threshold, root: null, reasons: ['malformed_attestation'] };
@@ -306,7 +326,7 @@ export function reconcileRootQuorumOffline(
     if (!res.valid || res.root === null) {
       return { valid: false, root: null, conflictingRoots: [], reasons: res.reasons };
     }
-    const snap = (bundle as { snapshot: Record<string, unknown> }).snapshot;
+    const snap = normalizeRootSnapshot((bundle as { snapshot: Record<string, unknown> }).snapshot);
     slots.add(
       `${snap.kind}|${snap.chain_id}|${snap.registry_address}|${typeof snap.issuer_did === 'string' ? snap.issuer_did : ''}|${snap.revision}`,
     );

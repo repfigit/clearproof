@@ -65,7 +65,7 @@ from tests.unit.test_bilateral_interop import _make_bilateral_bundle, _make_fake
 
 async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralization():
     assert ALLOWED_EXPORT_METADATA_KEYS.isdisjoint(FORBIDDEN_EXPORT_KEYS)
-    assert "reason" in SYSTEM_EXPORT_METADATA_KEYS
+    assert "reason" not in SYSTEM_EXPORT_METADATA_KEYS
     assert "reason" not in CALLER_EXPORT_METADATA_KEYS
 
     # W1-#5: WormAuditAppendRequest rejects free-form / PII / formula transfer_ref
@@ -87,21 +87,55 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         req = WormAuditAppendRequest(event_type="external_review_note", transfer_ref=ok_ref, occurred_at=1000)
         assert req.transfer_ref == ok_ref
 
-    # W1-#5: redact_sar_metadata allowlist behavior (unknown keys + free-form strings in caller mode)
+    # W1-#5: redact_sar_metadata strict caller schema strips unknown keys, invalid types, nested containers & bad DIDs
     cleaned_caller, removed_caller = redact_sar_metadata(
         {
             "outcome": "ALLOW",
+            "policy_digest": "a" * 64,
+            "issuer_did": "did:web:issuer.example",
+            "delegated_by": "admin-1",
+            "revision": 2,
             "reason": "SAR filed for Alice Smith",
             "sar_case_id": "SAR-2026-001",
             "customer_ssn": "123-45-6789",
-            "issuer_did": "Alice Smith free text",
-            "conflicting_roots": ["12345", "free text note"],
+            "credential_id": "not-hex",
+            "event_id": {"nested": "sneaky"},
         },
         allowed_keys=CALLER_EXPORT_METADATA_KEYS,
-        require_opaque_strings=True,
+        strict_caller_schema=True,
     )
-    assert cleaned_caller == {"outcome": "ALLOW", "conflicting_roots": ["12345"]}
+    assert cleaned_caller == {
+        "outcome": "ALLOW",
+        "policy_digest": "a" * 64,
+        "issuer_did": "did:web:issuer.example",
+        "delegated_by": "admin-1",
+        "revision": 2,
+    }
     assert removed_caller == 5
+    bad_caller, bad_removed = redact_sar_metadata(
+        {"outcome": "free-text-sar", "issuer_did": "did:web:localhost", "revision": True},
+        allowed_keys=CALLER_EXPORT_METADATA_KEYS,
+        strict_caller_schema=True,
+    )
+    assert bad_caller == {} and bad_removed == 3
+    bad_did_non_str, bad_did_removed = redact_sar_metadata(
+        {"issuer_did": 123},
+        allowed_keys=CALLER_EXPORT_METADATA_KEYS,
+        strict_caller_schema=True,
+    )
+    assert bad_did_non_str == {} and bad_did_removed == 1
+    sys_clean, sys_removed = redact_sar_metadata(
+        {"kind": "sanctions-root", "conflicting_roots": ["123", "not-a-scalar"], "delegated_by": {"nested": 1}},
+        allowed_keys=SYSTEM_EXPORT_METADATA_KEYS,
+        system_schema=True,
+    )
+    assert sys_clean == {"kind": "sanctions-root"} and sys_removed == 2
+    sys_ok, sys_ok_removed = redact_sar_metadata(
+        {"kind": "sanctions-root", "conflicting_roots": ["123", "456"]},
+        allowed_keys=SYSTEM_EXPORT_METADATA_KEYS,
+        system_schema=True,
+    )
+    assert sys_ok == {"kind": "sanctions-root", "conflicting_roots": ["123", "456"]} and sys_ok_removed == 0
 
     # W1-#6: _csv_safe_cell neutralizes all OWASP formula prefixes including after leading whitespace
     assert _csv_safe_cell("") == ""
@@ -111,16 +145,27 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         safe = _csv_safe_cell(dangerous)
         assert safe == "'" + dangerous
 
-    # Full export_pack: system entry intact, caller entry allowlist-filtered, legacy free-form
-    # transfer_ref redacted, and formula-prefixed actor_id neutralized in CSV while pack verifies offline.
+    # Full export_pack: system entry omits free-form `reason`, caller non-digest transfer_ref is pseudonymized,
+    # legacy free-form transfer_ref is pseudonymized, and formula-prefixed actor_id is neutralized in CSV.
     db = _FakeWormDB()
     ciph = _cipher()
     principal = _principal()
     ledger = WormAuditLedger(db, ciph, principal)
     signing_key = Ed25519PrivateKey.from_private_bytes(bytes([71]) * 32)
 
-    # 1. System-origin entry with allowlisted reason & structured fields -> zero redactions
     async with db.connection() as conn:
+        e0 = await append_worm_entry_on_conn(
+            conn,
+            ciph,
+            principal,
+            WormAuditAppendRequest(
+                event_type="policy_activated",
+                transfer_ref="a" * 64,
+                occurred_at=995,
+                metadata={"policy_digest": "b" * 64, "revision": 1},
+            ),
+            origin="system",
+        )
         e1 = await append_worm_entry_on_conn(
             conn,
             ciph,
@@ -129,33 +174,31 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
                 event_type="root_quorum_halt_cleared",
                 transfer_ref="sanctions-root:11155111",
                 occurred_at=1000,
-                metadata={"kind": "sanctions-root", "reason": "admin_cleared"},
+                metadata={"kind": "sanctions-root", "reason": "caller-supplied-free-text-secret"},
             ),
             origin="system",
         )
 
-    # 2. Caller-origin entry with unknown keys & free-form string under allowlisted key
     e2 = await ledger.append(
         WormAuditAppendRequest(
             event_type="external_review_note",
-            transfer_ref="tx-safe-2",
+            transfer_ref="alice-smith-wire-42",
             occurred_at=1010,
             metadata={
                 "outcome": "ALLOW",
                 "sar_case_id": "SAR-SECRET-99",
                 "reason": "must-strip-on-caller",
-                "source_id": "free form PII Alice Smith",
+                "policy_digest": "not-a-hex-digest",
             },
         )
     )
 
-    # 3. Simulated pre-upgrade legacy DB row carrying free-form/formula transfer_ref & formula actor_id
     legacy_meta = {"outcome": "ALLOW", "notes": "legacy raw note"}
     legacy_ref = "=cmd|' /C calc'!A0 Alice"
     legacy_actor = '=HYPERLINK("https://evil.example")'
     legacy_hash = compute_worm_entry_hash(
         tenant_id=principal.tenant_id,
-        sequence=3,
+        sequence=4,
         prev_hash=e2["entry_hash"],
         event_type="legacy_note",
         actor_id=legacy_actor,
@@ -165,12 +208,12 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     )
     legacy_entry_id = record_digest(
         "clearproof/worm-audit-id/v1",
-        {"tenant_id": principal.tenant_id, "sequence": 3, "entry_hash": legacy_hash},
+        {"tenant_id": principal.tenant_id, "sequence": 4, "entry_hash": legacy_hash},
     )
     legacy_body = {
         "schema_version": "clearproof-worm-entry-v1",
         "tenant_id": principal.tenant_id,
-        "sequence": 3,
+        "sequence": 4,
         "entry_id": legacy_entry_id,
         "prev_hash": e2["entry_hash"],
         "entry_hash": legacy_hash,
@@ -181,11 +224,11 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         "occurred_at": 1020,
         "metadata": legacy_meta,
     }
-    sealed = ciph.seal(principal.tenant_id, "worm-audit", legacy_entry_id, 3, legacy_body)
+    sealed = ciph.seal(principal.tenant_id, "worm-audit", legacy_entry_id, 4, legacy_body)
     db.rows.append(
         {
             "tenant_id": principal.tenant_id,
-            "sequence": 3,
+            "sequence": 4,
             "entry_id": legacy_entry_id,
             "prev_hash": e2["entry_hash"],
             "entry_hash": legacy_hash,
@@ -199,30 +242,37 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     pack = await exporter.export_pack(signing_key, exported_at=1030)
     assert verify_supervisor_pack(pack, signing_key.public_key()) == {"valid": True, "reasons": []}
 
-    # System entry untouched & unredacted
-    assert pack["entries"][0]["entry_hash"] == e1["entry_hash"]
-    assert pack["entries"][0]["metadata"] == {"kind": "sanctions-root", "reason": "admin_cleared"}
+    assert pack["entries"][0]["entry_hash"] == e0["entry_hash"]
+    assert pack["entries"][0]["metadata"] == {"policy_digest": "b" * 64, "revision": 1}
     assert pack["entries"][0]["metadata_redacted"] is False
 
-    # Caller entry stripped unknown key, caller `reason`, and free-form string
-    assert pack["entries"][1]["metadata"] == {"outcome": "ALLOW"}
+    assert pack["entries"][1]["entry_hash"] == e1["entry_hash"]
+    assert pack["entries"][1]["metadata"] == {"kind": "sanctions-root"}
     assert pack["entries"][1]["metadata_redacted"] is True
 
-    # Legacy entry redacted both unknown metadata key and free-form transfer_ref
-    assert pack["entries"][2]["transfer_ref"] == "redacted"
+    assert pack["entries"][2]["transfer_ref"] == f"ref:{e2['entry_id'][:16]}"
     assert pack["entries"][2]["metadata"] == {"outcome": "ALLOW"}
     assert pack["entries"][2]["metadata_redacted"] is True
-    assert pack["supervision_summary"]["redacted_field_count"] == 5
 
-    # Raw PII / SAR strings never appear anywhere in serialized pack
+    assert pack["entries"][3]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert pack["entries"][3]["metadata"] == {"outcome": "ALLOW"}
+    assert pack["entries"][3]["metadata_redacted"] is True
+    assert pack["supervision_summary"]["redacted_field_count"] == 7
+
     dumped = json.dumps(pack)
-    for secret in ("SAR-SECRET-99", "must-strip-on-caller", "Alice Smith", "legacy raw note", "calc'!A0"):
+    for secret in (
+        "caller-supplied-free-text-secret",
+        "alice-smith-wire-42",
+        "SAR-SECRET-99",
+        "must-strip-on-caller",
+        "legacy raw note",
+        "calc'!A0",
+    ):
         assert secret not in dumped
 
-    # CSV neutralized formula-prefixed actor_id and safe cells directly
     parsed_csv = list(csv.DictReader(io.StringIO(pack["csv"])))
-    assert parsed_csv[2]["actor_id"] == "'" + legacy_actor
-    assert parsed_csv[2]["transfer_ref"] == "redacted"
+    assert parsed_csv[3]["actor_id"] == "'" + legacy_actor
+    assert parsed_csv[3]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
 
     # Direct _render_csv also neutralizes formula-prefixed transfer_ref as defense in depth
     direct_csv = _render_csv(
@@ -340,7 +390,7 @@ def test_w1_10_bilateral_receivers_and_taip10_validate_public_signals():
     with pytest.raises(ValueError, match="Invalid local bilateral"):
         local_counterparty.receive(build_pilot_request(rec_long, rcpt_long), now=now)
 
-    # TAIP-10 VP builder also validates public signals shape/bounds
+    # TAIP-10 VP builder and verifier validate public signals shape, lifetime, and optional receipt/context bindings
     taip10 = TAIP10Bridge()
     with pytest.raises(ValueError):
         taip10.build_pilot_verifiable_presentation(
@@ -348,6 +398,54 @@ def test_w1_10_bilateral_receivers_and_taip10_validate_public_signals():
             authorization_request={**b["record"], "signals": ["not-a-scalar"] * 8},
             originator_vasp_did=b["sender_did"],
         )
+    with pytest.raises(ValueError, match="Invalid pilot-transfer-v3 public signals"):
+        taip10.build_pilot_verifiable_presentation(
+            receipt=b["receipt"],
+            authorization_request={**b["record"], "signals": [*valid_signals[:3], "0", *valid_signals[4:]]},
+            originator_vasp_did=b["sender_did"],
+        )
+
+    vp = taip10.build_pilot_verifiable_presentation(
+        receipt=b["receipt"],
+        authorization_request=b["record"],
+        originator_vasp_did=b["sender_did"],
+        signing_key=b["sender_key"],
+    )
+    sender_pub = b["sender_key"].public_key()
+    assert taip10.verify_verifiable_presentation(vp, sender_pub) is True
+    assert taip10.verify_verifiable_presentation(vp, sender_pub, receipt=b["receipt"], context=b["context"]) is True
+    assert taip10.verify_verifiable_presentation(vp, sender_pub, receipt=b["receipt"]) is False
+    assert taip10.verify_verifiable_presentation(vp, sender_pub, context=b["context"]) is False
+    bad_vp_mutations = [
+        lambda p: p.__setitem__("verifiableCredential", []),
+        lambda p: p["verifiableCredential"][0].__setitem__("credentialSubject", "not-dict"),
+        lambda p: p["verifiableCredential"][0]["credentialSubject"].__setitem__("proof_profile", "legacy"),
+        lambda p: p["verifiableCredential"][0]["credentialSubject"].__setitem__("public_signals", ["bad"] * 8),
+        lambda p: p["verifiableCredential"][0]["credentialSubject"].__setitem__(
+            "public_signals", [*valid_signals[:3], "0", *valid_signals[4:]]
+        ),
+    ]
+    for mutate in bad_vp_mutations:
+        mutated = copy.deepcopy(vp)
+        mutate(mutated)
+        resigned = taip10.sign_verifiable_presentation(mutated, b["sender_key"])
+        assert taip10.verify_verifiable_presentation(resigned, sender_pub) is False
+
+    wrong_receipt = {**b["receipt"], "receipt_id": "0" * 64}
+    assert taip10.verify_verifiable_presentation(vp, sender_pub, receipt=wrong_receipt, context=b["context"]) is False
+    wrong_nullifier_receipt = {**b["receipt"], "nullifier": "0" * 64}
+    assert (
+        taip10.verify_verifiable_presentation(vp, sender_pub, receipt=wrong_nullifier_receipt, context=b["context"])
+        is False
+    )
+
+    from src.services.interop_bridge import UnifiedBilateralAdapter
+
+    adapter = UnifiedBilateralAdapter()
+    assert (
+        adapter.verify_taip10_presentation(vp, public_key=sender_pub, receipt=b["receipt"], context=b["context"])
+        is True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -414,6 +512,27 @@ async def test_w1_9_streaming_response_cap_and_total_deadline():
                 )
             )
 
+    # 0. Compressed responses (Content-Encoding: gzip) are rejected immediately without decompressing
+    class _GzipBombStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"\x1f\x8bcompressed"
+
+    svc_gzip, _ = _make_sender_harness(
+        b,
+        httpx.MockTransport(
+            lambda _r: httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=_GzipBombStream())
+        ),
+    )
+    with pytest.raises(BilateralProtocolError, match="Compressed bilateral counterparty responses"):
+        await svc_gzip.send(send_req, now=now)
+
+    # 0b. Eagerly-buffered oversized response without Content-Length header also rejected
+    eager_oversized = httpx.Response(200, content=b"x" * (MAX_BILATERAL_RESPONSE_BYTES + 1))
+    eager_oversized.headers.pop("content-length", None)
+    svc_eager_over, _ = _make_sender_harness(b, httpx.MockTransport(lambda _r: eager_oversized))
+    with pytest.raises(BilateralProtocolError, match="Invalid bilateral counterparty response payload"):
+        await svc_eager_over.send(send_req, now=now)
+
     # 1. Invalid / negative / oversized Content-Length rejected immediately before reading stream
     for bad_cl in ("not-an-int", "-5", str(MAX_BILATERAL_RESPONSE_BYTES + 1)):
         svc, _ = _make_sender_harness(
@@ -453,6 +572,41 @@ async def test_w1_9_streaming_response_cap_and_total_deadline():
     with pytest.raises(BilateralTransportError, match="HTTP delivery failed"):
         await svc_slow.send(send_req, now=now)
 
+    # 4. Slow HPKE discovery is bounded by the same total timeout_seconds deadline
+    class _SlowDiscovery:
+        async def resolve_hpke_public_key(self, _did: str) -> bytes:
+            await asyncio.sleep(0.2)
+            return b"\x00" * 32
+
+    svc_disc, _ = _make_sender_harness(b, dummy_transport, discovery_client=_SlowDiscovery(), timeout_seconds=0.03)
+    with pytest.raises(BilateralTransportError, match="HTTP delivery failed"):
+        await svc_disc.send(send_req, now=now)
+
+    # 5. Valid streamed raw response under 64 KiB completes cleanly
+    def _stream_ok(http_req: httpx.Request) -> httpx.Response:
+        inbound = json.loads(http_req.content)
+        signed = sign_bilateral_response(
+            request_id=inbound["request_id"],
+            receipt_id=b["receipt_id"],
+            responder_did=b["recipient_did"],
+            sender_did=b["sender_did"],
+            responded_at=now,
+            outcome="accepted",
+            reason="verified-bilateral-evidence",
+            signing_key=b["recipient_sign_key"],
+        )
+        raw = signed.canonical_bytes()
+
+        class _ChunkedOk(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield raw[:32]
+                yield raw[32:]
+
+        return httpx.Response(200, stream=_ChunkedOk())
+
+    svc_ok_stream, _ = _make_sender_harness(b, httpx.MockTransport(_stream_ok))
+    assert (await svc_ok_stream.send(send_req, now=now))["outcome"] == "accepted"
+
 
 async def test_w2_4_post_http_response_clock_and_bounded_clock_skew():
     b = _make_bilateral_bundle()
@@ -468,7 +622,7 @@ async def test_w2_4_post_http_response_clock_and_bounded_clock_skew():
     with pytest.raises(BilateralProtocolError):
         b["receiver_trust"].verify_request(req, now=now, max_clock_skew_seconds=301)
 
-    # Receiver accepts minor sender forward skew (+3s within default 5s), rejects excessive (+20s)
+    # Receiver accepts freshly authorized receipt when sender clock is +3s ahead of receiver clock (symmetric skew)
     receiver = BilateralReceiverService(
         BilateralReceiverConfig(
             recipient_did=b["recipient_did"],
@@ -483,15 +637,43 @@ async def test_w2_4_post_http_response_clock_and_bounded_clock_skew():
             context=b["context"],
         )
     )
-    skewed_req = sign_bilateral_request(
+    fresh_req = sign_bilateral_request(
         payload,
         sender_did=b["sender_did"],
         recipient_did=b["recipient_did"],
-        sent_at=now + 3,
+        sent_at=now,
         signing_key=b["sender_key"],
     )
-    resp_ok = await receiver.receive(skewed_req, now=now)
-    assert resp_ok.outcome == "accepted"
+    resp_symmetric = await receiver.receive(fresh_req, now=now - 3)
+    assert resp_symmetric.outcome == "accepted"
+
+    # Receiver still rejects when sender is ahead by more than max_clock_skew_seconds (+10s > 5s)
+    with pytest.raises(BilateralProtocolError, match="outside active peer"):
+        await receiver.receive(fresh_req, now=now - 10)
+
+    # Receiver never extends receipt expiry even with skew allowance
+    with pytest.raises(BilateralProtocolError, match="invalid or expired"):
+        await receiver.receive(fresh_req, now=b["receipt"]["expires_at"])
+
+    # Invalid skew values fail closed on DecisionTrustStore and InformationTrustStore
+    with pytest.raises(ValueError):
+        b["decision_trust"].verify(
+            b["record"]["decision_attestation"],
+            {k: v for k, v in b["receipt"].items() if k != "receipt_id"},
+            b["context"],
+            verified_at=now,
+            max_clock_skew_seconds=301,
+        )
+    with pytest.raises(ValueError):
+        b["information_trust"].verify(
+            b["record"]["information_approval"],
+            b"x",
+            b["transfer"],
+            b["context"],
+            credential_id=b["record"]["credential_id"],
+            now=now,
+            max_clock_skew_seconds=-1,
+        )
 
     far_future_req = sign_bilateral_request(
         payload,

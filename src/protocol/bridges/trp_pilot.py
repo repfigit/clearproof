@@ -353,13 +353,23 @@ def verify_and_open_bilateral_request(
         or receipt.get("context_digest") != context.digest
         or receipt.get("proof_profile") != "pilot-transfer-v3"
         or receipt.get("execution") != "not-requested"
-        or not receipt["authorized_at"] <= now < receipt["expires_at"]
+        or type(receipt.get("authorized_at")) is not int
+        or type(receipt.get("expires_at")) is not int
+        or not receipt["authorized_at"] <= now + max_clock_skew_seconds
+        or not receipt["authorized_at"] < receipt["expires_at"]
+        or not now < receipt["expires_at"]
     ):
         raise BilateralProtocolError("Bilateral authorization receipt is invalid or expired")
 
     try:
         validate_bilateral_authorization_signals(authorization["signals"], receipt=receipt, context=context)
-        decision_trust.verify(SignedDecision.model_validate(payload["decision"]), receipt, context, verified_at=now)
+        decision_trust.verify(
+            SignedDecision.model_validate(payload["decision"]),
+            receipt,
+            context,
+            verified_at=now,
+            max_clock_skew_seconds=max_clock_skew_seconds,
+        )
         envelope_digest = record_digest("clearproof/pilot-envelope/v1", payload["envelope"])
         if (
             receipt["envelope_digest"] != envelope_digest
@@ -394,7 +404,13 @@ def verify_and_open_bilateral_request(
         ):
             raise BilateralProtocolError("Bilateral information approval digest mismatch")
         information_trust.verify(
-            approval, plaintext, transfer, context, credential_id=authorization["credential_id"], now=now
+            approval,
+            plaintext,
+            transfer,
+            context,
+            credential_id=authorization["credential_id"],
+            now=now,
+            max_clock_skew_seconds=max_clock_skew_seconds,
         )
     except BilateralProtocolError:
         raise

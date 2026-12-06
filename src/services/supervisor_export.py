@@ -14,7 +14,9 @@ from pydantic import Field
 
 from src.auth.principal import Principal
 from src.protocol.canonical import canonical_bytes
+from src.protocol.discovery_profile import parse_target
 from src.protocol.transfer import Record
+from src.registry.poseidon import BN254_SCALAR_FIELD
 from src.storage.database import Database
 from src.storage.pilot_cipher import RecordCipher
 from src.storage.worm_audit import (
@@ -97,57 +99,102 @@ FORBIDDEN_EXPORT_KEYS = frozenset(
     }
 )
 
-# Explicit allowlist of safe structured metadata keys emitted by internal system WORM events.
-SYSTEM_EXPORT_METADATA_KEYS = frozenset(
+# Event-specific safe structured metadata allowlists for the 14 internal system WORM event types.
+# Free-form admin/caller strings (such as ``reason`` on ``root_quorum_halt_cleared``) are omitted.
+SYSTEM_EVENT_EXPORT_METADATA_KEYS: dict[str, frozenset[str]] = {
+    "api_key_created": frozenset({"actor_id", "delegated_by", "role_count"}),
+    "api_key_revoked": frozenset({"actor_id", "delegated_by"}),
+    "api_key_rotated": frozenset({"actor_id", "delegated_by", "replaced_key_id"}),
+    "authorization_consumed": frozenset({"delegated_by", "outcome", "policy_digest", "recipient_key_id"}),
+    "credential_enrolled": frozenset({"delegated_by", "issuer_did"}),
+    "credential_revoked": frozenset({"delegated_by", "reason_code"}),
+    "policy_activated": frozenset({"delegated_by", "policy_digest", "revision"}),
+    "root_quorum_disagreement_halt": frozenset({"conflicting_root_count", "conflicting_roots", "delegated_by", "kind"}),
+    "root_quorum_halt_cleared": frozenset({"delegated_by", "kind"}),
+    "root_quorum_published": frozenset({"attestation_count", "delegated_by", "kind", "revision", "root", "threshold"}),
+    "sanctions_rescreen_completed": frozenset(
+        {
+            "delegated_by",
+            "hit_credential_count",
+            "hit_session_count",
+            "revoked_credential_count",
+            "sanctions_root",
+            "scanned_credentials",
+            "scanned_sessions",
+        }
+    ),
+    "transfer_event_ingested": frozenset({"delegated_by", "dimension", "event_id", "provenance", "source_id", "state"}),
+    "wallet_ownership_revoked": frozenset({"credential_id", "delegated_by"}),
+    "wallet_ownership_verified": frozenset({"credential_id", "delegated_by", "method"}),
+}
+
+SYSTEM_EXPORT_METADATA_KEYS = frozenset().union(*SYSTEM_EVENT_EXPORT_METADATA_KEYS.values())
+
+# Strict structured allowlist for caller-authored and legacy entries: only typed hashes, DIDs,
+# enums, and positive integer revisions survive; nested containers and arbitrary text are stripped.
+CALLER_EXPORT_METADATA_KEYS = frozenset(
     {
-        "actor_id",
-        "attestation_count",
-        "conflicting_root_count",
-        "conflicting_roots",
         "credential_id",
         "delegated_by",
-        "dimension",
         "event_id",
-        "hit_credential_count",
-        "hit_session_count",
         "issuer_did",
-        "kind",
-        "method",
         "outcome",
         "policy_digest",
-        "provenance",
-        "reason",
-        "reason_code",
         "recipient_key_id",
-        "replaced_key_id",
         "revision",
-        "revoked_credential_count",
-        "role_count",
-        "root",
-        "sanctions_root",
-        "scanned_credentials",
-        "scanned_sessions",
-        "source_id",
-        "state",
-        "threshold",
     }
 )
-
-# Caller-authored and legacy entries exclude free-text keys (e.g. ``reason``) and require
-# structured non-free-form string values when exported in supervisor packs.
-CALLER_EXPORT_METADATA_KEYS = SYSTEM_EXPORT_METADATA_KEYS - {"reason"}
 ALLOWED_EXPORT_METADATA_KEYS = SYSTEM_EXPORT_METADATA_KEYS
 
 SAFE_TRANSFER_REF_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
-SAFE_OPAQUE_VALUE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
+OPAQUE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+SCALAR_RE = re.compile(r"^(0|[1-9][0-9]{0,77})$")
+ALLOWED_OUTCOME_VALUES = frozenset(
+    {"ALLOW", "DENY", "INDETERMINATE", "accepted", "rejected", "information-requested", "pending", "timeout"}
+)
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def _is_canonical_did_web(value: Any) -> bool:
+    if not isinstance(value, str) or not value.startswith("did:web:"):
+        return False
+    try:
+        return parse_target(value).did == value
+    except Exception:
+        return False
+
+
+def _is_bn254_scalar(value: Any) -> bool:
+    return isinstance(value, str) and bool(SCALAR_RE.fullmatch(value)) and int(value) < BN254_SCALAR_FIELD
+
+
+def _is_safe_caller_metadata_value(key: str, value: Any) -> bool:
+    if key == "outcome":
+        return isinstance(value, str) and value in ALLOWED_OUTCOME_VALUES
+    if key in ("policy_digest", "credential_id", "recipient_key_id", "event_id"):
+        return isinstance(value, str) and bool(HEX32_RE.fullmatch(value))
+    if key == "issuer_did":
+        return _is_canonical_did_web(value)
+    if key == "delegated_by":
+        return isinstance(value, str) and bool(OPAQUE_ID_RE.fullmatch(value))
+    return type(value) is int and 1 <= value < 2**53
+
+
+def _is_safe_system_metadata_value(key: str, value: Any) -> bool:
+    if key == "conflicting_roots":
+        return isinstance(value, list) and all(_is_bn254_scalar(item) for item in value)
+    if isinstance(value, (dict, list)):
+        return False
+    return True
 
 
 def redact_sar_metadata(
     value: Any,
     *,
     allowed_keys: frozenset[str] = CALLER_EXPORT_METADATA_KEYS,
-    require_opaque_strings: bool = False,
+    strict_caller_schema: bool = False,
+    system_schema: bool = False,
 ) -> tuple[Any, int]:
     """Allowlist-sanitize metadata for external supervisor export, returning (cleaned, redacted_count)."""
     if isinstance(value, dict):
@@ -157,14 +204,19 @@ def redact_sar_metadata(
             if key in FORBIDDEN_EXPORT_KEYS or key not in allowed_keys:
                 removed += 1
                 continue
-            if require_opaque_strings and isinstance(item, str) and not SAFE_OPAQUE_VALUE_RE.fullmatch(item):
-                removed += 1
+            if strict_caller_schema:
+                if not _is_safe_caller_metadata_value(key, item):
+                    removed += 1
+                    continue
+                cleaned[key] = item
                 continue
-            sub_clean, sub_removed = redact_sar_metadata(
-                item,
-                allowed_keys=allowed_keys,
-                require_opaque_strings=require_opaque_strings,
-            )
+            if system_schema:
+                if not _is_safe_system_metadata_value(key, item):
+                    removed += 1
+                    continue
+                cleaned[key] = item
+                continue
+            sub_clean, sub_removed = redact_sar_metadata(item, allowed_keys=allowed_keys)
             cleaned[key] = sub_clean
             removed += sub_removed
         return cleaned, removed
@@ -172,14 +224,7 @@ def redact_sar_metadata(
         items = []
         removed = 0
         for item in value:
-            if require_opaque_strings and isinstance(item, str) and not SAFE_OPAQUE_VALUE_RE.fullmatch(item):
-                removed += 1
-                continue
-            sub_clean, sub_removed = redact_sar_metadata(
-                item,
-                allowed_keys=allowed_keys,
-                require_opaque_strings=require_opaque_strings,
-            )
+            sub_clean, sub_removed = redact_sar_metadata(item, allowed_keys=allowed_keys)
             items.append(sub_clean)
             removed += sub_removed
         return items, removed
@@ -281,16 +326,26 @@ class SupervisorExportService:
         for entry in raw_entries:
             entry_origin = entry.get("entry_origin", "legacy")
             is_system = entry_origin == "system"
-            clean_meta, removed = redact_sar_metadata(
-                entry["metadata"],
-                allowed_keys=SYSTEM_EXPORT_METADATA_KEYS if is_system else CALLER_EXPORT_METADATA_KEYS,
-                require_opaque_strings=not is_system,
-            )
+            if is_system:
+                event_keys = SYSTEM_EVENT_EXPORT_METADATA_KEYS.get(entry["event_type"], frozenset())
+                clean_meta, removed = redact_sar_metadata(
+                    entry["metadata"],
+                    allowed_keys=event_keys,
+                    system_schema=True,
+                )
+            else:
+                clean_meta, removed = redact_sar_metadata(
+                    entry["metadata"],
+                    allowed_keys=CALLER_EXPORT_METADATA_KEYS,
+                    strict_caller_schema=True,
+                )
             raw_ref = entry["transfer_ref"]
-            if isinstance(raw_ref, str) and SAFE_TRANSFER_REF_RE.fullmatch(raw_ref):
+            if is_system and isinstance(raw_ref, str) and SAFE_TRANSFER_REF_RE.fullmatch(raw_ref):
+                exported_ref = raw_ref
+            elif not is_system and isinstance(raw_ref, str) and HEX32_RE.fullmatch(raw_ref):
                 exported_ref = raw_ref
             else:
-                exported_ref = "redacted"
+                exported_ref = f"ref:{entry['entry_id'][:16]}"
                 removed += 1
             redacted_fields += removed
             exported_entries.append(

@@ -175,11 +175,11 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
     with pytest.raises(ValueError, match="Invalid audit range"):
         await ledger.list_entries(after_sequence=-1)
 
-    # Append two entries (first uses allowlisted metadata; second includes forbidden SAR/PII & non-allowlisted keys)
+    # Append two entries (first uses 64-hex transfer_ref; second includes forbidden & unknown keys)
     r1 = await ledger.append(
         WormAuditAppendRequest(
             event_type="proof-authorized",
-            transfer_ref="tx-1",
+            transfer_ref="a" * 64,
             occurred_at=1000,
             metadata={"outcome": "ALLOW", "revision": 1},
         )
@@ -189,7 +189,7 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
     r2 = await ledger.append(
         WormAuditAppendRequest(
             event_type="bilateral-accepted",
-            transfer_ref="tx-1",
+            transfer_ref="b" * 64,
             occurred_at=1010,
             metadata={
                 "outcome": "accepted",
@@ -226,10 +226,10 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
             "outcome": "ALLOW",
             "a": 1,
             "sar_filed": True,
-            "conflicting_roots": [{"originator_name": "Alice", "root": "123"}],
+            "policy_digest": [{"originator_name": "Alice", "revision": 2}],
         }
     )
-    assert count == 3 and cleaned == {"outcome": "ALLOW", "conflicting_roots": [{"root": "123"}]}
+    assert count == 3 and cleaned == {"outcome": "ALLOW", "policy_digest": [{"revision": 2}]}
     assert _contains_forbidden_keys([{"sar_review_flag": True}]) is True
     assert _contains_forbidden_keys({"ok": [1, "x"]}) is False
 
@@ -384,7 +384,7 @@ def test_audit_routes_http_end_to_end_and_error_mappings(monkeypatch):
     client = TestClient(app)
     entry_body = {
         "event_type": "external_review_note",
-        "transfer_ref": "tx-route-1",
+        "transfer_ref": "c" * 64,
         "occurred_at": 1990,
         "metadata": {"sar_review_flag": False, "revision": 2},
     }

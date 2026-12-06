@@ -130,6 +130,32 @@ describe('cross-language verifier parity (Browser WebCrypto)', () => {
     const tooMany = { ...q.bundle_a, attestations: Array.from({ length: 65 }, () => q.bundle_a.attestations[0]) };
     expect((await verifyRootQuorumInBrowser(JSON.stringify(tooMany), policyJson, q.valid_now)).reasons)
       .toEqual(['malformed_bundle']);
+
+    // Duplicate/invalid authority kinds rejected as invalid_policy
+    const dupKindsPolicy = {
+      ...q.policy,
+      authorities: q.policy.authorities.map((a: Record<string, unknown>) => ({ ...a, kinds: ['sanctions-root', 'sanctions-root'] })),
+    };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), JSON.stringify(dupKindsPolicy), q.valid_now)).reasons)
+      .toEqual(['invalid_policy']);
+
+    // Unknown attestation with malformed key_id or signature rejected even if other signers reach quorum
+    const badAttBundle = {
+      ...q.bundle_a,
+      attestations: [...q.bundle_a.attestations, { key_id: 'not-hex', signature: '0'.repeat(128), signed_at: 1500 }],
+    };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(badAttBundle), policyJson, q.valid_now)).reasons)
+      .toEqual(['malformed_attestation']);
+
+    // Omitted Python-defaultable snapshot fields normalize identically and reconcile with the full snapshot
+    const omittedSnap = { ...baseSnap } as Record<string, unknown>;
+    delete omittedSnap.schema_version;
+    delete omittedSnap.proof_profile;
+    delete omittedSnap.issuer_did;
+    delete omittedSnap.previous_digest;
+    const omittedBundle = { ...q.bundle_a, snapshot: omittedSnap };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(omittedBundle), policyJson, q.valid_now)).valid).toBe(true);
+    expect((await reconcileRootQuorumInBrowser(JSON.stringify([q.bundle_a, omittedBundle]), policyJson, q.valid_now)).valid).toBe(true);
   });
 
   it('matches Python and Node supervisor pack verification', async () => {

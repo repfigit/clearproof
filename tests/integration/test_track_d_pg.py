@@ -355,15 +355,85 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
         )
     monkeypatch.setattr(authorization_module, "expected_current_signals", real_expected)
 
-    # 4. Valid advance within all expiries commits using commit_now across receipt, envelope, and WORM
+    # 4. Final persistence-boundary checks: clock advancing past expiry or drifting between start and end
+    #    of persist(tx) rolls back the entire transaction so nothing is consumed.
+    proof_expiry = int(env["signals"][5])
+    boundary_cases = [
+        ("rollback-at-end", [now + 10, now + 5], ValueError, "Invalid authorization commit clock"),
+        ("proof-expired-at-end", [now + 10, proof_expiry], AuthorizationRejected, "expired before"),
+        ("info-expired-at-end", [now + 10, now + 35], ValueError, "outside current payload authority"),
+    ]
+    for idx, (label, ticks, exc_type, match_re) in enumerate(boundary_cases):
+        it = iter(ticks)
+        with pytest.raises(exc_type, match=match_re):
+            await authorizer.authorize(
+                env["credential"].credential_nonce,
+                env["proof_bytes"],
+                env["signals"],
+                env["fact_ids"],
+                idempotency_key=f"w1-7-boundary-{idx}-{label}",
+                commit_clock=lambda it=it: next(it),
+                **common,
+            )
+
+    # Final persistence-boundary signal drift & non-ALLOW policy flip roll back cleanly
+    expected_calls = 0
+
+    def drift_on_final(**kw):
+        nonlocal expected_calls
+        expected_calls += 1
+        res = real_expected(**kw)
+        return ("999", *res[1:]) if expected_calls == 2 else res
+
+    monkeypatch.setattr(authorization_module, "expected_current_signals", drift_on_final)
+    it_drift = iter([now + 5, now + 8])
+    with pytest.raises(AuthorizationRejected, match="no longer valid at commit"):
+        await authorizer.authorize(
+            env["credential"].credential_nonce,
+            env["proof_bytes"],
+            env["signals"],
+            env["fact_ids"],
+            idempotency_key="w1-7-final-drift",
+            commit_clock=lambda: next(it_drift),
+            **common,
+        )
+    monkeypatch.setattr(authorization_module, "expected_current_signals", real_expected)
+
+    real_finish = authorizer._finish_evaluation
+    finish_calls = 0
+
+    def deny_on_final(*args, **kwargs):
+        nonlocal finish_calls
+        finish_calls += 1
+        insp, dec = real_finish(*args, **kwargs)
+        if finish_calls == 3:
+            return insp, dec.model_copy(update={"outcome": "DENY"})
+        return insp, dec
+
+    with monkeypatch.context() as patch:
+        patch.setattr(authorizer, "_finish_evaluation", deny_on_final)
+        it_deny = iter([now + 5, now + 8])
+        with pytest.raises(AuthorizationRejected, match="must yield ALLOW"):
+            await authorizer.authorize(
+                env["credential"].credential_nonce,
+                env["proof_bytes"],
+                env["signals"],
+                env["fact_ids"],
+                idempotency_key="w1-7-final-deny",
+                commit_clock=lambda: next(it_deny),
+                **common,
+            )
+
+    # 5. Valid advance both before and during persist(tx) commits using commit_now across receipt, envelope, and WORM
     commit_now = now + 10
+    it_ok = iter([commit_now, commit_now + 2])
     receipt = await authorizer.authorize(
         env["credential"].credential_nonce,
         env["proof_bytes"],
         env["signals"],
         env["fact_ids"],
         idempotency_key="w1-7-valid-advance",
-        commit_clock=lambda: commit_now,
+        commit_clock=lambda: next(it_ok),
         **common,
     )
     assert receipt["authorized_at"] == commit_now

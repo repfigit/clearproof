@@ -86,6 +86,7 @@ class InformationTrustStore:
         *,
         credential_id: str,
         now: int,
+        max_clock_skew_seconds: int = 0,
     ) -> None:
         signed = SignedInformationApproval.model_validate(signed)
         if (
@@ -95,7 +96,13 @@ class InformationTrustStore:
         ):
             raise ValueError("Information approval is outside current payload authority")
         self.verify_attestation(
-            signed, transfer, context, credential_id=credential_id, decision_at=now, verified_at=now
+            signed,
+            transfer,
+            context,
+            credential_id=credential_id,
+            decision_at=now,
+            verified_at=now,
+            max_clock_skew_seconds=max_clock_skew_seconds,
         )
 
     def verify_attestation(
@@ -107,6 +114,7 @@ class InformationTrustStore:
         credential_id: str,
         decision_at: int,
         verified_at: int,
+        max_clock_skew_seconds: int = 0,
     ) -> None:
         """Authenticate a source claim without decrypting or validating its payload.
 
@@ -122,13 +130,17 @@ class InformationTrustStore:
         if (
             type(now) is not int
             or type(verified_at) is not int
+            or type(max_clock_skew_seconds) is not int
+            or not 0 <= max_clock_skew_seconds <= 300
             or not now <= verified_at < 2**53
-            or not context.evaluated_at <= now < transfer.expires_at
+            or not context.evaluated_at <= now + max_clock_skew_seconds
+            or not now < transfer.expires_at
             or approval.tenant_id != transfer.tenant_id
             or approval.transfer_digest != transfer.digest
             or approval.context_digest != context.digest
             or approval.credential_id != credential_id
-            or not transfer.created_at <= approval.signed_at <= now < approval.expires_at <= transfer.expires_at
+            or not transfer.created_at <= approval.signed_at <= now + max_clock_skew_seconds
+            or not now < approval.expires_at <= transfer.expires_at
             or authority is None
             or (authority.compromised_at is not None and authority.compromised_at <= verified_at)
             or authority.tenant_id != transfer.tenant_id

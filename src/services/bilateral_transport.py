@@ -235,17 +235,22 @@ class BilateralTransportService:
                     },
                 )
 
-        # Optional live .well-known/clearproof.json HPKE key continuity check before transmission.
-        if self.config.discovery_client is not None:
-            try:
-                discovered_key = await self.config.discovery_client.resolve_hpke_public_key(request.recipient_did)
-            except DiscoveryError as exc:
-                raise BilateralTransportError("Counterparty HPKE discovery failed") from exc
-            if derive_key_id(discovered_key) != receipt["recipient_key_id"]:
-                raise BilateralProtocolError("Discovered counterparty HPKE key does not match authorized envelope")
-
+        # Bound the entire external network delivery (optional discovery + HTTP POST + raw body stream)
+        # under one total timeout, and reject compressed responses so a gzip bomb cannot bypass the 64 KiB cap.
         try:
             async with asyncio.timeout(self.config.timeout_seconds):
+                if self.config.discovery_client is not None:
+                    try:
+                        discovered_key = await self.config.discovery_client.resolve_hpke_public_key(
+                            request.recipient_did
+                        )
+                    except DiscoveryError as exc:
+                        raise BilateralTransportError("Counterparty HPKE discovery failed") from exc
+                    if derive_key_id(discovered_key) != receipt["recipient_key_id"]:
+                        raise BilateralProtocolError(
+                            "Discovered counterparty HPKE key does not match authorized envelope"
+                        )
+
                 async with httpx.AsyncClient(
                     transport=self.config.http_transport,
                     follow_redirects=False,
@@ -255,12 +260,24 @@ class BilateralTransportService:
                         "POST",
                         peer.endpoint,
                         content=signed_req.canonical_bytes(),
-                        headers={"Content-Type": "application/json", "Accept": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "Accept": "application/json",
+                            "Accept-Encoding": "identity",
+                        },
                     ) as http_response:
                         if http_response.status_code != 200:
                             raise BilateralTransportError(
                                 f"Bilateral counterparty rejected delivery with HTTP {http_response.status_code}"
                             )
+                        encodings = [
+                            part.strip().lower()
+                            for header_val in http_response.headers.get_list("content-encoding")
+                            for part in header_val.split(",")
+                            if part.strip()
+                        ]
+                        if any(enc != "identity" for enc in encodings):
+                            raise BilateralProtocolError("Compressed bilateral counterparty responses are unsupported")
                         content_length = http_response.headers.get("content-length")
                         if content_length is not None:
                             try:
@@ -271,12 +288,17 @@ class BilateralTransportService:
                                 ) from None
                             if declared_length < 0 or declared_length > MAX_BILATERAL_RESPONSE_BYTES:
                                 raise BilateralProtocolError("Invalid bilateral counterparty response payload")
-                        chunks = bytearray()
-                        async for chunk in http_response.aiter_bytes():
-                            if len(chunks) + len(chunk) > MAX_BILATERAL_RESPONSE_BYTES:
+                        if http_response.is_stream_consumed:
+                            response_body = http_response.content
+                            if len(response_body) > MAX_BILATERAL_RESPONSE_BYTES:
                                 raise BilateralProtocolError("Invalid bilateral counterparty response payload")
-                            chunks.extend(chunk)
-                        response_body = bytes(chunks)
+                        else:
+                            chunks = bytearray()
+                            async for chunk in http_response.aiter_raw():
+                                if len(chunks) + len(chunk) > MAX_BILATERAL_RESPONSE_BYTES:
+                                    raise BilateralProtocolError("Invalid bilateral counterparty response payload")
+                                chunks.extend(chunk)
+                            response_body = bytes(chunks)
         except (httpx.HTTPError, TimeoutError) as exc:
             raise BilateralTransportError("Bilateral counterparty HTTP delivery failed") from exc
 
