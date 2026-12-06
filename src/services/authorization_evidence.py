@@ -4,9 +4,9 @@ import base64
 import hashlib
 
 from src.protocol.canonical import canonical_bytes, record_digest
-from src.protocol.root_snapshot import root_scope_id
 from src.prover.history_status import status_registry_id
 from src.services.policy_activation import activation_scope
+from src.services.quorum_roots import root_record_locator
 
 
 async def retain_authorization_evidence(tx, *, inputs, verifier, credential_id, fact_ids, policy, now):
@@ -17,20 +17,24 @@ async def retain_authorization_evidence(tx, *, inputs, verifier, credential_id, 
     """
     references = []
     enrollment = None
+    root_revisions = {
+        root_record_locator(inputs[name]): inputs[name].snapshot.revision
+        for name in ("issuance", "issuers", "sanctions")
+    }
     selected = [
         ("credential", credential_id),
         ("policy", policy.digest),
         ("policy-activation", activation_scope(policy)),
-        *(
-            (inputs[name].snapshot.kind, root_scope_id(inputs[name].snapshot))
-            for name in ("issuance", "issuers", "sanctions")
-        ),
+        *(root_record_locator(inputs[name]) for name in ("issuance", "issuers", "sanctions")),
         *(("fact-evidence", identity) for identity in fact_ids),
     ]
     for kind, identity in selected:
         row = await tx.read(kind, identity)
         if row is None:
             raise ValueError("Required authorization evidence is unavailable")
+        expected_rev = root_revisions.get((kind, identity))
+        if expected_rev is not None and row.revision != expected_rev:
+            raise ValueError("Retained root revision differs from verified authorization approval")
         if kind == "credential":
             enrollment = row.value
         references.append(

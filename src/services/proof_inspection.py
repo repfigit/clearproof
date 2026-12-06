@@ -9,7 +9,7 @@ from src.policy.fact_approval import FactTrustStore
 from src.policy.model import PolicyTrustError, PolicyTrustStore
 from src.protocol.canonical import canonical_bytes
 from src.protocol.root_quorum import QuorumAttestedRoot
-from src.protocol.root_snapshot import RootTrustError, RootTrustStore, SignedRootSnapshot, root_scope_id
+from src.protocol.root_snapshot import RootTrustError, RootTrustStore, SignedRootSnapshot
 from src.protocol.transfer import AssetRegistry, Transfer, VerificationContext
 from src.protocol.valuation_approval import SignedValuationApproval, ValuationTrustStore
 from src.prover.pilot_current import inspect_current_statement
@@ -18,12 +18,7 @@ from src.prover.pilot_verifier import PairingInspection, PilotPairingVerifier, p
 from src.services.enrollment import load_unrevoked_enrollment
 from src.services.fact_evidence import load_current_facts
 from src.services.policy_activation import activation_scope, load_active_policy
-from src.services.quorum_roots import (
-    QUORUM_HALT_KIND,
-    QUORUM_HEAD_KIND,
-    quorum_halt_record_id,
-    quorum_head_record_id,
-)
+from src.services.quorum_roots import QUORUM_HALT_KIND, quorum_halt_record_id, root_record_locator
 from src.storage.database import Database
 from src.storage.pilot import PilotStore, PilotTransaction
 from src.storage.pilot_cipher import RecordCipher
@@ -109,36 +104,26 @@ class ProofInspectionService:
         for name in ("issuance", "issuers", "sanctions"):
             configured = self._inputs[name]
             if isinstance(configured, QuorumAttestedRoot):
-                bundle = QuorumAttestedRoot.model_validate(configured)
-                snap = bundle.snapshot
-                halt = await tx.read(
-                    QUORUM_HALT_KIND,
-                    quorum_halt_record_id(snap.kind, snap.chain_id, snap.registry_address),
-                )
-                if halt is not None and halt.value.get("halted"):
-                    raise RootTrustError("Root quorum is halted after operator disagreement")
-                head = await tx.read(QUORUM_HEAD_KIND, quorum_head_record_id(snap))
-                if head is None:
-                    raise RootTrustError("Current root is not retained in this tenant")
-                retained_quorum = QuorumAttestedRoot.model_validate_json(canonical_bytes(head.value))
-                if head.revision != snap.revision or retained_quorum != bundle:
-                    raise RootTrustError("Retained root head differs from configured current approval")
+                approval: RootApproval = QuorumAttestedRoot.model_validate(configured)
             else:
-                signed = SignedRootSnapshot.model_validate(configured)
-                halt = await tx.read(
-                    QUORUM_HALT_KIND,
-                    quorum_halt_record_id(
-                        signed.snapshot.kind, signed.snapshot.chain_id, signed.snapshot.registry_address
-                    ),
-                )
-                if halt is not None and halt.value.get("halted"):
-                    raise RootTrustError("Root quorum is halted after operator disagreement")
-                head = await tx.read(signed.snapshot.kind, root_scope_id(signed.snapshot))
-                if head is None:
-                    raise RootTrustError("Current root is not retained in this tenant")
+                approval = SignedRootSnapshot.model_validate(configured)
+            snap = approval.snapshot
+            halt = await tx.read(
+                QUORUM_HALT_KIND,
+                quorum_halt_record_id(snap.kind, snap.chain_id, snap.registry_address, issuer_did=snap.issuer_did),
+            )
+            if halt is not None and halt.value.get("halted"):
+                raise RootTrustError("Root quorum is halted after operator disagreement")
+            record_kind, record_id = root_record_locator(approval)
+            head = await tx.read(record_kind, record_id)
+            if head is None:
+                raise RootTrustError("Current root is not retained in this tenant")
+            if isinstance(approval, QuorumAttestedRoot):
+                retained: RootApproval = QuorumAttestedRoot.model_validate_json(canonical_bytes(head.value))
+            else:
                 retained = SignedRootSnapshot.model_validate(head.value)
-                if head.revision != signed.snapshot.revision or retained != signed:
-                    raise RootTrustError("Retained root head differs from configured current approval")
+            if head.revision != snap.revision or retained != approval:
+                raise RootTrustError("Retained root head differs from configured current approval")
         return credential
 
     async def evaluate(

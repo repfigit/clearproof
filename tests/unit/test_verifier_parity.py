@@ -63,6 +63,19 @@ def test_parity_quorum_reconciliation_and_expiry_boundaries():
     with pytest.raises(QuorumDisagreementError):
         reconcile_quorum_candidates((bundle_a, bundle_b), policy, now=q["valid_now"])
 
+    # Mixed revision or mixed issuer scope MUST fail as QuorumError (NOT QuorumDisagreementError)
+    bundle_rev2 = QuorumAttestedRoot.model_validate_json(json.dumps(q["bundle_a_rev2"]))
+    with pytest.raises(QuorumError) as rev_err:
+        reconcile_quorum_candidates((bundle_a, bundle_rev2), policy, now=q["valid_now"])
+    assert not isinstance(rev_err.value, QuorumDisagreementError)
+
+    iss_policy = RootQuorumPolicy.model_validate_json(json.dumps(q["issuance_policy"]))
+    bundle_ia = QuorumAttestedRoot.model_validate_json(json.dumps(q["bundle_issuer_a"]))
+    bundle_ib = QuorumAttestedRoot.model_validate_json(json.dumps(q["bundle_issuer_b"]))
+    with pytest.raises(QuorumError) as iss_err:
+        reconcile_quorum_candidates((bundle_ia, bundle_ib), iss_policy, now=q["valid_now"])
+    assert not isinstance(iss_err.value, QuorumDisagreementError)
+
 
 def test_parity_supervisor_packs():
     s = VECTORS["supervisor_packs"]

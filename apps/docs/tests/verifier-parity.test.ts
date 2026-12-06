@@ -65,6 +65,23 @@ describe('cross-language verifier parity (Browser WebCrypto)', () => {
     expect(diffRootConflict.valid).toBe(false);
     expect(diffRootConflict.reasons).toContain('quorum_disagreement');
     expect(diffRootConflict.conflicting_roots).toEqual(['111', '222']);
+
+    // Mixed revision or mixed issuer scope must reject as mixed_scope_or_revision, not quorum_disagreement
+    const mixedRev = await reconcileRootQuorumInBrowser(
+      JSON.stringify([q.bundle_a, q.bundle_a_rev2]),
+      policyJson,
+      q.valid_now,
+    );
+    expect(mixedRev.valid).toBe(false);
+    expect(mixedRev.reasons).toEqual(['mixed_scope_or_revision']);
+
+    const mixedIssuer = await reconcileRootQuorumInBrowser(
+      JSON.stringify([q.bundle_issuer_a, q.bundle_issuer_b]),
+      JSON.stringify(q.issuance_policy),
+      q.valid_now,
+    );
+    expect(mixedIssuer.valid).toBe(false);
+    expect(mixedIssuer.reasons).toEqual(['mixed_scope_or_revision']);
   });
 
   it('matches Python and Node supervisor pack verification', async () => {

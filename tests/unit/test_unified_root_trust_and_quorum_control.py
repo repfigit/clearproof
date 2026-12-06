@@ -412,3 +412,421 @@ def test_quorum_clear_halt_route_and_status_scope_filtering():
     assert client.post("/pilot/roots/quorum-clear-halt", json=body).status_code == 404
     app.state.root_quorum_policies = None
     assert client.post("/pilot/roots/quorum-clear-halt", json=body).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_authorization_evidence_and_history_statement_support_quorum_roots(current_case):
+    import base64
+    import hashlib
+
+    from eth_account import Account
+
+    from src.protocol.canonical import canonical_bytes
+    from src.protocol.enrollment import EnrollmentConsent
+    from src.protocol.root_quorum import verify_root_quorum
+    from src.protocol.root_snapshot import root_scope_id
+    from src.prover.history_statement import HistoryStatementTrust, reconstruct_history_statement
+    from src.services.authorization_evidence import retain_authorization_evidence
+    from src.services.policy_activation import activation_scope
+    from src.services.quorum_roots import root_record_locator
+
+    case = current_case
+    base_sanctions: RootSnapshot = case["sanctions"].snapshot
+    q_policy, q_keys = _make_quorum_policy(
+        base_sanctions.tenant_id,
+        "sanctions-root",
+        chain_id=base_sanctions.chain_id,
+        registry_address=base_sanctions.registry_address,
+        not_before=base_sanctions.issued_at - 10,
+        not_after=base_sanctions.expires_at + 100,
+    )
+    q_snap = base_sanctions.model_copy(update={"key_id": root_key_id(q_keys[0].public_key().public_bytes_raw())})
+    q_bundle = _quorum_bundle(q_snap, q_keys)
+
+    # verify_root_quorum review clock validation
+    with pytest.raises(QuorumError, match="review clock"):
+        verify_root_quorum(q_bundle, q_policy, now=case["now"], verified_at=case["now"] - 1)
+
+    updated_pins = CurrentRootPins.model_validate({**case["root_pins"].model_dump(), "sanctions_digest": q_snap.digest})
+    updated_ctx = type(case["context"]).model_validate(
+        {**case["context"].model_dump(), "sanctions_snapshot_digest": q_snap.digest}
+    )
+    unified_trust = RootTrustStore(list(case["root_trust"]._authorities), quorum_policies=[q_policy])
+
+    # Sign an enrollment consent matching case["credential"]
+    wallet_acct = Account.from_key(bytes([42]) * 32)
+    cred = type(case["credential"]).model_validate(
+        {**case["credential"].model_dump(), "subject_wallet": wallet_acct.address.lower()}
+    )
+    transfer = type(case["transfer"]).model_validate(
+        {
+            **case["transfer"].model_dump(),
+            "originator": {**case["transfer"].originator.model_dump(), "wallet": wallet_acct.address.lower()},
+        }
+    )
+    updated_ctx = type(updated_ctx).model_validate({**updated_ctx.model_dump(), "transfer_digest": transfer.digest})
+    consent = EnrollmentConsent(
+        credential=cred,
+        chain_id=updated_pins.chain_id,
+        registry_address=updated_pins.registry_address,
+        consent_expires_at=cred.issued_at + 300,
+    )
+    wallet_sig = wallet_acct.sign_message(consent.signing_message()).signature.hex()
+    if not wallet_sig.startswith("0x"):
+        wallet_sig = "0x" + wallet_sig
+    enrollment_record = {
+        "schema_version": "clearproof-enrolled-credential-v1",
+        "consent": consent.model_dump(mode="json"),
+        "signature": wallet_sig,
+        "credential_commitment": cred.commitment,
+        "accepted_at": case["now"] - 5,
+    }
+
+    policy = case["policy_trust"].for_transfer(transfer, updated_ctx, tenant_id=updated_pins.tenant_id, now=case["now"])
+    principal = Principal(
+        tenant_id=updated_pins.tenant_id,
+        actor_id="op-1",
+        roles=("proof:generate", "proof:consume", "evidence:decrypt"),
+    )
+    inputs = {
+        "transfer": transfer,
+        "context": updated_ctx,
+        "registry": case["registry"],
+        "policy_trust": case["policy_trust"],
+        "valuation_approval": case["valuation_approval"],
+        "valuation_trust": case["valuation_trust"],
+        "root_trust": unified_trust,
+        "root_pins": updated_pins,
+        "issuance": case["issuance"],
+        "issuers": case["issuers"],
+        "sanctions": q_bundle,
+    }
+
+    q_kind, q_id = root_record_locator(q_bundle)
+    assert q_kind == QUORUM_HEAD_KIND
+    store = _FakePilotStore(
+        principal,
+        initial={
+            ("credential", cred.credential_nonce): (1, enrollment_record),
+            ("policy", policy.digest): (1, policy.model_dump(mode="json")),
+            ("policy-activation", activation_scope(policy)): (1, {"policy_digest": policy.digest}),
+            ("issuance-root", root_scope_id(case["issuance"].snapshot)): (
+                case["issuance"].snapshot.revision,
+                case["issuance"].model_dump(mode="json"),
+            ),
+            ("issuer-root", root_scope_id(case["issuers"].snapshot)): (
+                case["issuers"].snapshot.revision,
+                case["issuers"].model_dump(mode="json"),
+            ),
+            (q_kind, q_id): (q_snap.revision, q_bundle.model_dump(mode="json")),
+        },
+    )
+    verifier = SimpleNamespace(artifacts=case["artifacts"], bundle=b"SYNTHETIC-RUNTIME")
+
+    async with store.transaction() as tx:
+        evidence_id = await retain_authorization_evidence(
+            tx,
+            inputs=inputs,
+            verifier=verifier,
+            credential_id=cred.credential_nonce,
+            fact_ids=(),
+            policy=policy,
+            now=case["now"],
+        )
+    manifest = store.records[("authorization-evidence", evidence_id)][1]
+    assert any(ref["kind"] == QUORUM_HEAD_KIND and ref["record_id"] == q_id for ref in manifest["records"])
+
+    # Revision mismatch in retained root slot fails closed
+    store.records[(q_kind, q_id)] = (q_snap.revision + 1, q_bundle.model_dump(mode="json"))
+    async with store.transaction() as tx:
+        with pytest.raises(ValueError, match="revision differs"):
+            await retain_authorization_evidence(
+                tx,
+                inputs=inputs,
+                verifier=verifier,
+                credential_id=cred.credential_nonce,
+                fact_ids=(),
+                policy=policy,
+                now=case["now"],
+            )
+
+    # Historical reconstruction supports quorum-attested root records
+    store.records[(q_kind, q_id)] = (q_snap.revision, q_bundle.model_dump(mode="json"))
+    bundle = {
+        "proof": {
+            "credential_id": cred.credential_nonce,
+            "transfer": transfer.model_dump(mode="json"),
+            "context": updated_ctx.model_dump(mode="json"),
+        },
+        "receipt": {"authorized_at": case["now"]},
+        "records": [
+            {
+                "kind": ref["kind"],
+                "record_id": ref["record_id"],
+                "value": store.records[(ref["kind"], ref["record_id"])][1],
+            }
+            for ref in manifest["records"]
+        ],
+        "configuration_base64": {
+            "asset_registry": base64.b64encode(
+                canonical_bytes([a.model_dump(mode="json") for a in case["registry"].definitions])
+            ).decode("ascii"),
+            "valuation_approval": base64.b64encode(
+                canonical_bytes(case["valuation_approval"].model_dump(mode="json"))
+            ).decode("ascii"),
+            "root_pins": base64.b64encode(canonical_bytes(updated_pins.model_dump(mode="json"))).decode("ascii"),
+        },
+    }
+    signals = list(case["signals"])
+    signals[2] = q_snap.root
+    hist_trust = HistoryStatementTrust(
+        policy_trust=case["policy_trust"],
+        valuation_trust=case["valuation_trust"],
+        root_trust=unified_trust,
+        root_pins=updated_pins,
+    )
+    reconstructed = reconstruct_history_statement(bundle, verifier, hist_trust, signals, verified_at=case["now"] + 5)
+    assert reconstructed[2] == q_snap.root
+
+    # Missing quorum policy during historical review fails closed
+    single_only_trust = HistoryStatementTrust(
+        policy_trust=case["policy_trust"],
+        valuation_trust=case["valuation_trust"],
+        root_trust=case["root_trust"],
+        root_pins=updated_pins,
+    )
+    with pytest.raises(ValueError, match="Missing root quorum policy"):
+        reconstruct_history_statement(bundle, verifier, single_only_trust, signals, verified_at=case["now"] + 5)
+
+    # Missing captured root source fails closed
+    empty_roots_bundle = {**bundle, "records": [r for r in bundle["records"] if r["kind"] != QUORUM_HEAD_KIND]}
+    with pytest.raises(ValueError, match="Expected exact captured source record"):
+        reconstruct_history_statement(empty_roots_bundle, verifier, hist_trust, signals, verified_at=case["now"] + 5)
+    assert hashlib.sha256(b"ok").hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_issuance_scoping_resolved_replay_protection_and_status_pagination():
+    from fastapi import HTTPException
+
+    from src.storage.pilot import RecordConflict
+
+    # 1. Issuance-root quorum enforces require_issuer BEFORE any halt side effect + issuer-scoped halt
+    iss_policy, iss_keys = _make_quorum_policy(
+        "vasp-a",
+        "issuance-root",
+        chain_id=11155111,
+        registry_address="0x" + "1" * 40,
+        not_before=500,
+        not_after=5000,
+        issuer_dids=("did:web:issuer-a.example", "did:web:issuer-b.example"),
+    )
+    scoped_admin = Principal(
+        tenant_id="vasp-a",
+        actor_id="issuer-a-admin",
+        roles=("tenant:admin", "credential:issue", "evidence:decrypt"),
+        issuer_dids=("did:web:issuer-a.example",),
+    )
+    full_admin = Principal(
+        tenant_id="vasp-a",
+        actor_id="all-issuers-admin",
+        roles=("tenant:admin", "credential:issue", "evidence:read", "evidence:decrypt"),
+        issuer_dids=("did:web:issuer-a.example", "did:web:issuer-b.example"),
+    )
+
+    def iss_snap(issuer_did: str, root: str) -> RootSnapshot:
+        return RootSnapshot(
+            tenant_id="vasp-a",
+            chain_id=11155111,
+            registry_address="0x" + "1" * 40,
+            kind="issuance-root",
+            issuer_did=issuer_did,
+            revision=1,
+            root=root,
+            tree_depth=32,
+            source_digest="a" * 64,
+            issued_at=1000,
+            expires_at=2000,
+            key_id=iss_policy.authorities[0].key_id,
+        )
+
+    b_a1 = _quorum_bundle(iss_snap("did:web:issuer-a.example", "101"), iss_keys)
+    b_a2 = _quorum_bundle(iss_snap("did:web:issuer-a.example", "102"), [iss_keys[1], iss_keys[2]])
+    b_b1 = _quorum_bundle(iss_snap("did:web:issuer-b.example", "201"), iss_keys)
+    b_b2 = _quorum_bundle(iss_snap("did:web:issuer-b.example", "202"), [iss_keys[1], iss_keys[2]])
+
+    shared_records: dict = {}
+    svc_scoped = QuorumRootService(MagicMock(), _cipher(), scoped_admin, iss_policy)
+    svc_scoped._store = _FakePilotStore(scoped_admin, initial=shared_records)
+    svc_scoped._store.records = shared_records
+
+    # Scoped admin cannot halt issuer-b (403 BEFORE halt write!)
+    with pytest.raises(HTTPException) as exc_403:
+        await svc_scoped.publish(QuorumPublishRequest(candidates=(b_b1, b_b2), idempotency_key="unauth-halt"), now=1010)
+    assert exc_403.value.status_code == 403
+    assert not shared_records
+
+    # Wrong kind candidate in issuance-root service rejected before halt
+    wrong_kind_snap = RootSnapshot(
+        tenant_id="vasp-a",
+        chain_id=11155111,
+        registry_address="0x" + "1" * 40,
+        kind="sanctions-root",
+        revision=1,
+        root="999",
+        tree_depth=20,
+        source_digest="a" * 64,
+        issued_at=1000,
+        expires_at=2000,
+        key_id=iss_policy.authorities[0].key_id,
+    )
+    with pytest.raises(QuorumError, match="canonical issuer identity"):
+        await svc_scoped.publish(
+            QuorumPublishRequest(candidates=(_quorum_bundle(wrong_kind_snap, iss_keys),), idempotency_key="wk"),
+            now=1010,
+        )
+
+    # Mixed issuers in one batch rejected without halting
+    svc_full = QuorumRootService(MagicMock(), _cipher(), full_admin, iss_policy)
+    svc_full._store = _FakePilotStore(full_admin)
+    svc_full._store.records = shared_records
+    with pytest.raises(QuorumError, match="single issuer"):
+        await svc_full.publish(QuorumPublishRequest(candidates=(b_a1, b_b1), idempotency_key="mix-iss"), now=1010)
+
+    # Disagreement on issuer-a halts issuer-a ONLY; issuer-b still publishes cleanly!
+    with pytest.raises(QuorumDisagreementError):
+        await svc_full.publish(QuorumPublishRequest(candidates=(b_a1, b_a2), idempotency_key="halt-a"), now=1010)
+    pub_b = await svc_full.publish(QuorumPublishRequest(candidates=(b_b1,), idempotency_key="pub-b"), now=1010)
+    assert pub_b["status"] == "published"
+
+    # clear_halt validation: requires issuer_did for issuance-root, printable ASCII reason
+    with pytest.raises(ValueError, match="requires issuer_did"):
+        await svc_full.clear_halt(now=1015)
+    with pytest.raises(ValueError, match="printable ASCII"):
+        await svc_full.clear_halt(now=1015, reason="bad\nnewline", issuer_did="did:web:issuer-a.example")
+
+    cleared = await svc_full.clear_halt(now=1015, reason="resolved_a", issuer_did="did:web:issuer-a.example")
+    assert cleared["status"] == "cleared"
+
+    # Replaying the already-resolved in-batch conflict raises RecordConflict instead of re-halting!
+    with pytest.raises(RecordConflict, match="already resolved"):
+        await svc_full.publish(QuorumPublishRequest(candidates=(b_a1, b_a2), idempotency_key="replay-halt-a"), now=1016)
+    halt_a_id = quorum_halt_record_id("issuance-root", 11155111, "0x" + "1" * 40, issuer_did="did:web:issuer-a.example")
+    assert shared_records[(QUORUM_HALT_KIND, halt_a_id)][1]["halted"] is False
+
+    # Post-publication conflict -> clear -> replaying that same resolved candidate raises RecordConflict (no re-halt!)
+    with pytest.raises(QuorumDisagreementError):
+        await svc_full.publish(QuorumPublishRequest(candidates=(b_b2,), idempotency_key="post-halt-b"), now=1017)
+    await svc_full.clear_halt(now=1018, reason="resolved_b", issuer_did="did:web:issuer-b.example")
+    with pytest.raises(RecordConflict, match="already resolved"):
+        await svc_full.publish(QuorumPublishRequest(candidates=(b_b2,), idempotency_key="replay-post-b"), now=1019)
+
+    # Non-issuance clear_halt rejects issuer_did
+    s_policy, _ = _make_quorum_policy(
+        "vasp-a",
+        "sanctions-root",
+        chain_id=11155111,
+        registry_address="0x" + "1" * 40,
+        not_before=500,
+        not_after=5000,
+    )
+    svc_s = QuorumRootService(MagicMock(), _cipher(), full_admin, s_policy)
+    with pytest.raises(ValueError, match="only valid"):
+        await svc_s.clear_halt(now=1020, issuer_did="did:web:issuer-a.example")
+
+    # Route validation: non-ASCII reason / missing issuer_did for issuance-root / extra issuer_did for sanctions -> 422
+    # And status pagination handles >256 records + issuance-root per-head halted flag
+    app = FastAPI()
+    app.state.root_quorum_policies = {
+        ("vasp-a", "issuance-root"): iss_policy,
+        ("vasp-a", "sanctions-root"): s_policy,
+    }
+    app.state.db = SimpleNamespace(is_ready=True)
+    app.state.record_cipher = _cipher()
+    app.dependency_overrides[TenantPrincipalDependency] = lambda: full_admin
+    app.dependency_overrides[quorum_route.pilot_quorum_limiter] = lambda: None
+    app.include_router(quorum_route.router)
+    client = TestClient(app)
+
+    assert (
+        client.post("/pilot/roots/quorum-clear-halt", json={"kind": "sanctions-root", "reason": "bad\x00"}).status_code
+        == 422
+    )
+    assert client.post("/pilot/roots/quorum-clear-halt", json={"kind": "issuance-root"}).status_code == 422
+    assert (
+        client.post(
+            "/pilot/roots/quorum-clear-halt",
+            json={"kind": "sanctions-root", "issuer_did": "did:web:issuer-a.example"},
+        ).status_code
+        == 422
+    )
+    with patch.object(
+        QuorumRootService,
+        "clear_halt",
+        new=AsyncMock(return_value={"status": "not_halted", "kind": "issuance-root"}),
+    ):
+        assert (
+            client.post(
+                "/pilot/roots/quorum-clear-halt",
+                json={"kind": "issuance-root", "issuer_did": "did:web:issuer-a.example", "reason": "checked"},
+            ).status_code
+            == 200
+        )
+
+    # Seed >256 dummy root-quorum records so status pagination fetches a second page and finds our issuance head
+    paginated_records = dict(shared_records)
+    for i in range(260):
+        paginated_records[(QUORUM_HEAD_KIND, f"{i:064x}")] = (
+            1,
+            {"snapshot": {"kind": "issuer-root", "chain_id": 1, "registry_address": "0x" + "2" * 40, "root": "1"}},
+        )
+    paginated_store = _FakePilotStore(full_admin, initial=paginated_records)
+    with patch.object(quorum_route, "PilotStore", return_value=paginated_store):
+        st = client.get("/pilot/roots/quorum-status")
+        assert st.status_code == 200
+        iss_status = next(p for p in st.json()["policies"] if p["kind"] == "issuance-root")
+        assert len(iss_status["heads"]) == 1
+        assert iss_status["heads"][0]["issuer_did"] == "did:web:issuer-b.example"
+        assert iss_status["heads"][0]["halted"] is False
+
+    # Bounded page ceiling terminates cleanly when store exceeds _MAX_STATUS_PAGES * 256
+    with (
+        patch.object(quorum_route, "_MAX_STATUS_PAGES", 1),
+        patch.object(quorum_route, "PilotStore", return_value=paginated_store),
+    ):
+        assert client.get("/pilot/roots/quorum-status").status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_probe_database_readiness_preserves_connectivity_on_migration_query_failure():
+    import contextlib
+
+    from src.storage.database import probe_database_readiness
+
+    calls = 0
+
+    async def execute(sql, *args):
+        nonlocal calls
+        calls += 1
+        if "schema_migrations" in sql:
+            raise RuntimeError("relation schema_migrations does not exist")
+
+    cur = SimpleNamespace(execute=AsyncMock(side_effect=execute), fetchone=AsyncMock(return_value=(1,)))
+
+    @contextlib.asynccontextmanager
+    async def cursor():
+        yield cur
+
+    @contextlib.asynccontextmanager
+    async def transaction():
+        yield
+
+    conn = SimpleNamespace(cursor=cursor, transaction=transaction)
+
+    @contextlib.asynccontextmanager
+    async def connection():
+        yield conn
+
+    db = SimpleNamespace(connection=connection)
+    db_ok, mig_ok = await probe_database_readiness(db, expected_version=35)
+    assert db_ok is True and mig_ok is False

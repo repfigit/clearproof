@@ -263,16 +263,25 @@ class Database:
 
 
 async def probe_database_readiness(db, expected_version: int = SCHEMA_VERSION) -> tuple[bool, bool]:
-    """Run a bounded, read-only database connectivity and schema-history probe."""
-    async with db.connection() as conn, conn.transaction(), conn.cursor() as cur:
-        await cur.execute("SET TRANSACTION READ ONLY")
-        await cur.execute("SET LOCAL statement_timeout = '1500ms'")
-        await cur.execute("SELECT 1")
-        if await cur.fetchone() != (1,):
-            raise ValueError("Database probe failed")
-        await cur.execute(
-            "SELECT version FROM schema_migrations ORDER BY version LIMIT %s",
-            (expected_version + 1,),
-        )
-        migration_ok = await cur.fetchall() == [(n,) for n in range(1, expected_version + 1)]
-    return True, migration_ok
+    """Run a bounded, read-only database connectivity and schema-history probe.
+
+    Preserves ``database=True`` when connectivity succeeds (``SELECT 1``) even if
+    the subsequent ``schema_migrations`` query fails.
+    """
+    database_ok = False
+    try:
+        async with db.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            await cur.execute("SET TRANSACTION READ ONLY")
+            await cur.execute("SET LOCAL statement_timeout = '1500ms'")
+            await cur.execute("SELECT 1")
+            if await cur.fetchone() != (1,):
+                return False, False
+            database_ok = True
+            await cur.execute(
+                "SELECT version FROM schema_migrations ORDER BY version LIMIT %s",
+                (expected_version + 1,),
+            )
+            migration_ok = await cur.fetchall() == [(n,) for n in range(1, expected_version + 1)]
+        return True, migration_ok
+    except Exception:
+        return database_ok, False

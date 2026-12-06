@@ -55,6 +55,22 @@ describe('cross-language verifier parity (Node SDK)', () => {
     expect(diffRootConflict.valid).toBe(false);
     expect(diffRootConflict.reasons).toContain('quorum_disagreement');
     expect(diffRootConflict.conflictingRoots).toEqual(['111', '222']);
+
+    // Mixed revision or mixed issuer scope must reject as mixed_scope_or_revision, not quorum_disagreement
+    const mixedRev = reconcileRootQuorumOffline([q.bundle_a, q.bundle_a_rev2], q.policy, q.valid_now);
+    expect(mixedRev).toEqual({ valid: false, root: null, conflictingRoots: [], reasons: ['mixed_scope_or_revision'] });
+
+    const mixedIssuer = reconcileRootQuorumOffline(
+      [q.bundle_issuer_a, q.bundle_issuer_b],
+      q.issuance_policy,
+      q.valid_now,
+    );
+    expect(mixedIssuer).toEqual({
+      valid: false,
+      root: null,
+      conflictingRoots: [],
+      reasons: ['mixed_scope_or_revision'],
+    });
   });
 
   it('matches Python supervisor pack verification including forged redacted entry and hex case', () => {

@@ -269,6 +269,7 @@ export async function reconcileRootQuorumInBrowser(
   if (!Array.isArray(bundles) || bundles.length === 0) {
     return done(false, 0, parsedPolicy.threshold, null, [], ['empty_bundles']);
   }
+  const slots = new Set<string>();
   const digests = new Set<string>();
   const roots = new Set<string>();
   let minSigners = Number.MAX_SAFE_INTEGER;
@@ -277,9 +278,16 @@ export async function reconcileRootQuorumInBrowser(
     if (!res.valid || res.root === null || res.snapshotDigest === null) {
       return done(false, res.validSigners, parsedPolicy.threshold, null, [], res.reasons);
     }
+    const snap = (bundle as { snapshot: Record<string, unknown> }).snapshot;
+    slots.add(
+      `${snap.kind}|${snap.chain_id}|${snap.registry_address}|${typeof snap.issuer_did === 'string' ? snap.issuer_did : ''}|${snap.revision}`,
+    );
     digests.add(res.snapshotDigest);
     roots.add(res.root);
     minSigners = Math.min(minSigners, res.validSigners);
+  }
+  if (slots.size > 1) {
+    return done(false, minSigners, parsedPolicy.threshold, null, [], ['mixed_scope_or_revision']);
   }
   if (digests.size > 1) {
     return done(false, minSigners, parsedPolicy.threshold, null, [...roots].sort(), ['quorum_disagreement']);

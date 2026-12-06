@@ -5,13 +5,14 @@ from __future__ import annotations
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from src.api.config import require_record_cipher
 from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_quorum_limiter
 from src.api.request_body import read_private_body
 from src.auth.principal import Principal
+from src.protocol.discovery_profile import parse_target
 from src.protocol.root_quorum import QuorumDisagreementError, QuorumError, RootQuorumPolicy
 from src.protocol.root_snapshot import RootKind
 from src.protocol.transfer import Record
@@ -32,13 +33,26 @@ router = APIRouter(
 )
 
 
+_MAX_STATUS_PAGES = 16
+
+
 def quorum_time() -> int:
     return int(time.time())
 
 
 class QuorumClearHaltBody(Record):
     kind: RootKind
-    reason: str = Field(default="admin_cleared", min_length=1, max_length=256)
+    reason: str = Field(default="admin_cleared", min_length=1, max_length=256, pattern=r"^[\x20-\x7e]{1,256}$")
+    issuer_did: str | None = Field(default=None, max_length=512)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if self.kind == "issuance-root":
+            if self.issuer_did is None or parse_target(self.issuer_did).did != self.issuer_did:
+                raise ValueError("Clearing an issuance-root halt requires canonical issuer_did")
+        elif self.issuer_did is not None:
+            raise ValueError("issuer_did is only valid for issuance-root halts")
+        return self
 
 
 @router.post(
@@ -130,7 +144,7 @@ async def quorum_clear_halt(
         raise HTTPException(status_code=503, detail="Pilot encryption configuration is unavailable") from None
 
     service = QuorumRootService(db, cipher, principal, policy)
-    return await service.clear_halt(now=quorum_time(), reason=body.reason)
+    return await service.clear_halt(now=quorum_time(), reason=body.reason, issuer_did=body.issuer_did)
 
 
 @router.get(
@@ -165,13 +179,18 @@ async def quorum_status(
     store = PilotStore(db, cipher, principal)
     statuses = []
     async with store.transaction() as tx:
-        quorum_ids = await tx.record_ids(QUORUM_HEAD_KIND, limit=64)
         quorum_rows = []
-        for record_id in quorum_ids:
-            row = await tx.read(QUORUM_HEAD_KIND, record_id)
-            if row is None:  # pragma: no cover
-                continue
-            quorum_rows.append((record_id, row))
+        cursor: str | None = None
+        for _ in range(_MAX_STATUS_PAGES):
+            page = await tx.record_ids(QUORUM_HEAD_KIND, after=cursor, limit=256)
+            for record_id in page:
+                row = await tx.read(QUORUM_HEAD_KIND, record_id)
+                if row is None:  # pragma: no cover
+                    continue
+                quorum_rows.append((record_id, row))
+            if len(page) < 256:
+                break
+            cursor = page[-1]
         for policy in tenant_policies:
             heads = []
             for record_id, row in quorum_rows:
@@ -182,15 +201,26 @@ async def quorum_status(
                     or snap.get("registry_address") != policy.registry_address
                 ):
                     continue
-                heads.append(
-                    {
-                        "record_id": record_id,
-                        "revision": row.revision,
-                        "root": snap.get("root"),
-                        "issued_at": snap.get("issued_at"),
-                        "expires_at": snap.get("expires_at"),
-                    }
-                )
+                head_entry = {
+                    "record_id": record_id,
+                    "revision": row.revision,
+                    "root": snap.get("root"),
+                    "issued_at": snap.get("issued_at"),
+                    "expires_at": snap.get("expires_at"),
+                }
+                if policy.kind == "issuance-root":
+                    issuer_halt = await tx.read(
+                        QUORUM_HALT_KIND,
+                        quorum_halt_record_id(
+                            policy.kind,
+                            policy.chain_id,
+                            policy.registry_address,
+                            issuer_did=snap.get("issuer_did"),
+                        ),
+                    )
+                    head_entry["issuer_did"] = snap.get("issuer_did")
+                    head_entry["halted"] = bool(issuer_halt is not None and issuer_halt.value.get("halted"))
+                heads.append(head_entry)
             halt_row = await tx.read(
                 QUORUM_HALT_KIND, quorum_halt_record_id(policy.kind, policy.chain_id, policy.registry_address)
             )
@@ -202,7 +232,9 @@ async def quorum_status(
                     "threshold": policy.threshold,
                     "operator_count": len(policy.authorities),
                     "max_staleness_seconds": policy.max_staleness_seconds,
-                    "halted": bool(halt_row is not None and halt_row.value.get("halted")),
+                    "halted": bool(
+                        (halt_row is not None and halt_row.value.get("halted")) or any(h.get("halted") for h in heads)
+                    ),
                     "heads": heads,
                 }
             )

@@ -222,6 +222,7 @@ export function reconcileRootQuorumOffline(
   if (!Array.isArray(bundles) || bundles.length === 0) {
     return { valid: false, root: null, conflictingRoots: [], reasons: ['empty_bundles'] };
   }
+  const slots = new Set<string>();
   const digests = new Set<string>();
   const roots = new Set<string>();
   for (const bundle of bundles) {
@@ -230,8 +231,19 @@ export function reconcileRootQuorumOffline(
       return { valid: false, root: null, conflictingRoots: [], reasons: res.reasons };
     }
     const snap = (bundle as { snapshot: Record<string, unknown> }).snapshot;
+    slots.add(
+      `${snap.kind}|${snap.chain_id}|${snap.registry_address}|${typeof snap.issuer_did === 'string' ? snap.issuer_did : ''}|${snap.revision}`,
+    );
     digests.add(recordDigest('clearproof/root-snapshot/v1', snap));
     roots.add(res.root);
+  }
+  if (slots.size > 1) {
+    return {
+      valid: false,
+      root: null,
+      conflictingRoots: [],
+      reasons: ['mixed_scope_or_revision'],
+    };
   }
   if (digests.size > 1) {
     return {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import Field
@@ -15,7 +16,7 @@ from src.protocol.root_quorum import (
     RootQuorumPolicy,
     reconcile_quorum_candidates,
 )
-from src.protocol.root_snapshot import RootSnapshot, root_scope_id
+from src.protocol.root_snapshot import RootSnapshot, SignedRootSnapshot, root_scope_id
 from src.protocol.transfer import OpaqueId, Record
 from src.storage.database import Database
 from src.storage.pilot import PilotStore, RecordConflict
@@ -23,14 +24,29 @@ from src.storage.pilot_cipher import RecordCipher
 
 QUORUM_HEAD_KIND = "root-quorum"
 QUORUM_HALT_KIND = "root-quorum-halt"
+_PRINTABLE_ASCII_RE = re.compile(r"^[\x20-\x7e]{1,256}$")
 
 
-def quorum_halt_record_id(kind: str, chain_id: int, registry_address: str) -> str:
-    """Canonical 64-hex storage key for a tenant's quorum disagreement halt flag."""
-    return record_digest(
-        "clearproof/root-quorum-halt/v1",
-        {"kind": kind, "chain_id": chain_id, "registry_address": registry_address.lower()},
-    )
+def quorum_halt_record_id(
+    kind: str,
+    chain_id: int,
+    registry_address: str,
+    *,
+    issuer_did: str | None = None,
+) -> str:
+    """Canonical 64-hex storage key for a tenant's quorum disagreement halt flag.
+
+    For ``issuance-root``, halts are scoped per ``issuer_did`` so an operator
+    disagreement for one issuer never blocks unrelated issuers.
+    """
+    payload: dict[str, Any] = {
+        "kind": kind,
+        "chain_id": chain_id,
+        "registry_address": registry_address.lower(),
+    }
+    if issuer_did is not None:
+        payload["issuer_did"] = issuer_did
+    return record_digest("clearproof/root-quorum-halt/v1", payload)
 
 
 def quorum_head_record_id(snapshot: RootSnapshot) -> str:
@@ -41,15 +57,16 @@ def quorum_head_record_id(snapshot: RootSnapshot) -> str:
     )
 
 
+def root_record_locator(approval: SignedRootSnapshot | QuorumAttestedRoot) -> tuple[str, str]:
+    """Single authority mapping a root approval to its ``pilot_records`` ``(kind, record_id)`` slot."""
+    if isinstance(approval, QuorumAttestedRoot):
+        return QUORUM_HEAD_KIND, quorum_head_record_id(approval.snapshot)
+    return approval.snapshot.kind, root_scope_id(approval.snapshot)
+
+
 class QuorumPublishRequest(Record):
     candidates: tuple[QuorumAttestedRoot, ...] = Field(min_length=1, max_length=16)
     idempotency_key: OpaqueId
-
-
-class _PostPublicationConflict(Exception):
-    def __init__(self, conflicting_roots: tuple[str, ...]):
-        super().__init__("Post-publication root quorum conflict at an already-published revision")
-        self.conflicting_roots = conflicting_roots
 
 
 class QuorumRootService:
@@ -68,50 +85,97 @@ class QuorumRootService:
             raise QuorumError("Quorum policy tenant differs from authenticated principal")
         self._store = PilotStore(db, cipher, self._principal)
 
-    def _halt_id(self) -> str:
-        return quorum_halt_record_id(self._policy.kind, self._policy.chain_id, self._policy.registry_address)
+    def _halt_id(self, *, issuer_did: str | None = None) -> str:
+        return quorum_halt_record_id(
+            self._policy.kind,
+            self._policy.chain_id,
+            self._policy.registry_address,
+            issuer_did=issuer_did,
+        )
 
-    async def _record_disagreement_halt(self, conflicting_roots: tuple[str, ...], *, now: int) -> None:
-        halt_id = self._halt_id()
-        async with self._store.transaction() as tx:
-            existing_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
-            await tx.put(
-                QUORUM_HALT_KIND,
-                halt_id,
-                {
-                    "halted": True,
-                    "kind": self._policy.kind,
-                    "halted_at": now,
-                    "conflicting_roots": list(conflicting_roots),
-                },
-                expected_revision=existing_halt.revision if existing_halt else None,
-            )
-            await tx.append_worm_audit(
-                event_type="root_quorum_disagreement_halt",
-                transfer_ref=f"{self._policy.kind}:{self._policy.chain_id}",
-                occurred_at=now,
-                metadata={
-                    "kind": self._policy.kind,
-                    "conflicting_root_count": len(conflicting_roots),
-                    "conflicting_roots": list(conflicting_roots),
-                },
-            )
+    async def _write_disagreement_halt_on_tx(
+        self,
+        tx,
+        *,
+        halt_id: str,
+        existing_halt,
+        conflicting_roots: tuple[str, ...],
+        conflicting_digests: tuple[str, ...],
+        revision: int | None,
+        issuer_did: str | None,
+        now: int,
+    ) -> None:
+        prior_resolved = list(existing_halt.value.get("resolved_digests", ())) if existing_halt is not None else []
+        payload: dict[str, Any] = {
+            "halted": True,
+            "kind": self._policy.kind,
+            "halted_at": now,
+            "revision": revision,
+            "conflicting_roots": list(conflicting_roots),
+            "conflicting_digests": list(conflicting_digests),
+            "resolved_digests": prior_resolved,
+        }
+        if issuer_did is not None:
+            payload["issuer_did"] = issuer_did
+        await tx.put(
+            QUORUM_HALT_KIND,
+            halt_id,
+            payload,
+            expected_revision=existing_halt.revision if existing_halt else None,
+        )
+        await tx.append_worm_audit(
+            event_type="root_quorum_disagreement_halt",
+            transfer_ref=f"{self._policy.kind}:{self._policy.chain_id}",
+            occurred_at=now,
+            metadata={
+                "kind": self._policy.kind,
+                "conflicting_root_count": len(conflicting_roots),
+                "conflicting_roots": list(conflicting_roots),
+            },
+        )
 
-    async def clear_halt(self, *, now: int, reason: str = "admin_cleared") -> dict[str, Any]:
-        """Clear a durable quorum disagreement halt after operator investigation."""
+    async def clear_halt(
+        self,
+        *,
+        now: int,
+        reason: str = "admin_cleared",
+        issuer_did: str | None = None,
+    ) -> dict[str, Any]:
+        """Clear a durable quorum disagreement halt and mark its conflicting digests resolved."""
         self._principal.require("tenant:admin")
         self._principal.require("evidence:decrypt")
         if type(now) is not int or now < 0:
             raise ValueError("Invalid quorum halt-clear clock")
-        halt_id = self._halt_id()
+        if type(reason) is not str or not _PRINTABLE_ASCII_RE.fullmatch(reason):
+            raise ValueError("Halt clear reason must be 1-256 printable ASCII characters")
+        if self._policy.kind == "issuance-root":
+            if issuer_did is None:
+                raise ValueError("Clearing an issuance-root halt requires issuer_did")
+            self._principal.require_issuer(issuer_did)
+        elif issuer_did is not None:
+            raise ValueError("issuer_did is only valid when clearing an issuance-root halt")
+
+        halt_id = self._halt_id(issuer_did=issuer_did)
         async with self._store.transaction() as tx:
             existing = await tx.read(QUORUM_HALT_KIND, halt_id)
             if existing is None or not existing.value.get("halted"):
                 return {"status": "not_halted", "kind": self._policy.kind}
+            resolved = sorted(
+                set(existing.value.get("resolved_digests", ())) | set(existing.value.get("conflicting_digests", ()))
+            )
+            payload: dict[str, Any] = {
+                "halted": False,
+                "kind": self._policy.kind,
+                "cleared_at": now,
+                "reason": reason,
+                "resolved_digests": resolved,
+            }
+            if issuer_did is not None:
+                payload["issuer_did"] = issuer_did
             await tx.put(
                 QUORUM_HALT_KIND,
                 halt_id,
-                {"halted": False, "kind": self._policy.kind, "cleared_at": now, "reason": reason},
+                payload,
                 expected_revision=existing.revision,
             )
             await tx.append_worm_audit(
@@ -128,17 +192,43 @@ class QuorumRootService:
         request = QuorumPublishRequest.model_validate(request)
         if type(now) is not int or now < 0:
             raise ValueError("Invalid quorum publication clock")
-        halt_id = self._halt_id()
+
+        # Enforce issuer authorization on every issuance candidate BEFORE reconciliation or any halt write.
+        issuer_did: str | None = None
+        if self._policy.kind == "issuance-root":
+            issuers_seen: set[str] = set()
+            for cand in request.candidates:
+                if cand.snapshot.kind != "issuance-root" or cand.snapshot.issuer_did is None:
+                    raise QuorumError("Issuance root quorum requires canonical issuer identity")
+                self._principal.require_issuer(cand.snapshot.issuer_did)
+                issuers_seen.add(cand.snapshot.issuer_did)
+            if len(issuers_seen) > 1:
+                raise QuorumError("Quorum candidate batch must target a single issuer")
+            issuer_did = next(iter(issuers_seen))
+
+        halt_id = self._halt_id(issuer_did=issuer_did)
 
         try:
             approved = reconcile_quorum_candidates(request.candidates, self._policy, now=now)
         except QuorumDisagreementError as exc:
-            await self._record_disagreement_halt(exc.conflicting_roots, now=now)
+            async with self._store.transaction() as tx:
+                existing_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
+                resolved = set(existing_halt.value.get("resolved_digests", ())) if existing_halt is not None else set()
+                if exc.conflicting_digests and set(exc.conflicting_digests).issubset(resolved):
+                    raise RecordConflict("Conflicting quorum snapshots were already resolved") from None
+                await self._write_disagreement_halt_on_tx(
+                    tx,
+                    halt_id=halt_id,
+                    existing_halt=existing_halt,
+                    conflicting_roots=exc.conflicting_roots,
+                    conflicting_digests=exc.conflicting_digests,
+                    revision=exc.revision,
+                    issuer_did=issuer_did,
+                    now=now,
+                )
             raise
 
         winning_bundle = next(b for b in request.candidates if b.snapshot == approved)
-        if approved.kind == "issuance-root":
-            self._principal.require_issuer(approved.issuer_did)
 
         async def persist(tx):
             halt = await tx.read(QUORUM_HALT_KIND, halt_id)
@@ -146,6 +236,8 @@ class QuorumRootService:
                 raise QuorumDisagreementError(
                     "Root quorum is halted after operator disagreement; clear halt before publishing",
                     conflicting_roots=tuple(halt.value.get("conflicting_roots", ())),
+                    conflicting_digests=tuple(halt.value.get("conflicting_digests", ())),
+                    revision=halt.value.get("revision"),
                 )
             rid = quorum_head_record_id(approved)
             previous = await tx.read(QUORUM_HEAD_KIND, rid)
@@ -156,7 +248,29 @@ class QuorumRootService:
                 prev_raw = previous.value.get("snapshot", {})
                 prev_snap = RootSnapshot.model_validate(prev_raw)
                 if approved.revision == previous.revision and approved.digest != prev_snap.digest:
-                    raise _PostPublicationConflict(tuple(sorted({prev_snap.root, approved.root})))
+                    resolved = set(halt.value.get("resolved_digests", ())) if halt is not None else set()
+                    if approved.digest in resolved:
+                        raise RecordConflict("Conflicting quorum snapshot was already resolved")
+                    conflicting_roots = tuple(sorted({prev_snap.root, approved.root}))
+                    conflicting_digests = tuple(sorted({prev_snap.digest, approved.digest}))
+                    # Record the halt atomically under the held tenant advisory lock so no concurrent
+                    # authorization or root update can slip between detection and persistence.
+                    await self._write_disagreement_halt_on_tx(
+                        tx,
+                        halt_id=halt_id,
+                        existing_halt=halt,
+                        conflicting_roots=conflicting_roots,
+                        conflicting_digests=conflicting_digests,
+                        revision=approved.revision,
+                        issuer_did=issuer_did,
+                        now=now,
+                    )
+                    return {
+                        "status": "halted",
+                        "conflicting_roots": list(conflicting_roots),
+                        "conflicting_digests": list(conflicting_digests),
+                        "revision": approved.revision,
+                    }
                 if (
                     approved.revision != previous.revision + 1
                     or approved.previous_digest != prev_snap.digest
@@ -195,16 +309,17 @@ class QuorumRootService:
                 "attestation_count": len(winning_bundle.attestations),
             }
 
-        try:
-            return await self._store.run_idempotent(
-                "update-root",
-                request.idempotency_key,
-                request.model_dump(mode="json"),
-                persist,
-            )
-        except _PostPublicationConflict as conflict:
-            await self._record_disagreement_halt(conflict.conflicting_roots, now=now)
+        result = await self._store.run_idempotent(
+            "update-root",
+            request.idempotency_key,
+            request.model_dump(mode="json"),
+            persist,
+        )
+        if result.get("status") == "halted":
             raise QuorumDisagreementError(
                 "Multi-operator root disagreement detected against published revision; halting publication",
-                conflicting_roots=conflict.conflicting_roots,
-            ) from None
+                conflicting_roots=tuple(result["conflicting_roots"]),
+                conflicting_digests=tuple(result.get("conflicting_digests", ())),
+                revision=result.get("revision"),
+            )
+        return result

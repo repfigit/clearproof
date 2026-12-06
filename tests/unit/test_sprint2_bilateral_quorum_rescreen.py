@@ -132,6 +132,7 @@ class _InMemoryPilotTx:
         self.store = store
         self.worm = worm
         self.principal = principal
+        self.tenant_id = principal.tenant_id
 
     async def read(self, kind: str, record_id: str, *, revision: int | None = None):
         from src.storage.pilot import _identifier, _kind

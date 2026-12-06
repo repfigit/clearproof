@@ -178,16 +178,30 @@ async def test_sprint2_pg_quorum_and_sanctions_rescreening(pg_db):
         "sanctions_rescreen_completed",
     ]
 
-    # 3. Post-publication same-revision conflict halts durably, and POST /pilot/roots/quorum-clear-halt recovers
+    # 3. Resolved conflict does not re-halt; a NEW post-publication same-revision conflict halts atomically
     import httpx
     from fastapi import FastAPI
 
     from src.api.middleware.principal import TenantPrincipalDependency
     from src.api.routes import roots_quorum as quorum_route
+    from src.storage.pilot import RecordConflict
 
+    with pytest.raises(RecordConflict, match="already resolved"):
+        await q_svc.publish(
+            QuorumPublishRequest(candidates=(cand_b,), idempotency_key="pg-q-resolved-replay"), now=now + 2
+        )
+
+    snap_c = snap_a.model_copy(update={"root": "25005"})
+    cand_c = QuorumAttestedRoot(
+        snapshot=snap_c,
+        attestations=(
+            sign_operator_attestation(snap_c, keys[1], signed_at=now + 2),
+            sign_operator_attestation(snap_c, keys[2], signed_at=now + 2),
+        ),
+    )
     with pytest.raises(QuorumDisagreementError, match="published revision"):
         await q_svc.publish(
-            QuorumPublishRequest(candidates=(cand_b,), idempotency_key="pg-q-post-conflict"), now=now + 2
+            QuorumPublishRequest(candidates=(cand_c,), idempotency_key="pg-q-post-conflict"), now=now + 2
         )
 
     app = FastAPI()
