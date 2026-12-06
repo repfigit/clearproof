@@ -102,6 +102,14 @@ def test_publish_pilot_sanctions_head_quorum_target(tmp_path):
     runtime_sha = hashlib.sha256(runtime_code).hexdigest()
     acct = Account.from_key("0x" + "33" * 32)
 
+    from eth_abi import encode as abi_encode
+
+    from src.chain.pilot_checkpoint import tenant_checkpoint_hash
+    from src.protocol.root_snapshot import root_scope_id
+
+    t_hash = tenant_checkpoint_hash(snap.tenant_id)
+    s_hash = bytes.fromhex(root_scope_id(snap))
+
     def make_web3(*, halted=False, threshold=2, head_rev=0, head_digest=b"\x00" * 32, is_op=True, post_halted=False):
         w3 = MagicMock()
         w3.eth.chain_id = 11155111
@@ -109,12 +117,19 @@ def test_publish_pilot_sanctions_head_quorum_target(tmp_path):
         w3.eth.get_code.return_value = runtime_code
         w3.eth.get_transaction_count.return_value = 1
         w3.eth.send_raw_transaction.return_value = b"\xaa" * 32
-        w3.eth.wait_for_transaction_receipt.return_value = {"status": 1, "blockNumber": 43}
+        w3.eth.wait_for_transaction_receipt.return_value = {
+            "status": 1,
+            "blockNumber": 43,
+            "blockHash": "0x" + "ef" * 32,
+            "logs": [],
+        }
 
         contract = MagicMock()
-        contract.functions.halted.return_value.call.side_effect = [halted, post_halted]
+        contract.address = contract_addr
+        contract.w3 = w3
+        contract.functions.halted.return_value.call.return_value = halted
         contract.functions.thresholds.return_value.call.return_value = threshold
-        contract.functions.head.return_value.call.return_value = (
+        pre_head = (
             head_digest,
             int(snap.root) if head_rev else 0,
             head_rev,
@@ -124,6 +139,36 @@ def test_publish_pilot_sanctions_head_quorum_target(tmp_path):
             1,
             2 if head_rev else 0,
         )
+        post_head = (
+            bytes.fromhex(snap.digest),
+            int(snap.root),
+            snap.revision,
+            snap.issued_at,
+            snap.expires_at,
+            now,
+            1,
+            2,
+        )
+        contract.functions.head.return_value.call.return_value = pre_head
+        contract.encode_abi.return_value = "0x1234"
+        w3.manager.request_blocking.side_effect = [
+            "0x" + abi_encode(["bool"], [post_halted]).hex(),
+            "0x" + abi_encode(["(bytes32,uint256,uint64,uint64,uint64,uint64,uint64,uint8)"], [post_head]).hex(),
+            "0x" + abi_encode(["bool"], [True]).hex(),
+        ]
+        contract.events.QuorumDisagreementHalted.return_value.process_receipt.return_value = []
+        contract.events.QuorumCheckpointPublished.return_value.process_receipt.return_value = [
+            {
+                "args": {
+                    "tenantHash": t_hash,
+                    "rootScope": s_hash,
+                    "snapshotDigest": bytes.fromhex(snap.digest),
+                    "root": int(snap.root),
+                    "revision": snap.revision,
+                }
+            }
+        ]
+        contract.events.OperatorAttested.return_value.process_receipt.return_value = []
         contract.functions.configEpochs.return_value.call.return_value = 1
         contract.functions.paused.return_value.call.return_value = False
         contract.functions.isOperator.return_value.call.return_value = is_op

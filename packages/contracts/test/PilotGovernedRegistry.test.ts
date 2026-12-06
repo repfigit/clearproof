@@ -5,6 +5,7 @@ import path from "node:path";
 import { ethers } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 import { deployPilotGoverned, PILOT_GOVERNED_MANIFEST_SCHEMA } from "../scripts/deploy-pilot-governed";
+import { withDeploymentLock } from "../scripts/pilot-deployment";
 import { buildValidBlsProof, makeGeneratorVK } from "./PilotGroth16VerifierBLS.test";
 
 describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)", () => {
@@ -514,15 +515,69 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
         skipConfirm: true,
       });
       expect(manifest.schema).to.equal(PILOT_GOVERNED_MANIFEST_SCHEMA);
+      expect(manifest.status).to.equal("complete");
       expect(fs.existsSync(manifestPath)).to.equal(true);
       const reg = await ethers.getContractAt("PilotGovernedRegistry", manifest.contracts.PilotGovernedRegistry);
       expect(await reg.router()).to.equal(manifest.contracts.PilotVerifierRouter);
       expect(await reg.quorumCheckpoint()).to.equal(manifest.contracts.PilotQuorumCheckpoint);
 
-      await expect(deployPilotGoverned(ethers, { networkName: "ethereum-mainnet", skipConfirm: true })).to.be.rejectedWith(/mainnet/i);
-      await expect(deployPilotGoverned(ethers, { networkName: "hardhat", minTimelockSeconds: 0, skipConfirm: true })).to.be.rejectedWith(
-        /positive integer/i
-      );
+      // W2-#11: Re-running with existing complete manifest sends ZERO transactions
+      const blockAfterFull = await ethers.provider.getBlockNumber();
+      const verified = await deployPilotGoverned(ethers, {
+        networkName: "hardhat",
+        minTimelockSeconds: 3600,
+        manifestOutPath: manifestPath,
+        confirm: async () => {
+          throw new Error("must not prompt on complete manifest");
+        },
+      });
+      expect(await ethers.provider.getBlockNumber()).to.equal(blockAfterFull);
+      expect(verified.contracts).to.deep.equal(manifest.contracts);
+
+      // W2-#11: Resuming an interrupted manifest (missing only PilotGovernedRegistry) deploys ONLY the missing contract
+      const partial = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      partial.status = "in-progress";
+      partial.contracts.PilotGovernedRegistry = "";
+      delete partial.deploymentRecords.PilotGovernedRegistry;
+      fs.writeFileSync(manifestPath, JSON.stringify(partial));
+      const blockBeforeResume = await ethers.provider.getBlockNumber();
+      const resumed = await deployPilotGoverned(ethers, {
+        networkName: "hardhat",
+        minTimelockSeconds: 3600,
+        manifestOutPath: manifestPath,
+        skipConfirm: true,
+      });
+      expect(await ethers.provider.getBlockNumber()).to.equal(blockBeforeResume + 1);
+      expect(resumed.contracts.PilotVerifierRouter).to.equal(manifest.contracts.PilotVerifierRouter);
+      expect(resumed.contracts.PilotQuorumCheckpoint).to.equal(manifest.contracts.PilotQuorumCheckpoint);
+      expect(resumed.contracts.PilotGovernedRegistry).to.not.equal(manifest.contracts.PilotGovernedRegistry);
+
+      // W2-#11: Concurrent OS kernel flock blocks overlapping governed deployment
+      await withDeploymentLock(`${manifestPath}.lock`, async () => {
+        await expect(
+          deployPilotGoverned(ethers, {
+            networkName: "hardhat",
+            minTimelockSeconds: 3600,
+            manifestOutPath: manifestPath,
+            skipConfirm: true,
+          })
+        ).to.be.rejectedWith(/already held/);
+      });
+
+      await expect(
+        deployPilotGoverned(ethers, { networkName: "ethereum-mainnet", manifestOutPath: manifestPath, skipConfirm: true })
+      ).to.be.rejectedWith(/mainnet/i);
+      await expect(
+        deployPilotGoverned(ethers, {
+          networkName: "hardhat",
+          minTimelockSeconds: 0,
+          manifestOutPath: manifestPath,
+          skipConfirm: true,
+        })
+      ).to.be.rejectedWith(/positive integer/i);
+      await expect(
+        deployPilotGoverned(ethers, { networkName: "hardhat", manifestOutPath: "   ", skipConfirm: true })
+      ).to.be.rejectedWith(/manifestOutPath/i);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

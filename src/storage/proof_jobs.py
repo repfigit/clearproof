@@ -7,10 +7,11 @@ retain private data. PostgreSQL's clock owns expiry and lease decisions.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import secrets
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from psycopg.rows import dict_row
 
@@ -268,55 +269,129 @@ class ProofJobQueue:
                     None,
                 )
 
+    async def _defer_kms_unavailable(
+        self, tenant_id: str, job_id: str, *, expected_attempts: int, expected_available_at: int
+    ) -> None:
+        """Commit a fenced post-failure deferral in its own bounded transaction even if caller timed out."""
+        async with asyncio.timeout(5):
+            async with self._transaction() as cur:
+                post_now = await self._clock(cur)
+                await cur.execute(
+                    """UPDATE proof_jobs
+                    SET available_at=GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) + 35
+                    WHERE tenant_id=%s AND job_id=%s AND status='queued'
+                      AND attempts=%s AND available_at=%s""",
+                    (post_now, tenant_id, job_id, expected_attempts, expected_available_at),
+                )
+
     async def claim(self) -> JobClaim | None:
         """Trusted worker operation; serialized global control prevents overclaiming."""
-        async with self._transaction() as cur:
-            control = await self._control(cur)
-            now = await self._clock(cur)
-            await self._recover(cur, now)
-            await cur.execute("SELECT count(*) AS count FROM proof_jobs WHERE status IN ('proving','cancelling')")
-            if (await cur.fetchone())["count"] >= control["max_concurrent"]:
-                return None
-            await cur.execute(
-                """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
-                AND expires_at>%s AND attempts<3 ORDER BY created_at,job_id FOR UPDATE SKIP LOCKED LIMIT 1""",
-                (now, now),
-            )
-            row = await cur.fetchone()
-            if row is None:
-                return None
-            token = secrets.token_hex(32)
-            await cur.execute(
-                """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,
-                lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s RETURNING *""",
-                (token, now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
-            )
-            row = await cur.fetchone()
-            try:
-                snapshot = self._snapshot(row)
-            except RecordIntegrityError:
-                # Preserve encrypted evidence, quarantine this job, and allow
-                # the next poll to progress instead of poisoning the FIFO head.
+        from src.storage.key_provider import KeyProviderUnavailableError
+
+        deferred_target: tuple[str, str, int, int] | None = None
+        deferred_error: KeyProviderUnavailableError | None = None
+        cancelled = False
+        try:
+            async with self._transaction() as cur:
+                control = await self._control(cur)
+                now = await self._clock(cur)
+                await self._recover(cur, now)
+                await cur.execute("SELECT count(*) AS count FROM proof_jobs WHERE status IN ('proving','cancelling')")
+                if (await cur.fetchone())["count"] >= control["max_concurrent"]:
+                    return None
                 await cur.execute(
-                    """UPDATE proof_jobs SET status='failed',last_error='stored_input_rejected',
-                    lease_token=NULL,lease_expires_at=NULL WHERE tenant_id=%s AND job_id=%s""",
-                    (row["tenant_id"], row["job_id"]),
+                    """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
+                    AND expires_at>%s AND attempts<3
+                    ORDER BY available_at,created_at,job_id FOR UPDATE SKIP LOCKED LIMIT 1""",
+                    (now, now),
                 )
-                return None
-            return JobClaim(snapshot, token)
+                row = await cur.fetchone()
+                if row is None:
+                    return None
+                # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
+                # transient KeyProviderUnavailableError defers this job from the post-failure
+                # DB clock (strictly beyond the worker's 30s max backoff) without burning an
+                # attempt, while permanent RecordIntegrityError quarantines the job.
+                try:
+                    snapshot = self._snapshot(row)
+                except KeyProviderUnavailableError as exc:
+                    deferred_target = (row["tenant_id"], row["job_id"], row["attempts"], row["available_at"])
+                    deferred_error = exc
+                except RecordIntegrityError:
+                    # Preserve encrypted evidence, quarantine this job, and allow
+                    # the next poll to progress instead of poisoning the FIFO head.
+                    await cur.execute(
+                        """UPDATE proof_jobs SET status='failed',last_error='stored_input_rejected',
+                        lease_token=NULL,lease_expires_at=NULL WHERE tenant_id=%s AND job_id=%s""",
+                        (row["tenant_id"], row["job_id"]),
+                    )
+                    return None
+                else:
+                    token = secrets.token_hex(32)
+                    await cur.execute(
+                        """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,
+                        lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s RETURNING *""",
+                        (token, now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
+                    )
+                    updated = await cur.fetchone()
+                    return JobClaim(replace(snapshot, status=updated["status"], attempts=updated["attempts"]), token)
+        except asyncio.CancelledError:
+            if deferred_target is None:
+                raise
+            cancelled = True
+        tid, jid, exp_attempts, exp_available_at = deferred_target
+        defer_task = asyncio.ensure_future(
+            self._defer_kms_unavailable(
+                tid, jid, expected_attempts=exp_attempts, expected_available_at=exp_available_at
+            )
+        )
+        while not defer_task.done():
+            try:
+                await asyncio.shield(defer_task)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+        raise deferred_error  # pragma: no branch
 
     async def heartbeat(self, claim: JobClaim) -> str:
         async with self._transaction() as cur:
-            now = await self._clock(cur)
+            # Acquire the row lock BEFORE evaluating the live DB clock so a competing
+            # transaction's lock-wait duration cannot make the CTE clock stale.
             await cur.execute(
-                """UPDATE proof_jobs SET lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s
-                AND lease_token=%s AND lease_expires_at>%s AND status IN ('proving','cancelling') RETURNING *""",
-                (now + LEASE_SECONDS, claim.snapshot.principal.tenant_id, claim.snapshot.job_id, claim.token, now),
+                """SELECT 1 FROM proof_jobs WHERE tenant_id=%s AND job_id=%s
+                AND lease_token=%s AND status IN ('proving','cancelling') FOR UPDATE""",
+                (claim.snapshot.principal.tenant_id, claim.snapshot.job_id, claim.token),
+            )
+            if await cur.fetchone() is None:
+                raise LeaseLost("job_lease_lost")
+            sampled = await self._clock(cur)
+            await cur.execute(
+                """WITH clk AS (
+                    SELECT GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) AS now
+                )
+                UPDATE proof_jobs AS j
+                SET lease_expires_at = CASE
+                    WHEN j.expires_at > clk.now THEN clk.now + %s
+                    ELSE j.lease_expires_at
+                END
+                FROM clk
+                WHERE j.tenant_id = %s AND j.job_id = %s AND j.lease_token = %s
+                  AND j.status IN ('proving', 'cancelling')
+                  AND j.lease_expires_at > clk.now
+                RETURNING j.status, (j.expires_at <= clk.now) AS expired""",
+                (
+                    sampled,
+                    LEASE_SECONDS,
+                    claim.snapshot.principal.tenant_id,
+                    claim.snapshot.job_id,
+                    claim.token,
+                ),
             )
             row = await cur.fetchone()
             if row is None:
                 raise LeaseLost("job_lease_lost")
-            return "job_expired" if row["expires_at"] <= now else row["status"]
+            return "job_expired" if row["expired"] else row["status"]
 
     async def cancel(self, principal: Principal, job_id: str) -> str:
         authorize(principal)
@@ -378,16 +453,19 @@ class ProofJobQueue:
             except (ValueError, TypeError, RecursionError):
                 raise ProofJobError("invalid_job_result") from None
         async with self._transaction() as cur:
-            now = await self._clock(cur)
             await cur.execute(
                 """SELECT * FROM proof_jobs WHERE tenant_id=%s AND job_id=%s AND lease_token=%s
-                AND lease_expires_at>%s AND status IN ('proving','cancelling') FOR UPDATE""",
-                (claim.snapshot.principal.tenant_id, claim.snapshot.job_id, claim.token, now),
+                AND status IN ('proving','cancelling') FOR UPDATE""",
+                (claim.snapshot.principal.tenant_id, claim.snapshot.job_id, claim.token),
             )
             row = await cur.fetchone()
-            if row is None:
+            # Sample DB clock AFTER acquiring FOR UPDATE so lock-wait latency never
+            # bypasses lease expiry or job expiry checks.
+            now = await self._clock(cur)
+            if row is None or row["lease_expires_at"] <= now:
                 raise LeaseLost("job_lease_lost")
-            seal = {"key_id": None, "content_tag": None, "nonce": None, "ciphertext": None}
+            empty_seal = {"key_id": None, "content_tag": None, "nonce": None, "ciphertext": None}
+            seal = empty_seal
             if row["status"] == "cancelling":
                 status, error = "cancelled", None
             elif row["expires_at"] <= now:
@@ -395,27 +473,70 @@ class ProofJobQueue:
             elif result is not None:
                 status = "completed"
                 seal = self._cipher.seal(row["tenant_id"], "proof-job-result", row["job_id"], 1, result)
+                # Re-sample clock after potentially slow KMS wrap_dek; final lease and job
+                # expiry are enforced atomically inside the UPDATE below via clock_timestamp().
+                now = await self._clock(cur)
             elif retryable and row["attempts"] < 3:
                 status = "queued"
             else:
                 status = "failed"
             await cur.execute(
-                """UPDATE proof_jobs SET status=%s,last_error=%s,available_at=%s,
-                lease_token=NULL,lease_expires_at=NULL,result_key_id=%s,result_content_tag=%s,
-                result_nonce=%s,result_ciphertext=%s WHERE tenant_id=%s AND job_id=%s""",
+                """WITH clk AS (
+                    SELECT GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) AS now
+                )
+                UPDATE proof_jobs AS j
+                SET status = CASE
+                        WHEN j.status = 'cancelling' THEN 'cancelled'
+                        WHEN j.expires_at <= clk.now THEN 'failed'
+                        ELSE %s::text
+                    END,
+                    last_error = CASE
+                        WHEN j.status = 'cancelling' THEN NULL
+                        WHEN j.expires_at <= clk.now THEN 'job_expired'
+                        ELSE %s::text
+                    END,
+                    available_at = clk.now + %s,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    result_key_id = CASE
+                        WHEN j.status = 'cancelling' OR j.expires_at <= clk.now THEN NULL
+                        ELSE %s::text
+                    END,
+                    result_content_tag = CASE
+                        WHEN j.status = 'cancelling' OR j.expires_at <= clk.now THEN NULL
+                        ELSE %s::text
+                    END,
+                    result_nonce = CASE
+                        WHEN j.status = 'cancelling' OR j.expires_at <= clk.now THEN NULL
+                        ELSE %s::bytea
+                    END,
+                    result_ciphertext = CASE
+                        WHEN j.status = 'cancelling' OR j.expires_at <= clk.now THEN NULL
+                        ELSE %s::bytea
+                    END
+                FROM clk
+                WHERE j.tenant_id = %s AND j.job_id = %s AND j.lease_token = %s
+                  AND j.status IN ('proving', 'cancelling')
+                  AND j.lease_expires_at > clk.now
+                RETURNING j.status""",
                 (
+                    now,
                     status,
                     error,
-                    now + 2 ** row["attempts"],
+                    2 ** row["attempts"],
                     seal["key_id"],
                     seal["content_tag"],
                     seal["nonce"],
                     seal["ciphertext"],
                     row["tenant_id"],
                     row["job_id"],
+                    claim.token,
                 ),
             )
-            return status
+            updated = await cur.fetchone()
+            if updated is None:
+                raise LeaseLost("job_lease_lost")
+            return updated["status"]
 
     async def configure(self, *, max_concurrent: int, max_pending: int, max_tenant_pending: int):
         """Operator-only configuration; never exposed as a tenant API operation."""

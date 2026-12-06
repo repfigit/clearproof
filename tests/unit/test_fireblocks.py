@@ -7,7 +7,12 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from src.adapters.fireblocks import FireblocksBinding, FireblocksError, FireblocksVerifier, b64encode
+from src.adapters.fireblocks import (
+    FireblocksBinding,
+    FireblocksError,
+    FireblocksVerifier,
+    b64encode,
+)
 from src.reconciliation.events import TransferEvent, TransferScope, reconcile
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/fireblocks/transaction-status-v2.json"

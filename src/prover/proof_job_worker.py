@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from src.prover.pilot_prover import PilotProvingError
 from src.prover.pilot_verifier import PairingCapacityExceeded
 from src.services.proof_jobs import ProofJobService
+from src.storage.key_provider import KeyProviderUnavailableError
 from src.storage.proof_jobs import LeaseLost, ProofJobError
 
 
@@ -98,14 +99,21 @@ class ProofJobWorker:
 
     async def run(self, stop: asyncio.Event):
         """Supervised poll loop; stop is also checked between completed claims."""
+        kms_backoff = 1.0
         while not stop.is_set():
+            wait_seconds = 1.0
             try:
                 handled = await self.run_once()
+                kms_backoff = 1.0
+            except KeyProviderUnavailableError:
+                handled = False
+                wait_seconds = kms_backoff
+                kms_backoff = min(kms_backoff * 2.0, 30.0)
             except (TimeoutError, LeaseLost):
                 handled = False
             if not handled:
                 with suppress(TimeoutError):
-                    await asyncio.wait_for(stop.wait(), timeout=1)
+                    await asyncio.wait_for(stop.wait(), timeout=wait_seconds)
 
 
 async def serve():

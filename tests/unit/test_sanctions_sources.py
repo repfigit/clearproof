@@ -23,9 +23,10 @@ FETCHERS = [
 @pytest.mark.parametrize("namespace", ["", ' xmlns="urn:synthetic-sanctions"'])
 async def test_ofac_xml_extracts_crypto_features_ids_and_raw_text(namespace):
     payload = (
-        f"<root{namespace}><feature>Digital currency address <value>{ADDRESS}</value></feature>"
+        f"<sdnList{namespace}><sdnEntry><uid>1001</uid><sdnType>Individual</sdnType>"
+        f"<feature>Digital currency address <value>{ADDRESS}</value></feature>"
         f"<id>ordinary label</id><id>ETH {OTHER}</id><feature/>"
-        f"<notes>{ADDRESS}</notes><!-- {OTHER} --></root>"
+        f"<notes>{ADDRESS}</notes><!-- {OTHER} --></sdnEntry></sdnList>"
     ).encode()
     calls = []
 
@@ -51,15 +52,20 @@ async def test_ofac_xml_extracts_crypto_features_ids_and_raw_text(namespace):
             builder.fetch_ofac_consolidated_xml,
             builder.OFAC_CONS_ADVANCED_XML_URL,
             (
-                f'<root xmlns="urn:synthetic-sanctions">'
+                f'<Sanctions xmlns="urn:synthetic-sanctions"><DistinctParties>'
+                f'<DistinctParty FixedRef="2001"><Profile ID="2001"/>'
                 f"<feature>Digital Currency Address - ETH <value>{ADDRESS}</value></feature>"
-                f"<id>ordinary label</id><id>ETH {OTHER}</id><feature/><!-- {ADDRESS} --></root>"
+                f"<id>ordinary label</id><id>ETH {OTHER}</id><feature/><!-- {ADDRESS} -->"
+                f"</DistinctParty></DistinctParties></Sanctions>"
             ),
         ),
         (
             builder.fetch_eu_sanctions_xml,
             builder.EU_SANCTIONS_URL,
-            f'<root> "{ADDRESS}" <entry> {OTHER} </entry> {ADDRESS} ignored </root>',
+            (
+                f'<export><sanctionEntity logicalId="3001"><nameAlias wholeName="Synthetic"/>'
+                f' "{ADDRESS}" <entry> {OTHER} </entry> {ADDRESS} ignored </sanctionEntity></export>'
+            ),
         ),
     ],
 )
@@ -106,7 +112,7 @@ async def test_malformed_ofac_xml_keeps_raw_digest_but_reports_parse_failure():
     ) as client:
         addresses, metadata = await builder.fetch_ofac_sdn_xml(client)
     assert addresses == []
-    assert metadata["fetched"] is True
+    assert metadata["fetched"] is False
     assert metadata["sha256"] == hashlib.sha256(payload).hexdigest()
     assert metadata["error"]
     assert "addresses_found" not in metadata
@@ -139,7 +145,27 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
 
     def serve(request):
         requests.append(str(request.url))
-        return httpx.Response(200, text=f"<root> {ADDRESS} </root>")
+        url = str(request.url)
+        if url == builder.OFAC_SDN_XML_URL:
+            return httpx.Response(
+                200,
+                text=f"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType> {ADDRESS} </sdnEntry></sdnList>",
+            )
+        if url == builder.OFAC_CONS_ADVANCED_XML_URL:
+            return httpx.Response(
+                200,
+                text=(
+                    f'<Sanctions><DistinctParties><DistinctParty FixedRef="2"><Profile ID="2"/> '
+                    f"{ADDRESS} </DistinctParty></DistinctParties></Sanctions>"
+                ),
+            )
+        return httpx.Response(
+            200,
+            text=(
+                f'<export><sanctionEntity logicalId="3"><subjectType code="enterprise"/> '
+                f"{ADDRESS} </sanctionEntity></export>"
+            ),
+        )
 
     client_type = httpx.AsyncClient
     monkeypatch.setattr(
@@ -237,9 +263,21 @@ async def test_live_feed_failure_aborts_without_overwriting_existing_list(output
     before = listing.read_bytes()
 
     def serve(request):
-        if str(request.url) == builder.EU_SANCTIONS_URL:
+        url = str(request.url)
+        if url == builder.EU_SANCTIONS_URL:
             return httpx.Response(503, text="outage")
-        return httpx.Response(200, text=f"<root> {ADDRESS} </root>")
+        if url == builder.OFAC_SDN_XML_URL:
+            return httpx.Response(
+                200,
+                text=f"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType> {ADDRESS} </sdnEntry></sdnList>",
+            )
+        return httpx.Response(
+            200,
+            text=(
+                f'<Sanctions><DistinctParties><DistinctParty FixedRef="2"><Profile ID="2"/> '
+                f"{ADDRESS} </DistinctParty></DistinctParties></Sanctions>"
+            ),
+        )
 
     client_type = httpx.AsyncClient
     monkeypatch.setattr(
@@ -273,3 +311,30 @@ def test_atomic_write_json_cleans_up_temp_file_on_failure(tmp_path, monkeypatch)
     monkeypatch.setattr(builder.tempfile, "NamedTemporaryFile", lambda **_kw: (_ for _ in ()).throw(OSError("no fd")))
     with pytest.raises(OSError, match="no fd"):
         builder.atomic_write_json(str(target), {"preserved": False})
+
+
+@pytest.mark.parametrize(
+    "fetcher,body",
+    [
+        (builder.fetch_ofac_sdn_xml, b"<error>down</error>"),
+        (builder.fetch_ofac_sdn_xml, b"<sdnList><sdnEntry/></sdnList>"),
+        (
+            builder.fetch_ofac_sdn_xml,
+            b"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry><sdnEntry/></sdnList>",
+        ),
+        (builder.fetch_ofac_consolidated_xml, b"<error>down</error>"),
+        (builder.fetch_ofac_consolidated_xml, b"<Sanctions><DistinctParty/></Sanctions>"),
+        (
+            builder.fetch_ofac_consolidated_xml,
+            b"<Sanctions><DistinctParties><DistinctParty/></DistinctParties></Sanctions>",
+        ),
+        (builder.fetch_eu_sanctions_xml, b"<error>down</error>"),
+        (builder.fetch_eu_sanctions_xml, b"<export><sanctionEntity/></export>"),
+    ],
+)
+async def test_xml_schema_validation_rejects_malformed_or_stub_feeds(fetcher, body):
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=body))
+    ) as client:
+        addresses, meta = await fetcher(client)
+    assert addresses == [] and meta["fetched"] is False and meta["error"]

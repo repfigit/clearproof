@@ -188,6 +188,77 @@ def _extract_eth_addresses_from_text(text: str) -> list[str]:
     return results
 
 
+def _xml_local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _direct_children(parent: ET.Element, local_tag: str) -> list[ET.Element]:
+    return [child for child in list(parent) if _xml_local_tag(child.tag) == local_tag]
+
+
+def _has_nonempty_child_text(parent: ET.Element, local_tag: str) -> bool:
+    return any((child.text or "").strip() != "" for child in _direct_children(parent, local_tag))
+
+
+def _validate_ofac_sdn_xml(root: ET.Element) -> list[ET.Element]:
+    """Validate OFAC SDN XML root, direct <sdnEntry> placement, and mandatory <uid>+<sdnType> on every entry."""
+    if _xml_local_tag(root.tag) != "sdnlist":
+        raise ValueError(f"Unexpected OFAC SDN XML root tag: {root.tag!r}")
+    entries = _direct_children(root, "sdnentry")
+    if not entries or not all(
+        _has_nonempty_child_text(entry, "uid") and _has_nonempty_child_text(entry, "sdntype") for entry in entries
+    ):
+        raise ValueError("OFAC SDN XML contains missing or malformed <sdnEntry> elements")
+    return entries
+
+
+def _validate_ofac_consolidated_xml(root: ET.Element) -> list[ET.Element]:
+    """Validate every <DistinctParty FixedRef=...>/<Profile> inside the single <DistinctParties> container."""
+    if _xml_local_tag(root.tag) != "sanctions":
+        raise ValueError(f"Unexpected OFAC consolidated XML root tag: {root.tag!r}")
+    containers = _direct_children(root, "distinctparties")
+    if len(containers) != 1:
+        raise ValueError("OFAC consolidated XML must contain a single <DistinctParties> container")
+    parties = _direct_children(containers[0], "distinctparty")
+    if not parties or not all(
+        bool(party.attrib.get("FixedRef", "").strip()) and bool(_direct_children(party, "profile")) for party in parties
+    ):
+        raise ValueError("OFAC consolidated XML contains missing or malformed <DistinctParty> entries")
+    return parties
+
+
+def _validate_eu_sanctions_xml(root: ET.Element) -> list[ET.Element]:
+    """Validate every direct <sanctionEntity logicalId|euReferenceNumber>/<nameAlias|subjectType> under <export>."""
+    if _xml_local_tag(root.tag) != "export":
+        raise ValueError(f"Unexpected EU sanctions XML root tag: {root.tag!r}")
+    entities = _direct_children(root, "sanctionentity")
+    if not entities or not all(
+        (bool(entity.attrib.get("logicalId", "").strip()) or bool(entity.attrib.get("euReferenceNumber", "").strip()))
+        and (bool(_direct_children(entity, "namealias")) or bool(_direct_children(entity, "subjecttype")))
+        for entity in entities
+    ):
+        raise ValueError("EU sanctions XML contains missing or malformed <sanctionEntity> entries")
+    return entities
+
+
+def _extract_addresses_from_entries(entries: list[ET.Element], *, check_crypto_tags: bool) -> list[str]:
+    addresses: list[str] = []
+    for entry in entries:
+        for elem in entry.iter():
+            if check_crypto_tags and _xml_local_tag(elem.tag) in ("feature", "id"):
+                text_content = ET.tostring(elem, encoding="unicode", method="text")
+                if text_content and any(kw in text_content.lower() for kw in _CRYPTO_PROGRAM_KEYWORDS):
+                    addresses.extend(_extract_eth_addresses_from_text(text_content))
+            # Exclude entry.tail because ElementTree attaches text following </entry> (container text) to it.
+            texts = (
+                (elem.text, *elem.attrib.values()) if elem is entry else (elem.text, elem.tail, *elem.attrib.values())
+            )
+            for text in texts:
+                if text and _ETH_ADDRESS_PREFIX in text.lower():
+                    addresses.extend(_extract_eth_addresses_from_text(text))
+    return addresses
+
+
 async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict[str, Any]]:
     addresses: list[str] = []
     meta: dict[str, Any] = {"source": OFAC_SDN_XML_URL, "fetched": False, "error": None}
@@ -196,37 +267,16 @@ async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict
         print(f"  Fetching OFAC SDN XML from {OFAC_SDN_XML_URL} ...")
         resp = await client.get(OFAC_SDN_XML_URL, timeout=HTTP_TIMEOUT)
         resp.raise_for_status()
-        meta["fetched"] = True
         meta["status_code"] = resp.status_code
         meta["content_length"] = len(resp.content)
         meta["sha256"] = sha256_bytes(resp.content)
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
-        ns = ""
-        if root.tag.startswith("{"):
-            ns = root.tag.split("}")[0] + "}"
+        entries = _validate_ofac_sdn_xml(root)
+        addresses.extend(_extract_addresses_from_entries(entries, check_crypto_tags=True))
 
-        for elem in root.iter():
-            tag_local = elem.tag.replace(ns, "") if ns else elem.tag
-            if tag_local.lower() in ("feature", "id"):
-                text_content = ET.tostring(elem, encoding="unicode", method="text")
-                if text_content:
-                    text_lower = text_content.lower()
-                    is_crypto = any(kw in text_lower for kw in _CRYPTO_PROGRAM_KEYWORDS)
-                    if is_crypto:
-                        found = _extract_eth_addresses_from_text(text_content)
-                        addresses.extend(found)
-            if elem.text and _ETH_ADDRESS_PREFIX in (elem.text or ""):
-                found = _extract_eth_addresses_from_text(elem.text)
-                addresses.extend(found)
-
-        raw_text = resp.text
-        for token in raw_text.split():
-            token = token.strip("\"'<>")
-            if _looks_like_eth_address(token):
-                addresses.append(token)
-
+        meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
         print(f"    Found {meta['addresses_found']} addresses in OFAC SDN XML")
 
@@ -251,37 +301,16 @@ async def fetch_ofac_consolidated_xml(client: httpx.AsyncClient) -> tuple[list[s
         print(f"  Fetching OFAC consolidated XML from {OFAC_CONS_ADVANCED_XML_URL} ...")
         resp = await client.get(OFAC_CONS_ADVANCED_XML_URL, timeout=HTTP_TIMEOUT)
         resp.raise_for_status()
-        meta["fetched"] = True
         meta["status_code"] = resp.status_code
         meta["content_length"] = len(resp.content)
         meta["sha256"] = sha256_bytes(resp.content)
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
-        ns = ""
-        if root.tag.startswith("{"):
-            ns = root.tag.split("}")[0] + "}"
+        parties = _validate_ofac_consolidated_xml(root)
+        addresses.extend(_extract_addresses_from_entries(parties, check_crypto_tags=True))
 
-        for elem in root.iter():
-            tag_local = elem.tag.replace(ns, "") if ns else elem.tag
-            if tag_local.lower() in ("feature", "id"):
-                text_content = ET.tostring(elem, encoding="unicode", method="text")
-                if text_content:
-                    text_lower = text_content.lower()
-                    is_crypto = any(kw in text_lower for kw in _CRYPTO_PROGRAM_KEYWORDS)
-                    if is_crypto:
-                        found = _extract_eth_addresses_from_text(text_content)
-                        addresses.extend(found)
-            if elem.text and _ETH_ADDRESS_PREFIX in (elem.text or ""):
-                found = _extract_eth_addresses_from_text(elem.text)
-                addresses.extend(found)
-
-        raw_text = resp.text
-        for token in raw_text.split():
-            token = token.strip("\"'<>")
-            if _looks_like_eth_address(token):
-                addresses.append(token)
-
+        meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
         print(f"    Found {meta['addresses_found']} addresses in OFAC consolidated XML")
 
@@ -300,17 +329,16 @@ async def fetch_eu_sanctions_xml(client: httpx.AsyncClient) -> tuple[list[str], 
         print(f"  Fetching EU sanctions XML from {EU_SANCTIONS_URL} ...")
         resp = await client.get(EU_SANCTIONS_URL, timeout=HTTP_TIMEOUT, follow_redirects=True)
         resp.raise_for_status()
-        meta["fetched"] = True
         meta["status_code"] = resp.status_code
         meta["content_length"] = len(resp.content)
         meta["sha256"] = sha256_bytes(resp.content)
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
-        for token in resp.text.split():
-            token = token.strip("\"'<>")
-            if _looks_like_eth_address(token):
-                addresses.append(token)
+        root = ET.fromstring(resp.content)
+        entities = _validate_eu_sanctions_xml(root)
+        addresses.extend(_extract_addresses_from_entries(entities, check_crypto_tags=False))
 
+        meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
         print(f"    Found {meta['addresses_found']} addresses in EU sanctions XML")
 

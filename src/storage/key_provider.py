@@ -26,6 +26,10 @@ class KeyProviderError(RuntimeError):
     """KMS/HSM key wrapping, unwrapping, or signing operation failed."""
 
 
+class KeyProviderUnavailableError(KeyProviderError):
+    """Transient KMS/Vault transport or availability failure; caller should retry without quarantining."""
+
+
 class WrappedDek(Record):
     provider_id: OpaqueId
     kek_version: str = Field(min_length=1, max_length=64)
@@ -242,7 +246,9 @@ class VaultTransitKeyProvider:
             ) as client:
                 resp = client.request(method, path, json=payload)
         except httpx.HTTPError as exc:
-            raise KeyProviderError("Vault Transit request failed") from exc
+            raise KeyProviderUnavailableError("Vault Transit request failed") from exc
+        if resp.status_code == 429 or resp.status_code >= 500:
+            raise KeyProviderUnavailableError(f"Vault Transit unavailable (HTTP {resp.status_code})")
         if resp.status_code != 200:
             raise KeyProviderError(f"Vault Transit returned HTTP {resp.status_code}")
         try:

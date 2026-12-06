@@ -10,8 +10,8 @@ vi.mock('fs', async original => {
   return { ...actual, renameSync: vi.fn(actual.renameSync) };
 });
 import {
-  artifactManifestDigest, assertPilotNetwork, deployPilot, loadPilotArtifacts, loadPilotConfig, pilotChainId,
-  verifyPilotDeployment, type PilotDeployContext, type PilotDeploymentManifest,
+  artifactManifestDigest, assertPilotNetwork, canonicalLockKeyPath, deployPilot, loadPilotArtifacts, loadPilotConfig,
+  pilotChainId, verifyPilotDeployment, withDeploymentLock, type PilotDeployContext, type PilotDeploymentManifest,
 } from '../../packages/contracts/scripts/pilot-deployment';
 
 const address = (n: number) => getAddress('0x' + n.toString(16).padStart(40, '0'));
@@ -80,6 +80,7 @@ function fakeChain() {
       getNetwork: async () => { state.networkReads += 1; return { chainId: state.chainId }; },
       getCode: async (target: string) => state.code.get(target) ?? '0x',
       getTransactionReceipt: async (hash: string) => state.receipts.get(hash) ?? null,
+      getTransactionCount: async () => state.count,
       getBalance: async () => state.balance,
     },
     getSigners: async () => state.signers,
@@ -248,9 +249,13 @@ test('deploys in order with explicit admins, records pending transactions first 
   const manifest = await deployPilot(context());
   expect(chain.state.deployed).toEqual(['PilotGroth16Verifier', 'PilotCurrentRegistry', 'PilotRootCheckpoint']);
   const artifacts = loadPilotArtifacts(bundle, digest);
-  expect(chain.state.args.PilotGroth16Verifier).toEqual([artifacts.key, '0x' + digest]);
-  expect(chain.state.args.PilotCurrentRegistry).toEqual([REGISTRY_ADMIN, chain.state.addresses.PilotGroth16Verifier]);
-  expect(chain.state.args.PilotRootCheckpoint).toEqual([CHECKPOINT_ADMIN]);
+  expect(chain.state.args.PilotGroth16Verifier).toEqual([artifacts.key, '0x' + digest, { nonce: 0 }]);
+  expect(chain.state.args.PilotCurrentRegistry).toEqual([
+    REGISTRY_ADMIN,
+    chain.state.addresses.PilotGroth16Verifier,
+    { nonce: 1 },
+  ]);
+  expect(chain.state.args.PilotRootCheckpoint).toEqual([CHECKPOINT_ADMIN, { nonce: 2 }]);
   expect(stored()).toEqual(JSON.parse(JSON.stringify(manifest)));
   expect(manifest).toMatchObject({
     schema: 'clearproof-pilot-deployment-v1', status: 'complete', network: 'hardhat', chainId: '31337',
@@ -260,16 +265,22 @@ test('deploys in order with explicit admins, records pending transactions first 
     deployer: DEPLOYER, gitCommit: COMMIT, gitDirty: false,
   });
   const verifier = manifest.contracts.PilotGroth16Verifier!;
-  expect(verifier).toEqual({ address: chain.state.addresses.PilotGroth16Verifier, deployTxHash: '0x' + '0'.repeat(63) + '1',
-    constructorArguments: [artifacts.key, '0x' + digest], blockNumber: 1, runtimeCodeHash: keccak256('0x6001'),
-    runtimeSha256: sha256(Buffer.from('6001', 'hex')) });
+  expect(verifier).toEqual({
+    address: chain.state.addresses.PilotGroth16Verifier,
+    deployNonce: 0,
+    deployTxHash: '0x' + '0'.repeat(63) + '1',
+    constructorArguments: [artifacts.key, '0x' + digest],
+    blockNumber: 1,
+    runtimeCodeHash: keccak256('0x6001'),
+    runtimeSha256: sha256(Buffer.from('6001', 'hex')),
+  });
   expect(manifest.contracts.PilotRootCheckpoint).toMatchObject({ blockNumber: 3, constructorArguments: [CHECKPOINT_ADMIN] });
   expect(prompts).toEqual(['Type "deploy" to send these deployment transactions: ']);
   expect(logs.join('\n')).toContain(`git commit:        ${COMMIT}\n`);
   expect(logs.join('\n')).toContain('to deploy:         PilotGroth16Verifier, PilotCurrentRegistry, PilotRootCheckpoint');
   expect(logs.at(-2)).toBe(`Pilot deployment complete and verified. Saved to ${manifestPath}`);
   expect(logs.at(-1)).toContain('setPublisher');
-  expect(fs.readdirSync(deployments)).toEqual(['hardhat-pilot.json']);
+  expect(fs.readdirSync(deployments).sort()).toEqual(['hardhat-pilot.json', 'hardhat-pilot.json.lock']);
 });
 
 test('records a testnet deployment under its network name and flags uncommitted changes', async () => {
@@ -279,7 +290,7 @@ test('records a testnet deployment under its network name and flags uncommitted 
   expect(prompts).toEqual([]);
   expect(manifest).toMatchObject({ network: 'sepolia', chainId: '11155111', gitDirty: true, status: 'complete' });
   expect(logs.join('\n')).toContain(`${COMMIT} (uncommitted changes)`);
-  expect(fs.readdirSync(deployments)).toEqual(['sepolia-pilot.json']);
+  expect(fs.readdirSync(deployments).sort()).toEqual(['sepolia-pilot.json', 'sepolia-pilot.json.lock']);
 });
 
 test('refuses before any transaction: network, deployer, configuration, balance and confirmation', async () => {
@@ -346,7 +357,7 @@ test('an interrupted run resumes the recorded transaction instead of redeploying
   expect(manifest.status).toBe('complete');
   expect(manifest.contracts.PilotGroth16Verifier).toMatchObject({ address: target, blockNumber: 9,
     runtimeCodeHash: keccak256('0x6001') });
-  expect(chain.state.args.PilotCurrentRegistry).toEqual([REGISTRY_ADMIN, target]);
+  expect(chain.state.args.PilotCurrentRegistry).toEqual([REGISTRY_ADMIN, target, { nonce: 1 }]);
 });
 
 test('a pending last transaction is finalized without a prompt', async () => {
@@ -447,9 +458,84 @@ test('read-only verification rejects a manifest without confirmed deployments', 
     .rejects.toThrow('Manifest has no confirmed PilotGroth16Verifier deployment');
 });
 
-test('a failed manifest write leaves no temporary file and reports the failure', async () => {
+test('a failed manifest write leaves no temporary file and reports the failure before broadcasting', async () => {
   vi.mocked(fs.renameSync).mockImplementationOnce(() => { throw new Error('rename failed'); });
   await expect(deployPilot(context())).rejects.toThrow('rename failed');
-  expect(fs.readdirSync(deployments)).toEqual([]);
-  expect(chain.state.deployed).toEqual(['PilotGroth16Verifier']);
+  expect(fs.readdirSync(deployments).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  expect(chain.state.deployed).toEqual([]);
+});
+
+test('reconciles pre-broadcast intents without deployTxHash, enforces lock contention, and checks resumed balance/confirm', async () => {
+  await deployPilot(context());
+  const rootAddr = chain.state.addresses.PilotRootCheckpoint;
+
+  // 1. Pre-broadcast intent (no deployTxHash) where code IS deployed on-chain -> reconciles without redeploy
+  rewrite(manifest => {
+    manifest.status = 'in-progress';
+    manifest.contracts.PilotRootCheckpoint = {
+      address: rootAddr,
+      deployNonce: 2,
+      constructorArguments: [CHECKPOINT_ADMIN],
+    };
+  });
+  const reconciled = await deployPilot(context({ SKIP_CONFIRM: '1' }));
+  expect(reconciled.status).toBe('complete');
+  expect(chain.state.deployed).toHaveLength(3);
+
+  // 2. Pre-broadcast intent without code when pending nonce already passed deployNonce -> fails closed
+  chain.state.code.delete(rootAddr);
+  rewrite(manifest => {
+    manifest.status = 'in-progress';
+    manifest.contracts.PilotRootCheckpoint = {
+      address: rootAddr,
+      deployNonce: 2,
+      constructorArguments: [CHECKPOINT_ADMIN],
+    };
+  });
+  await expect(deployPilot(context({ SKIP_CONFIRM: '1' }))).rejects.toThrow(/already pending or used on-chain/);
+
+  // 3. Pre-broadcast intent without code and without deployNonce (or unused nonce) -> fails closed
+  rewrite(manifest => {
+    manifest.status = 'in-progress';
+    manifest.contracts.PilotRootCheckpoint = {
+      address: rootAddr,
+      constructorArguments: [CHECKPOINT_ADMIN],
+    };
+  });
+  await expect(deployPilot(context({ SKIP_CONFIRM: '1' }))).rejects.toThrow(/without a transaction hash and no code/);
+  rewrite(manifest => {
+    manifest.status = 'in-progress';
+    manifest.contracts.PilotRootCheckpoint = {
+      address: rootAddr,
+      deployNonce: 99,
+      constructorArguments: [CHECKPOINT_ADMIN],
+    };
+  });
+  await expect(deployPilot(context({ SKIP_CONFIRM: '1' }))).rejects.toThrow(/without a transaction hash and no code/);
+
+  // 4. Resuming a partial manifest checks balance and confirmation when not preConfirmed
+  rewrite(manifest => {
+    manifest.status = 'in-progress';
+    delete manifest.contracts.PilotRootCheckpoint;
+  });
+  chain.state.balance = 0n;
+  await expect(deployPilot(context({ SKIP_CONFIRM: '1' }))).rejects.toThrow(/has no balance/);
+  chain.state.balance = 1n;
+  await expect(deployPilot(context({}, { confirm: async () => 'nope' }))).rejects.toThrow(/not confirmed/);
+
+  // 5. Concurrent lock contention, canonicalLockKeyPath, missing helper binary, and mid-run lock loss
+  expect(canonicalLockKeyPath(manifestPath)).toBe(fs.realpathSync(manifestPath));
+  await withDeploymentLock(`${manifestPath}.lock`, async () => {
+    await expect(deployPilot(context({ SKIP_CONFIRM: '1' }))).rejects.toThrow(/already held/);
+  });
+  await expect(
+    withDeploymentLock(`${manifestPath}.lock`, async () => 'never', 'clearproof-missing-lock-helper-bin'),
+  ).rejects.toThrow(/ENOENT/);
+  await expect(
+    withDeploymentLock(`${manifestPath}.lock`, async ({ pid }) => {
+      process.kill(pid, 'SIGKILL');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return 'done';
+    }),
+  ).rejects.toThrow(/was lost while active/);
 });

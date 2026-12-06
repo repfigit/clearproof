@@ -1,12 +1,13 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
 import { setCode } from "@nomicfoundation/hardhat-network-helpers";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { artifactManifestDigest, deployPilot, PILOT_CONTRACTS, verifyPilotDeployment,
-  type PilotDeployContext } from "../scripts/pilot-deployment";
+  withDeploymentLock, type PilotDeployContext } from "../scripts/pilot-deployment";
 
 // Synthetic key built from the BN254 generators. It passes the verifier's curve checks
 // and proves nothing: these tests exercise deployment, never pairing soundness.
@@ -79,7 +80,8 @@ describe("Pilot deployment script (local Hardhat network)", function () {
       expect(code).to.not.equal("0x");
       expect(record.runtimeCodeHash).to.equal(ethers.keccak256(code));
       expect(record.runtimeSha256).to.equal(sha256(Buffer.from(code.slice(2), "hex")));
-      const receipt = await ethers.provider.getTransactionReceipt(record.deployTxHash);
+      expect(record.deployTxHash).to.be.a("string");
+      const receipt = await ethers.provider.getTransactionReceipt(record.deployTxHash!);
       expect(receipt!.contractAddress).to.equal(record.address);
       expect(receipt!.blockNumber).to.equal(record.blockNumber);
     }
@@ -210,5 +212,75 @@ describe("Pilot deployment script (local Hardhat network)", function () {
     await expect(deployPilot(await context({}, { PILOT_MANIFEST_DIGEST: "ab".repeat(32) })))
       .to.be.rejectedWith(/does not match the operator-pinned manifest digest/);
     expect(fs.existsSync(deployments)).to.equal(false);
+  });
+
+  it("reconciles pre-broadcast intent without deployTxHash and refuses duplicate broadcast (W2-#11)", async function () {
+    await deployPilot(await context());
+    const saved = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const { address, deployNonce, constructorArguments } = saved.contracts.PilotRootCheckpoint;
+    expect(deployNonce).to.be.a("number");
+
+    // 1. Interrupted right after pre-broadcast persist (no deployTxHash) where tx DID mine -> reconciles without redeploy
+    saved.contracts.PilotRootCheckpoint = { address, deployNonce, constructorArguments };
+    saved.status = "in-progress";
+    fs.writeFileSync(manifestPath, JSON.stringify(saved));
+    const block = await ethers.provider.getBlockNumber();
+    const resumed = await deployPilot(await context({ confirm: async () => { throw new Error("must not prompt"); } }));
+    expect(await ethers.provider.getBlockNumber()).to.equal(block);
+    expect(resumed.status).to.equal("complete");
+    expect(resumed.contracts.PilotRootCheckpoint!.runtimeCodeHash)
+      .to.equal(ethers.keccak256(await ethers.provider.getCode(address)));
+
+    // 2. Interrupted pre-broadcast intent where NO code was deployed at predicted address -> fails closed (no duplicate deploy)
+    const unmined = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    unmined.contracts.PilotRootCheckpoint = {
+      address: "0x000000000000000000000000000000000000dEaD",
+      deployNonce,
+      constructorArguments,
+    };
+    unmined.status = "in-progress";
+    fs.writeFileSync(manifestPath, JSON.stringify(unmined));
+    const blockBefore = await ethers.provider.getBlockNumber();
+    await expect(deployPilot(await context())).to.be.rejectedWith(/pre-broadcast intent/);
+    expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
+
+    // 3. Concurrent OS kernel flock blocks overlapping invocations (including via symlinked directory aliases!)
+    const lockTarget = `${manifestPath}.lock`;
+    const symlinkDeployments = path.join(path.dirname(deployments), "deployments-alias");
+    fs.symlinkSync(deployments, symlinkDeployments);
+    await withDeploymentLock(lockTarget, async () => {
+      await expect(deployPilot(await context())).to.be.rejectedWith(/already held/);
+      await expect(deployPilot(await context({ deploymentsDir: symlinkDeployments }))).to.be.rejectedWith(/already held/);
+      expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
+    });
+
+    // 4. SIGKILL of a process holding the lock beside the canonical manifest releases the kernel flock automatically!
+    const lockFile = fs.realpathSync(deployments) + "/" + path.basename(lockTarget);
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        "import fcntl, os, sys, time\n" +
+          "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)\n" +
+          "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
+          "sys.stdout.write('LOCKED\\n'); sys.stdout.flush(); time.sleep(60)\n",
+        lockFile,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    );
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout?.once("data", () => resolve());
+      holder.once("error", reject);
+    });
+    await expect(deployPilot(await context())).to.be.rejectedWith(/already held/);
+    const killed = new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    holder.kill("SIGKILL");
+    await killed;
+    // Now lock is released by OS kernel -> next deployPilot loads manifest and reconciles cleanly!
+    fs.writeFileSync(manifestPath, JSON.stringify(resumed));
+    const recovered = await deployPilot(
+      await context({ confirm: async () => { throw new Error("must not prompt"); } })
+    );
+    expect(recovered.status).to.equal("complete");
   });
 });

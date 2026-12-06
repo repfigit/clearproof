@@ -1304,7 +1304,7 @@ asyncio.run(main())
     assert len((await service.investigate(source.scope, now=152)).timeline) == 1
 
 
-async def test_fireblocks_verified_bytes_retained_atomically_and_private(db):
+async def test_fireblocks_verified_bytes_retained_atomically_and_private(db, monkeypatch):
     import base64
     import hashlib
     import json
@@ -1366,10 +1366,10 @@ async def test_fireblocks_verified_bytes_retained_atomically_and_private(db):
     assert all([await other.get("provider-evidence", ref) is None for ref in persisted["evidence_records"]])
     with pytest.raises(FireblocksError):
         await intake.ingest(raw + b" ", signature, binding, now_ms=now)
-    # Same source timestamp but new identity: evidence is written first, then the
-    # unique sequence index rejects. All new chunks/manifest must roll back.
+    # Event conflict with altered content on the same identity: evidence is written first,
+    # then the immutable event record rejects. All new chunks/manifest must roll back.
     altered = json.loads(raw)
-    altered["id"] = "44444444-4444-4444-8444-444444444444"
+    altered["data"]["status"] = "FAILED"
     conflict = json.dumps(altered).encode()
     with pytest.raises(RecordConflict):
         await intake.ingest(conflict, fixture["sign"](conflict, key), binding, now_ms=now)

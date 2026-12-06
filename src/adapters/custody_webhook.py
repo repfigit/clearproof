@@ -139,7 +139,6 @@ class CustodyWebhookVerifier:
                 "provider": payload.provider,
                 "event_id": payload.event_id,
                 "raw_sha256": hashlib.sha256(raw_body).hexdigest(),
-                "timestamp": timestamp,
             },
         )
         return SourceEvent(

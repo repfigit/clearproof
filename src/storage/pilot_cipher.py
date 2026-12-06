@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from src.protocol.canonical import canonical_bytes
-from src.storage.key_provider import KeyProvider, KeyProviderError, WrappedDek
+from src.storage.key_provider import KeyProvider, KeyProviderError, KeyProviderUnavailableError, WrappedDek
 from src.storage.keyring import KeyRing
 
 _KMS_MAGIC = b"CPK1"
@@ -146,6 +146,8 @@ class RecordCipher:
             if type(value) is not dict or canonical_bytes(value) != plaintext:
                 raise RecordIntegrityError("Stored record is not canonical")
             return value
+        except KeyProviderUnavailableError:
+            raise
         except (InvalidTag, KeyProviderError, ValueError, TypeError, KeyError) as exc:
             raise RecordIntegrityError("Stored record authentication failed") from exc
 

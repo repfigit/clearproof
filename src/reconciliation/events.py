@@ -97,7 +97,22 @@ class Investigation(Record):
     source_authenticity: Literal["caller-required"] = "caller-required"
 
 
-def reconcile(scope: TransferScope, events: tuple[TransferEvent, ...], *, now: int) -> Investigation:
+_CUSTODY_TIEBREAK_RANK = {
+    "created": 0,
+    "submitted": 1,
+    "completed": 2,
+    "failed": 2,
+    "cancelled": 2,
+}
+
+
+def reconcile(
+    scope: TransferScope,
+    events: tuple[TransferEvent, ...],
+    *,
+    now: int,
+    allow_equal_sequence_sources: frozenset[str] = frozenset(),
+) -> Investigation:
     scope = TransferScope.model_validate(scope)
     if type(now) is not int or not 0 <= now <= 2**53 - 1:
         raise ValueError("Invalid projection clock")
@@ -113,19 +128,45 @@ def reconcile(scope: TransferScope, events: tuple[TransferEvent, ...], *, now: i
         previous = unique.get(identity)
         if previous and previous.content_digest != event.content_digest:
             raise ValueError("Conflicting duplicate source event")
-        seq = (event.source_id, event.dimension, event.source_sequence)
-        if seq in sequence and sequence[seq] != event.content_digest:
-            raise ValueError("Conflicting source sequence")
-        sequence[seq] = event.content_digest
+        if event.source_id not in allow_equal_sequence_sources:
+            seq = (event.source_id, event.dimension, event.source_sequence)
+            if seq in sequence and sequence[seq] != event.content_digest:
+                raise ValueError("Conflicting source sequence")
+            sequence[seq] = event.content_digest
         if previous is None or event.ingested_at < previous.ingested_at:
             unique[identity] = event
+
+    def _normalized_sequence(ev: TransferEvent) -> int:
+        # Normalize legacy scaled Fireblocks sequences (created_ms * 2048 + ...) back to
+        # canonical epoch milliseconds so timeline and latest-state selection share one scale.
+        if ev.source_id in allow_equal_sequence_sources and ev.source_sequence >= 10**15:
+            return ev.source_sequence // 2048
+        return ev.source_sequence
+
+    def _tiebreak_rank(ev: TransferEvent) -> int:
+        return _CUSTODY_TIEBREAK_RANK.get(ev.state, 0) if ev.source_id in allow_equal_sequence_sources else 0
+
     timeline = tuple(
-        sorted(unique.values(), key=lambda e: (e.occurred_at, e.source_id, e.source_sequence, e.source_event_id))
+        sorted(
+            unique.values(),
+            key=lambda e: (
+                e.occurred_at,
+                e.source_id,
+                _normalized_sequence(e),
+                _tiebreak_rank(e),
+                e.ingested_at,
+                e.source_event_id,
+            ),
+        )
     )
     latest = {}
+
+    def _order_key(ev: TransferEvent) -> tuple[int, int, int, str]:
+        return (_normalized_sequence(ev), _tiebreak_rank(ev), ev.ingested_at, ev.source_event_id)
+
     for event in timeline:
         stream = (event.dimension, event.source_id)
-        if stream not in latest or latest[stream].source_sequence < event.source_sequence:
+        if stream not in latest or _order_key(latest[stream]) < _order_key(event):
             latest[stream] = event
     states, findings = {}, []
 

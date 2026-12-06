@@ -541,21 +541,31 @@ class PilotTransaction:
             raise ValueError("Transfer event capacity exceeded")
         return [row[0] for row in rows]
 
-    async def index_event(self, record_id: str, scope_digest: str, stream_digest: str, sequence: int) -> None:
+    async def index_event(
+        self,
+        record_id: str,
+        scope_digest: str,
+        stream_digest: str,
+        sequence: int,
+        *,
+        allow_equal_sequence: bool = False,
+    ) -> None:
         self._check_open()
         self._principal.require("events:ingest")
         if type(sequence) is not int or not 1 <= sequence <= 2**53 - 1:
             raise ValueError("Invalid source sequence")
         try:
             await self._conn.execute(
-                "INSERT INTO pilot_event_index (tenant_id, record_id, scope_digest, stream_digest, source_sequence) "
-                "VALUES (%s,%s,%s,%s,%s)",
+                "INSERT INTO pilot_event_index "
+                "(tenant_id, record_id, scope_digest, stream_digest, source_sequence, allow_equal_sequence) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
                 (
                     self.tenant_id,
                     _identifier(record_id),
                     _identifier(scope_digest),
                     _identifier(stream_digest),
                     sequence,
+                    bool(allow_equal_sequence),
                 ),
             )
         except UniqueViolation:

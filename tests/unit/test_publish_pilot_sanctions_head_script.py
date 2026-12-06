@@ -331,3 +331,11 @@ def test_registry_address_rejected_before_rpc(case, extra, message, capsys):
     provider, _, _, _ = case
     assert run(case, *extra) == 1
     assert message in capsys.readouterr().err and provider.calls == []
+
+
+def test_quorum_receipt_and_block_hash_verification_paths(tmp_path, capsys):
+    from tests.unit.test_track_e_pipelines_resilience import (
+        test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read,
+    )
+
+    test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_path, capsys)

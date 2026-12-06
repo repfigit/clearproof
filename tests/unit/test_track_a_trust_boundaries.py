@@ -96,7 +96,9 @@ class _InMemoryEventsTx:
         scopes = sorted(s for s in self.event_index if after is None or s > after)
         return scopes[: limit + 1]
 
-    async def index_event(self, identity: str, scope_digest: str, stream: str, sequence: int):
+    async def index_event(
+        self, identity: str, scope_digest: str, stream: str, sequence: int, *, allow_equal_sequence: bool = False
+    ):
         self.event_index.setdefault(scope_digest, []).append(identity)
 
     async def append_worm_audit(self, *, event_type: str, transfer_ref: str, occurred_at: int, metadata=None):

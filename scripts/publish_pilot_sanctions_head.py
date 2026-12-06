@@ -43,10 +43,16 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from eth_account import Account  # noqa: E402
+from hexbytes import HexBytes  # noqa: E402
 from web3 import HTTPProvider, Web3  # noqa: E402
+from web3.logs import DISCARD  # noqa: E402
 
 from src.chain.pilot_checkpoint import tenant_checkpoint_hash  # noqa: E402
-from src.chain.pilot_quorum import PILOT_QUORUM_CHECKPOINT_ABI, quorum_attestation_input  # noqa: E402
+from src.chain.pilot_quorum import (  # noqa: E402
+    PILOT_QUORUM_CHECKPOINT_ABI,
+    _eth_call_at_canonical_hash,
+    quorum_attestation_input,
+)
 from src.chain.pilot_sanctions_head import (  # noqa: E402
     CHECKPOINT_ABI,
     REGISTRY_ABI,
@@ -84,6 +90,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--runtime-sha256", required=True, help="Pinned SHA-256 of the approved runtime bytecode")
     parser.add_argument("--dry-run", action="store_true", help="Print the plan without sending")
+    parser.add_argument(
+        "--allow-pending",
+        action="store_true",
+        help="Exit 0 when a quorum attestation is recorded on-chain before threshold is reached",
+    )
     return parser
 
 
@@ -198,7 +209,17 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
     return {"plan": plan, "call": call, "verify": (contract, tenant, scope)}
 
 
-def _verify_published(target, contract, tenant, scope, snapshot, receipt) -> None:
+def _verify_published(
+    target,
+    contract,
+    tenant,
+    scope,
+    snapshot,
+    receipt,
+    *,
+    operator: str | None = None,
+    web3: Any = None,
+) -> dict[str, Any]:
     number = receipt["blockNumber"]
     if target == "registry":
         digest, value, _, _, _, _, enabled = contract.functions.head(tenant, SANCTIONS_KIND, scope).call(
@@ -206,14 +227,84 @@ def _verify_published(target, contract, tenant, scope, snapshot, receipt) -> Non
         )
         matches = value == int(snapshot.root) and enabled
     elif target == "quorum":
-        if contract.functions.halted(tenant).call(block_identifier=number):
+        # Classify this transaction directly from its own receipt events AND read end-of-block
+        # state pinned to receipt["blockHash"] via EIP-1898 (requireCanonical=True).
+        halted_events = contract.events.QuorumDisagreementHalted().process_receipt(receipt, errors=DISCARD)
+        if halted_events:
             raise PublishError("Quorum checkpoint entered disagreement halt during attestation")
-        return
+        raw_block_hash = receipt.get("blockHash")
+        if not raw_block_hash:
+            raise PublishError("Quorum receipt is missing canonical blockHash")
+        block_ref = {"blockHash": "0x" + bytes(HexBytes(raw_block_hash)).hex(), "requireCanonical": True}
+        w3 = contract.w3 if web3 is None else web3
+        (halted_now,) = _eth_call_at_canonical_hash(w3, contract, "halted", [tenant], ["bool"], block_ref)
+        if halted_now:
+            raise PublishError("Quorum checkpoint entered disagreement halt during attestation")
+        expected_digest = bytes.fromhex(snapshot.digest)
+        expected_root = int(snapshot.root)
+        published_events = [
+            ev
+            for ev in contract.events.QuorumCheckpointPublished().process_receipt(receipt, errors=DISCARD)
+            if (
+                bytes(ev["args"]["tenantHash"]) == tenant
+                and bytes(ev["args"]["rootScope"]) == scope
+                and bytes(ev["args"]["snapshotDigest"]) == expected_digest
+                and int(ev["args"]["root"]) == expected_root
+                and int(ev["args"]["revision"]) == snapshot.revision
+            )
+        ]
+        attested_events = [
+            ev
+            for ev in contract.events.OperatorAttested().process_receipt(receipt, errors=DISCARD)
+            if (
+                bytes(ev["args"]["tenantHash"]) == tenant
+                and bytes(ev["args"]["rootScope"]) == scope
+                and int(ev["args"]["revision"]) == snapshot.revision
+                and bytes(ev["args"]["snapshotDigest"]) == expected_digest
+                and int(ev["args"]["root"]) == expected_root
+                and (operator is None or ev["args"]["operator"].lower() == operator.lower())
+            )
+        ]
+        (head_tuple,) = _eth_call_at_canonical_hash(
+            w3,
+            contract,
+            "head",
+            [tenant, scope],
+            ["(bytes32,uint256,uint64,uint64,uint64,uint64,uint64,uint8)"],
+            block_ref,
+        )
+        (is_current_now,) = _eth_call_at_canonical_hash(w3, contract, "isCurrent", [tenant, scope], ["bool"], block_ref)
+        digest, root, revision = bytes(head_tuple[0]), int(head_tuple[1]), int(head_tuple[2])
+        head_matches = digest.hex() == snapshot.digest and root == expected_root and revision == snapshot.revision
+        if published_events:
+            if head_matches and is_current_now:
+                return {"receipt_outcome": "published", "head_status": "current", "head_revision": revision}
+            if revision > snapshot.revision and is_current_now:
+                return {
+                    "receipt_outcome": "published",
+                    "head_status": "superseded_current",
+                    "head_revision": revision,
+                }
+            raise PublishError("Published quorum head is not current at receipt block")
+        if attested_events:
+            if head_matches and is_current_now:
+                return {"receipt_outcome": "attested", "head_status": "current", "head_revision": revision}
+            if head_matches and not is_current_now:
+                raise PublishError("Quorum head matched approval but is not current at receipt block")
+            # Without QuorumCheckpointPublished for snapshot.revision, even a higher head revision
+            # in the same block may be a revision jump for a different proposal; treat as pending.
+            return {
+                "receipt_outcome": "pending",
+                "head_status": "superseded" if revision > snapshot.revision else "unchanged",
+                "head_revision": revision,
+            }
+        raise PublishError("Quorum attestation receipt did not record publication or operator attestation")
     else:
         digest, root, revision, *_ = contract.functions.head(tenant, scope).call(block_identifier=number)
         matches = root == int(snapshot.root) and revision == snapshot.revision
     if not matches or bytes(digest).hex() != snapshot.digest:
         raise PublishError("Published head does not match the approval after inclusion")
+    return {"receipt_outcome": "published", "head_status": "current", "head_revision": snapshot.revision}
 
 
 def main(
@@ -245,11 +336,13 @@ def main(
         if not key:
             raise PublishError("PILOT_PUBLISHER_PRIVATE_KEY is required to broadcast")
         account = Account.from_key(key)
+        operator_address: str | None = None
         if args.target == "quorum":
             contract, tenant, _scope = prepared["verify"]
             epoch = contract.functions.configEpochs(tenant).call(block_identifier=plan["block"])
             if not contract.functions.isOperator(tenant, epoch, account.address).call(block_identifier=plan["block"]):
                 raise PublishError("Signing key is not an active quorum operator for this tenant")
+            operator_address = account.address
         elif account.address.lower() != plan["publisher"]:
             raise PublishError("Signing key is not the configured tenant publisher")
         if environ.get("SKIP_CONFIRM") != "1" and prompt("Type 'publish' to broadcast: ").strip() != "publish":
@@ -267,7 +360,23 @@ def main(
         receipt = web3.eth.wait_for_transaction_receipt(tx_hash, timeout=180)
         if receipt["status"] != 1:
             raise PublishError("Publication transaction reverted")
-        _verify_published(args.target, *prepared["verify"], signed.snapshot, receipt)
+        outcome = _verify_published(
+            args.target, *prepared["verify"], signed.snapshot, receipt, operator=operator_address, web3=web3
+        )
+        if outcome["receipt_outcome"] == "pending":
+            print(
+                f"Recorded pending quorum attestation in block {receipt['blockNumber']} "
+                f"(tx 0x{bytes(tx_hash).hex()}); quorum threshold not yet reached, "
+                f"current head revision remains {outcome['head_revision']}"
+            )
+            return 0 if args.allow_pending else 2
+        if outcome["head_status"] == "superseded_current":
+            print(
+                f"Published sanctions head in block {receipt['blockNumber']} (tx 0x{bytes(tx_hash).hex()}); "
+                f"receipt={outcome['receipt_outcome']} revision {signed.snapshot.revision}, "
+                f"current head advanced in same block to revision {outcome['head_revision']}"
+            )
+            return 0
         print(f"Published sanctions head in block {receipt['blockNumber']} (tx 0x{bytes(tx_hash).hex()})")
         return 0
     except (OSError, ValueError, PublishError) as exc:

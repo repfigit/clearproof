@@ -138,13 +138,17 @@ class FireblocksVerifier:
             or data.get("operation") != "TRANSFER"
         ):
             raise ValueError("Notification does not match the authorized transaction")
+        event_id = value["id"]
+        status = data["status"]
+        if type(event_id) is not str or not event_id:
+            raise ValueError("Notification is missing canonical event identifier")
         return SourceEvent(
             scope=binding.scope,
             source_id=binding.source_id,
-            source_event_id=value["id"],
+            source_event_id=event_id,
             source_sequence=created,
             dimension="custody",
-            state=STATUS[data["status"]],
+            state=STATUS[status],
             occurred_at=created // 1000,
             evidence_digest=hashlib.sha256(raw).hexdigest(),
         )
