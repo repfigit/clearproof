@@ -141,12 +141,10 @@ def test_no_cross_layer_circular_imports():
                 if w == v:
                     break
             if len(scc) > 1:
-                layers = {m.split("/")[1] for m in scc}
-                if len(layers) > 1 or "services" in layers or "storage" in layers or "auth" in layers:
-                    forbidden_sccs.append(sorted(scc))
+                forbidden_sccs.append(sorted(scc))
 
     for v in sorted(files):
         if v not in indices:
             strongconnect(v)
 
-    assert not forbidden_sccs, f"Forbidden circular import cluster(s) detected: {forbidden_sccs}"
+    assert not forbidden_sccs, f"Circular import cluster(s) detected in src/: {forbidden_sccs}"

@@ -337,3 +337,13 @@ async def test_security_headers_middleware_passes_through_non_http_scopes():
     middleware = SecurityHeadersMiddleware(inner)
     await middleware({"type": "lifespan"}, None, None)
     assert seen == ["lifespan"]
+
+
+def test_get_auth_config_env_fallback_without_registered_provider(monkeypatch):
+    from src.api import config as api_config
+
+    monkeypatch.setattr(api_config, "_AUTH_DEFAULTS_PROVIDER", None)
+    monkeypatch.setenv("AUTH_MODE", "jwt")
+    monkeypatch.setenv("JWT_ISSUER", "custom-issuer")
+    cfg = api_config.get_auth_config(None)
+    assert cfg.auth_mode == "jwt" and cfg.jwt_issuer == "custom-issuer"

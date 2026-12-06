@@ -7007,3 +7007,28 @@ async def test_slow_groth16_pairing_does_not_hold_tenant_lock_and_preserves_atom
             recipient_trust=recipient_trust,
             now=now + 2,
         )
+
+
+async def test_record_ids_uses_bytewise_c_collation_order_and_cursor(db):
+    s = store(db)
+    # In POSIX/C collation: '-' (0x2d) < '0' (0x30) < '_' (0x5f) < 'a' (0x61) < 'f' (0x66) < 'r' (0x72).
+    # Locale collations like en_US.UTF-8 ignore '-'/'_' at primary weight (sorting 'a-b'/'a_b' after 'aa...').
+    expected = [
+        "0" * 64,
+        "a-b",
+        "a0b",
+        "a_b",
+        "a" * 64,
+        "f" * 64,
+        "r_" + "0" * 62,
+    ]
+    async with s.transaction() as tx:
+        for rid in reversed(expected):
+            await tx.put("root-quorum-halt", rid, {"rid": rid})
+            # Second revision ensures DISTINCT + COLLATE "C" works across multi-revision records
+            await tx.put("root-quorum-halt", rid, {"rid": rid, "rev": 2}, expected_revision=1)
+        assert await tx.record_ids("root-quorum-halt", limit=20) == expected
+        page1 = await tx.record_ids("root-quorum-halt", limit=3)
+        page2 = await tx.record_ids("root-quorum-halt", after=page1[-1], limit=3)
+        page3 = await tx.record_ids("root-quorum-halt", after=page2[-1], limit=3)
+        assert page1 + page2 + page3 == expected

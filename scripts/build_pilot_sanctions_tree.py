@@ -215,10 +215,7 @@ async def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-    os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-    with open(args.output, "w") as handle:
-        json.dump(artifact, handle, indent=2)
-        handle.write("\n")
+    feeds.atomic_write_json(args.output, artifact)
     print(f"Wrote {args.output}")
     print(f"  Root:      {artifact['root']}")
     print(f"  Addresses: {artifact['address_count']} (depth {artifact['depth']})")

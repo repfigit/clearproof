@@ -15,7 +15,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 import jwt
 from fastapi import HTTPException, Request
@@ -128,13 +128,22 @@ def _request_app_state(request: Optional[Request]):
     return getattr(app, "state", None) if app is not None else None
 
 
+_AUTH_DEFAULTS_PROVIDER: Optional[Callable[[], dict[str, Any]]] = None
+
+
+def register_auth_defaults_provider(provider: Callable[[], dict[str, Any]]) -> None:
+    """Register the auth-middleware module-global fallback without a circular import."""
+    global _AUTH_DEFAULTS_PROVIDER
+    _AUTH_DEFAULTS_PROVIDER = provider
+
+
 def get_auth_config(request: Optional[Request] = None) -> AuthConfig:
     """Return ``app.state.auth_config`` when populated, lazily resolving when absent.
 
     During normal serving, lifespan populates ``app.state.auth_config``. When a
     bare ``FastAPI()`` or synthetic ``Request`` is used without lifespan, this
-    falls back to the module-level settings in ``src.api.middleware.auth``
-    and static API-key scope env vars (never raising ``AttributeError``).
+    falls back to the registered auth defaults provider (if loaded) or env vars
+    (never raising ``AttributeError``).
     """
     state = _request_app_state(request)
     if state is not None and _state_has_attr(state, "auth_config"):
@@ -142,14 +151,24 @@ def get_auth_config(request: Optional[Request] = None) -> AuthConfig:
         if isinstance(config, AuthConfig):
             return config
 
-    from src.api.middleware import auth as _auth
+    defaults = (
+        _AUTH_DEFAULTS_PROVIDER()
+        if _AUTH_DEFAULTS_PROVIDER is not None
+        else {
+            "auth_mode": os.getenv("AUTH_MODE", "api-key"),
+            "api_key": os.getenv("API_KEY", ""),
+            "jwt_public_key": os.getenv("JWT_PUBLIC_KEY"),
+            "jwt_issuer": os.getenv("JWT_ISSUER", "zk-travel-rule"),
+            "jwt_audience": os.getenv("JWT_AUDIENCE", "zk-travel-rule-api"),
+        }
+    )
 
     return AuthConfig(
-        auth_mode=_auth.AUTH_MODE,
-        api_key=_auth.API_KEY,
-        jwt_public_key=_auth.JWT_PUBLIC_KEY,
-        jwt_issuer=_auth.JWT_ISSUER,
-        jwt_audience=_auth.JWT_AUDIENCE,
+        auth_mode=defaults["auth_mode"],
+        api_key=defaults["api_key"],
+        jwt_public_key=defaults["jwt_public_key"],
+        jwt_issuer=defaults["jwt_issuer"],
+        jwt_audience=defaults["jwt_audience"],
         siwe_domain=os.environ.get("SIWE_DOMAIN", "localhost"),
         api_key_tenant_id=os.getenv("API_KEY_TENANT_ID"),
         api_key_actor_id=os.getenv("API_KEY_ACTOR_ID"),

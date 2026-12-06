@@ -30,6 +30,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
@@ -335,6 +336,33 @@ def canonical_address_list(addresses: list[str]) -> list[str]:
     return sorted({normalize_address(address) for address in addresses})
 
 
+def atomic_write_json(path: str, payload: dict[str, Any]) -> None:
+    """Write JSON atomically via a same-directory temporary file, fsync, and os.replace."""
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path)
+    os.makedirs(parent, exist_ok=True)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=parent,
+            prefix=f".{os.path.basename(abs_path)}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            json.dump(payload, handle, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, abs_path)
+    except BaseException:
+        if tmp_path is not None and os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
 def verify_list(path: str | None = None) -> bool:
     """Re-check that a written list is canonical and that its count and digest match."""
     path = path or OUTPUT_PATH
@@ -405,6 +433,14 @@ async def main(offline: bool = False, verify: bool = False) -> None:
             all_addresses.extend(eu_addrs)
             source_meta["eu_sanctions_xml"] = eu_meta
             counts["eu_sanctions_xml"] = len(set(eu_addrs))
+
+        failed = sorted(name for name, meta in source_meta.items() if meta.get("error") or not meta.get("fetched"))
+        if failed:
+            print(
+                f"FAIL: sanctions feed(s) did not fetch cleanly: {', '.join(failed)}; nothing written",
+                file=sys.stderr,
+            )
+            sys.exit(1)
     else:
         print("\n[2-4/4] Skipped HTTP fetches (--offline mode)")
         source_meta["mode"] = "offline"
@@ -433,9 +469,7 @@ async def main(offline: bool = False, verify: bool = False) -> None:
         },
     }
 
-    os.makedirs(ARTIFACTS_DIR, exist_ok=True)
-    with open(OUTPUT_PATH, "w") as f:
-        json.dump(output, f, indent=2)
+    atomic_write_json(OUTPUT_PATH, output)
     print(f"\nWrote sanctions address list to {OUTPUT_PATH}")
     print(f"  Addresses: {len(addresses)}")
     print(f"  Digest:    {output['address_list_digest']}")
