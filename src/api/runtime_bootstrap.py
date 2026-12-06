@@ -290,7 +290,13 @@ async def load_bilateral_endpoints(
                 raise ValueError("invalid or duplicate sender")
             senders[tenant_id] = cfg
         for did, cfg in f_receivers.items():
-            if not isinstance(did, str) or type(cfg) is not BilateralReceiverConfig or did in receivers:
+            if (
+                not isinstance(did, str)
+                or type(cfg) is not BilateralReceiverConfig
+                or did in receivers
+                or not isinstance(cfg.replay_store, BilateralReplayStore)
+                or cfg.seen_request_ids is not None
+            ):
                 raise ValueError("invalid or duplicate receiver")
             receivers[did] = cfg
     except Exception:
