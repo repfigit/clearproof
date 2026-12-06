@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import math
 import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -133,17 +134,23 @@ class PilotStore:
         record_id = hashlib.sha256((operation + "\0" + key).encode()).hexdigest()
         return record_id, request_digest
 
+    async def lookup_idempotent_on_tx(
+        self, tx: "PilotTransaction", operation: str, key: str, request: dict
+    ) -> dict | None:
+        """Check an idempotency record inside an already-open tenant transaction."""
+        record_id, request_digest = self._idempotency_binding(operation, key, request)
+        row = await tx._row("idempotency", record_id)
+        if not row:
+            return None
+        cached = self._cipher.open(self.tenant_id, "idempotency", record_id, row)
+        if not hmac.compare_digest(cached["request_digest"], request_digest):
+            raise RecordConflict("Idempotency key belongs to a different request or actor")
+        return cached["result"]
+
     async def lookup_idempotent(self, operation: str, key: str, request: dict) -> dict | None:
         """Check an idempotency record in a short transaction without running slow work."""
-        record_id, request_digest = self._idempotency_binding(operation, key, request)
         async with self.transaction() as tx:
-            row = await tx._row("idempotency", record_id)
-            if not row:
-                return None
-            cached = self._cipher.open(self.tenant_id, "idempotency", record_id, row)
-            if not hmac.compare_digest(cached["request_digest"], request_digest):
-                raise RecordConflict("Idempotency key belongs to a different request or actor")
-            return cached["result"]
+            return await self.lookup_idempotent_on_tx(tx, operation, key, request)
 
     async def run_idempotent(
         self,
@@ -151,6 +158,8 @@ class PilotStore:
         key: str,
         request: dict,
         callback: Callable[["PilotTransaction"], Awaitable[dict]],
+        *,
+        after_idempotency: Callable[["PilotTransaction"], Awaitable[None]] | None = None,
     ) -> dict:
         record_id, request_digest = self._idempotency_binding(operation, key, request)
         async with self.transaction() as tx:
@@ -164,6 +173,8 @@ class PilotStore:
             if type(result) is not dict:
                 raise ValueError("Idempotent operation result must be an object")
             await tx._put("idempotency", record_id, {"request_digest": request_digest, "result": result}, None)
+            if after_idempotency is not None:
+                await after_idempotency(tx)
             return result
 
 
@@ -179,6 +190,42 @@ class PilotTransaction:
     def _check_open(self):
         if self._closed:
             raise RuntimeError("Pilot transaction is closed")
+
+    async def db_clock_seconds(self) -> float:
+        """Read PostgreSQL's own ``clock_timestamp()`` in epoch seconds inside this transaction."""
+        self._check_open()
+        async with self._conn.cursor() as cur:
+            await cur.execute("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision")
+            row = await cur.fetchone()
+        return float(row[0])
+
+    async def enforce_commit_deadline(self, *, deadline_db: float) -> None:
+        """Atomically assert remaining budget on PG ``clock_timestamp()`` and arm ``transaction_timeout``."""
+        self._check_open()
+        if not isinstance(deadline_db, (int, float)) or isinstance(deadline_db, bool) or not math.isfinite(deadline_db):
+            raise ValueError("Commit deadline must be a finite epoch timestamp")
+        async with self._conn.cursor() as cur:
+            await cur.execute(
+                """WITH budget AS (
+                    SELECT FLOOR(
+                        (%s::double precision - EXTRACT(EPOCH FROM clock_timestamp())::double precision) * 1000.0
+                    )::bigint AS rem_ms
+                )
+                SELECT
+                    rem_ms,
+                    CASE WHEN rem_ms > 0 THEN
+                        set_config('transaction_timeout', LEAST(rem_ms, 30000)::text || 'ms', true)
+                    END,
+                    CASE WHEN rem_ms > 0 THEN
+                        set_config('statement_timeout', LEAST(rem_ms, 30000)::text || 'ms', true)
+                    END
+                FROM budget""",
+                (float(deadline_db),),
+            )
+            row = await cur.fetchone()
+        remaining_ms = int(row[0])
+        if remaining_ms <= 0:
+            raise TimeoutError("Authorization validity deadline expired at database commit boundary")
 
     def require_issuer(self, issuer_did: str) -> None:
         self._check_open()

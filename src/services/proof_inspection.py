@@ -16,7 +16,7 @@ from src.prover.pilot_current import inspect_current_statement
 from src.prover.pilot_roots import CurrentRootPins, RootApproval
 from src.prover.pilot_verifier import PairingInspection, PilotPairingVerifier, public_signals
 from src.services.enrollment import load_unrevoked_enrollment
-from src.services.fact_evidence import load_current_facts
+from src.services.fact_evidence import load_current_facts, load_current_facts_with_validity
 from src.services.policy_activation import activation_scope, load_active_policy
 from src.services.quorum_roots import QUORUM_HALT_KIND, quorum_halt_record_id, resolve_root_head
 from src.storage.database import Database
@@ -176,6 +176,27 @@ class ProofInspectionService:
         inspection = await self._pair_statement(proof, signals, credential=credential, now=now)
         return self._finish_evaluation(external, inspection, proof, signals, now=now)
 
+    async def _revalidate_evaluation_state_with_validity(
+        self,
+        tx: PilotTransaction,
+        credential_id: str,
+        fact_ids: tuple[str, ...],
+        *,
+        fact_trust: FactTrustStore,
+        now: int,
+    ) -> tuple:
+        """Recheck retained facts, active policy, credential, and roots inside a commit tx with fact cutoff."""
+        external, facts_valid_until = await load_current_facts_with_validity(
+            tx,
+            fact_trust,
+            fact_ids,
+            transfer=self._inputs["transfer"],
+            context=self._context,
+            now=now,
+        )
+        credential = await self._load_current_credential(tx, credential_id, now=now)
+        return external, facts_valid_until, credential
+
     async def _revalidate_evaluation_state(
         self,
         tx: PilotTransaction,
@@ -186,15 +207,9 @@ class ProofInspectionService:
         now: int,
     ) -> tuple:
         """Recheck retained facts, active policy, credential, and roots inside a commit tx."""
-        external = await load_current_facts(
-            tx,
-            fact_trust,
-            fact_ids,
-            transfer=self._inputs["transfer"],
-            context=self._context,
-            now=now,
+        external, _, credential = await self._revalidate_evaluation_state_with_validity(
+            tx, credential_id, fact_ids, fact_trust=fact_trust, now=now
         )
-        credential = await self._load_current_credential(tx, credential_id, now=now)
         return external, credential
 
     def _finish_evaluation(

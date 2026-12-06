@@ -69,7 +69,7 @@ class FactEvidenceService:
             return await load_current_facts(tx, self._trust, identifiers, transfer=transfer, context=context, now=now)
 
 
-async def load_current_facts(
+async def load_current_facts_with_validity(
     tx: PilotTransaction,
     trust: FactTrustStore,
     identifiers: tuple[str, ...],
@@ -77,8 +77,8 @@ async def load_current_facts(
     transfer: Transfer,
     context: VerificationContext,
     now: int,
-) -> PolicyFacts:
-    """Load within the caller's tenant transaction; caller enforces policy:read."""
+) -> tuple[PolicyFacts, int]:
+    """Load within the caller's tenant transaction and return ``(facts, valid_until)``."""
     if type(identifiers) is not tuple or len(identifiers) > 64 or len(set(identifiers)) != len(identifiers):
         raise FactTrustError("Expected at most 64 distinct fact references")
     approvals = []
@@ -90,6 +90,22 @@ async def load_current_facts(
         if fact_evidence_id(signed) != identifier:
             raise FactTrustError("Retained fact evidence identity mismatch")
         approvals.append(signed)
-    return trust.verify_for_context(
+    return trust._verify_with_validity(
         tuple(approvals), transfer=transfer, context=context, tenant_id=tx.tenant_id, now=now
     )
+
+
+async def load_current_facts(
+    tx: PilotTransaction,
+    trust: FactTrustStore,
+    identifiers: tuple[str, ...],
+    *,
+    transfer: Transfer,
+    context: VerificationContext,
+    now: int,
+) -> PolicyFacts:
+    """Load within the caller's tenant transaction; caller enforces policy:read."""
+    facts, _ = await load_current_facts_with_validity(
+        tx, trust, identifiers, transfer=transfer, context=context, now=now
+    )
+    return facts

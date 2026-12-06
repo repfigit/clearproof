@@ -7,6 +7,15 @@ from src.protocol.canonical import canonical_bytes, record_digest
 from src.protocol.decision_attestation import SignedDecision
 from src.protocol.information_approval import SignedInformationApproval
 from src.protocol.transfer_information import validate_transfer_information
+from src.prover.generated_signals import (
+    AUTHORIZATION_NULLIFIER_INDEX,
+    DOMAIN_CHAIN_ID_INDEX,
+    DOMAIN_REGISTRY_INDEX,
+    EVALUATED_AT_INDEX,
+    PROOF_EXPIRES_AT_INDEX,
+    PROOF_LIFETIME_SECONDS,
+)
+from src.prover.pilot_verifier import public_signals
 from src.sar.pilot_envelope import open_pilot_envelope
 
 PROFILE = "clearproof-local-bilateral-v1"
@@ -20,6 +29,25 @@ REQUEST_FIELDS = (
     "recipient_key_id",
     "information_signature_digest",
 )
+
+
+def validate_bilateral_authorization_signals(raw_signals, *, receipt: dict, context) -> list[str]:
+    """Validate pilot-transfer-v3 public signal count, BN254 field bounds, and receipt/context bindings."""
+    signals = public_signals(raw_signals)
+    nullifier = signals[AUTHORIZATION_NULLIFIER_INDEX]
+    evaluated_at = int(signals[EVALUATED_AT_INDEX])
+    expires_at = int(signals[PROOF_EXPIRES_AT_INDEX])
+    if (
+        nullifier == "0"
+        or format(int(nullifier), "064x") != receipt.get("nullifier")
+        or evaluated_at != context.evaluated_at
+        or expires_at != receipt.get("expires_at")
+        or not evaluated_at < expires_at <= evaluated_at + PROOF_LIFETIME_SECONDS
+        or signals[DOMAIN_CHAIN_ID_INDEX] != context.deployment_chain_id
+        or signals[DOMAIN_REGISTRY_INDEX] != str(int(context.deployment_address, 16))
+    ):
+        raise ValueError("Bilateral authorization public signals do not match receipt or context")
+    return signals
 
 
 def build_pilot_request(record: dict, receipt: dict) -> dict:
@@ -110,6 +138,7 @@ class LocalBilateralCounterparty:
             or not receipt["authorized_at"] <= now < receipt["expires_at"]
         ):
             raise ValueError("Bilateral authorization scope is invalid or expired")
+        validate_bilateral_authorization_signals(authorization["signals"], receipt=receipt, context=self.context)
         self.decision_trust.verify(
             SignedDecision.model_validate(request["decision"]), receipt, self.context, verified_at=now
         )

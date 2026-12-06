@@ -15,6 +15,7 @@ from pydantic import Field
 from src.auth.principal import Principal
 from src.protocol.canonical import canonical_bytes
 from src.protocol.transfer import Record
+from src.registry.poseidon import BN254_SCALAR_FIELD
 from src.storage.database import Database
 from src.storage.pilot_cipher import RecordCipher
 from src.storage.worm_audit import (
@@ -97,17 +98,128 @@ FORBIDDEN_EXPORT_KEYS = frozenset(
     }
 )
 
+# Event-specific safe structured metadata allowlists for the 14 internal system WORM event types.
+# Free-form admin/caller strings (such as ``reason`` on ``root_quorum_halt_cleared``) are omitted.
+SYSTEM_EVENT_EXPORT_METADATA_KEYS: dict[str, frozenset[str]] = {
+    "api_key_created": frozenset({"actor_id", "delegated_by", "role_count"}),
+    "api_key_revoked": frozenset({"actor_id", "delegated_by"}),
+    "api_key_rotated": frozenset({"actor_id", "delegated_by", "replaced_key_id"}),
+    "authorization_consumed": frozenset({"delegated_by", "outcome", "policy_digest", "recipient_key_id"}),
+    "credential_enrolled": frozenset({"delegated_by", "issuer_did"}),
+    "credential_revoked": frozenset({"delegated_by", "reason_code"}),
+    "policy_activated": frozenset({"delegated_by", "policy_digest", "revision"}),
+    "root_quorum_disagreement_halt": frozenset({"conflicting_root_count", "conflicting_roots", "delegated_by", "kind"}),
+    "root_quorum_halt_cleared": frozenset({"delegated_by", "kind"}),
+    "root_quorum_published": frozenset({"attestation_count", "delegated_by", "kind", "revision", "root", "threshold"}),
+    "sanctions_rescreen_completed": frozenset(
+        {
+            "delegated_by",
+            "hit_credential_count",
+            "hit_session_count",
+            "revoked_credential_count",
+            "sanctions_root",
+            "scanned_credentials",
+            "scanned_sessions",
+        }
+    ),
+    "transfer_event_ingested": frozenset({"delegated_by", "dimension", "event_id", "provenance", "source_id", "state"}),
+    "wallet_ownership_revoked": frozenset({"delegated_by"}),
+    "wallet_ownership_verified": frozenset({"delegated_by", "method"}),
+}
 
-def redact_sar_metadata(value: Any) -> tuple[Any, int]:
-    """Recursively remove forbidden SAR/raw-PII keys from metadata, returning (cleaned, redacted_count)."""
+SYSTEM_EXPORT_METADATA_KEYS = frozenset().union(*SYSTEM_EVENT_EXPORT_METADATA_KEYS.values())
+# System events whose transfer_ref is a trusted server-computed digest or server-generated
+# random nonce (excludes externally supplied transfer_ids and credential_nonces, plus
+# scope-formatted refs on root_quorum_disagreement_halt).
+SYSTEM_TRUSTED_DIGEST_REF_EVENTS = frozenset(SYSTEM_EVENT_EXPORT_METADATA_KEYS) - {
+    "credential_enrolled",
+    "credential_revoked",
+    "transfer_event_ingested",
+    "root_quorum_disagreement_halt",
+}
+
+# Strict structured allowlist for caller-authored and legacy entries: only closed-set
+# enums and positive integer revisions survive; caller-supplied hex strings, digests,
+# DIDs, identifiers, nested containers, and arbitrary text are stripped.
+CALLER_EXPORT_METADATA_KEYS = frozenset({"outcome", "revision"})
+ALLOWED_EXPORT_METADATA_KEYS = SYSTEM_EXPORT_METADATA_KEYS
+
+SAFE_TRANSFER_REF_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
+SYSTEM_QUORUM_SCOPE_REF_RE = re.compile(r"^(issuance-root|issuer-root|sanctions-root):[1-9][0-9]{0,18}$")
+HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
+SCALAR_RE = re.compile(r"^(0|[1-9][0-9]{0,77})$")
+ALLOWED_OUTCOME_VALUES = frozenset(
+    {"ALLOW", "DENY", "INDETERMINATE", "accepted", "rejected", "information-requested", "pending", "timeout"}
+)
+ALLOWED_REVOCATION_REASON_CODES = frozenset(
+    {
+        "administrative",
+        "customer-request",
+        "customer_request",
+        "issuer-revoked",
+        "issuer_revoked",
+        "key-compromise",
+        "key_compromise",
+        "kyc-expired",
+        "kyc_expired",
+        "kyc-failed",
+        "kyc_failed",
+        "sanctions-hit",
+        "sanctions_hit",
+        "superseded",
+    }
+)
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def _is_bn254_scalar(value: Any) -> bool:
+    return isinstance(value, str) and bool(SCALAR_RE.fullmatch(value)) and int(value) < BN254_SCALAR_FIELD
+
+
+def _is_safe_caller_metadata_value(key: str, value: Any) -> bool:
+    if key == "outcome":
+        return isinstance(value, str) and value in ALLOWED_OUTCOME_VALUES
+    return type(value) is int and 1 <= value < 2**53
+
+
+def _is_safe_system_metadata_value(key: str, value: Any) -> bool:
+    if key == "conflicting_roots":
+        return isinstance(value, list) and all(_is_bn254_scalar(item) for item in value)
+    if key == "reason_code":
+        return isinstance(value, str) and value in ALLOWED_REVOCATION_REASON_CODES
+    if isinstance(value, (dict, list)):
+        return False
+    return True
+
+
+def redact_sar_metadata(
+    value: Any,
+    *,
+    allowed_keys: frozenset[str] = CALLER_EXPORT_METADATA_KEYS,
+    strict_caller_schema: bool = False,
+    system_schema: bool = False,
+) -> tuple[Any, int]:
+    """Allowlist-sanitize metadata for external supervisor export, returning (cleaned, redacted_count)."""
     if isinstance(value, dict):
         cleaned: dict[str, Any] = {}
         removed = 0
         for key, item in value.items():
-            if key in FORBIDDEN_EXPORT_KEYS:
+            if key in FORBIDDEN_EXPORT_KEYS or key not in allowed_keys:
                 removed += 1
                 continue
-            sub_clean, sub_removed = redact_sar_metadata(item)
+            if strict_caller_schema:
+                if not _is_safe_caller_metadata_value(key, item):
+                    removed += 1
+                    continue
+                cleaned[key] = item
+                continue
+            if system_schema:
+                if not _is_safe_system_metadata_value(key, item):
+                    removed += 1
+                    continue
+                cleaned[key] = item
+                continue
+            sub_clean, sub_removed = redact_sar_metadata(item, allowed_keys=allowed_keys)
             cleaned[key] = sub_clean
             removed += sub_removed
         return cleaned, removed
@@ -115,7 +227,7 @@ def redact_sar_metadata(value: Any) -> tuple[Any, int]:
         items = []
         removed = 0
         for item in value:
-            sub_clean, sub_removed = redact_sar_metadata(item)
+            sub_clean, sub_removed = redact_sar_metadata(item, allowed_keys=allowed_keys)
             items.append(sub_clean)
             removed += sub_removed
         return items, removed
@@ -133,6 +245,15 @@ def _contains_forbidden_keys(value: Any) -> bool:
     return False
 
 
+def _csv_safe_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula triggers on string cells before CSV serialization."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in _CSV_FORMULA_PREFIXES or value.lstrip(" \t\r\n").startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _render_csv(entries: list[dict[str, Any]]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
@@ -142,14 +263,14 @@ def _render_csv(entries: list[dict[str, Any]]) -> str:
     for entry in entries:
         writer.writerow(
             [
-                entry["sequence"],
-                entry["entry_id"],
-                entry["entry_origin"],
-                entry["event_type"],
-                entry["actor_id"],
-                entry["transfer_ref"],
-                entry["occurred_at"],
-                entry["entry_hash"],
+                _csv_safe_cell(entry["sequence"]),
+                _csv_safe_cell(entry["entry_id"]),
+                _csv_safe_cell(entry["entry_origin"]),
+                _csv_safe_cell(entry["event_type"]),
+                _csv_safe_cell(entry["actor_id"]),
+                _csv_safe_cell(entry["transfer_ref"]),
+                _csv_safe_cell(entry["occurred_at"]),
+                _csv_safe_cell(entry["entry_hash"]),
             ]
         )
     return buf.getvalue()
@@ -206,7 +327,37 @@ class SupervisorExportService:
         exported_entries: list[dict[str, Any]] = []
         redacted_fields = 0
         for entry in raw_entries:
-            clean_meta, removed = redact_sar_metadata(entry["metadata"])
+            entry_origin = entry.get("entry_origin", "legacy")
+            is_system = entry_origin == "system"
+            if is_system:
+                event_keys = SYSTEM_EVENT_EXPORT_METADATA_KEYS.get(entry["event_type"], frozenset())
+                clean_meta, removed = redact_sar_metadata(
+                    entry["metadata"],
+                    allowed_keys=event_keys,
+                    system_schema=True,
+                )
+            else:
+                clean_meta, removed = redact_sar_metadata(
+                    entry["metadata"],
+                    allowed_keys=CALLER_EXPORT_METADATA_KEYS,
+                    strict_caller_schema=True,
+                )
+            raw_ref = entry["transfer_ref"]
+            if (
+                is_system
+                and isinstance(raw_ref, str)
+                and (
+                    (entry["event_type"] in SYSTEM_TRUSTED_DIGEST_REF_EVENTS and HEX32_RE.fullmatch(raw_ref))
+                    or (
+                        entry["event_type"] == "root_quorum_disagreement_halt"
+                        and SYSTEM_QUORUM_SCOPE_REF_RE.fullmatch(raw_ref)
+                    )
+                )
+            ):
+                exported_ref = raw_ref
+            else:
+                exported_ref = f"ref:{entry['entry_id'][:16]}"
+                removed += 1
             redacted_fields += removed
             exported_entries.append(
                 {
@@ -214,10 +365,10 @@ class SupervisorExportService:
                     "entry_id": entry["entry_id"],
                     "prev_hash": entry["prev_hash"],
                     "entry_hash": entry["entry_hash"],
-                    "entry_origin": entry.get("entry_origin", "legacy"),
+                    "entry_origin": entry_origin,
                     "event_type": entry["event_type"],
                     "actor_id": entry["actor_id"],
-                    "transfer_ref": entry["transfer_ref"],
+                    "transfer_ref": exported_ref,
                     "occurred_at": entry["occurred_at"],
                     "metadata": clean_meta,
                     "metadata_redacted": removed > 0,

@@ -5,7 +5,12 @@ from dataclasses import dataclass
 from pydantic import Field, model_validator
 
 from src.protocol.discovery_profile import parse_target
-from src.protocol.root_quorum import QuorumAttestedRoot, RootQuorumPolicy, verify_root_quorum
+from src.protocol.root_quorum import (
+    QuorumAttestedRoot,
+    RootQuorumPolicy,
+    verify_root_quorum,
+    verify_root_quorum_with_validity,
+)
 from src.protocol.root_snapshot import RootSnapshot, RootTrustError, RootTrustStore, SignedRootSnapshot
 from src.protocol.transfer import Address, Hex32, OpaqueId, Record, VerificationContext
 from src.prover.pilot_compliance import PROFILE
@@ -38,6 +43,7 @@ class VerifiedPilotRoots:
     issuers: RootSnapshot
     sanctions: RootSnapshot
     checked_at: int
+    valid_until: int
 
 
 def verify_pilot_roots(
@@ -69,6 +75,7 @@ def verify_pilot_roots(
     ):
         raise RootTrustError("Root pins do not match the pilot verification context")
     verified = []
+    cutoffs = []
     for approval, kind, expected in (
         (issuance, "issuance-root", pins.issuance_digest),
         (issuers, "issuer-root", pins.issuer_digest),
@@ -84,7 +91,7 @@ def verify_pilot_roots(
             if policy is None:
                 raise RootTrustError("Missing root quorum policy for quorum-attested root")
             validated_policy = RootQuorumPolicy.model_validate(policy)
-            snapshot = verify_root_quorum(approval, validated_policy, now=now)
+            snapshot, root_valid_until = verify_root_quorum_with_validity(approval, validated_policy, now=now)
             verify_root_quorum(approval, validated_policy, now=context.evaluated_at)
             if snapshot.digest != expected:
                 raise RootTrustError("Root approval does not match the trusted current context")
@@ -99,9 +106,11 @@ def verify_pilot_roots(
                 kind=kind,
             )
             trust.verify_historical(approval, evaluated_at=context.evaluated_at)
+            root_valid_until = trust.current_valid_until(approval, now=now)
         if snapshot.tree_depth != ROOT_TREE_DEPTHS[kind] or (
             kind == "issuance-root" and snapshot.issuer_did != pins.issuer_did
         ):
             raise RootTrustError("Root does not match the pilot tree or credential issuer")
         verified.append(snapshot)
-    return VerifiedPilotRoots(*verified, checked_at=now)
+        cutoffs.append(root_valid_until)
+    return VerifiedPilotRoots(*verified, checked_at=now, valid_until=min(cutoffs))

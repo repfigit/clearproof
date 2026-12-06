@@ -168,6 +168,20 @@ class RootTrustStore:
             return snapshot
         raise RootTrustError("Root approval has no trusted authority in scope")
 
+    def current_valid_until(self, signed: SignedRootSnapshot, *, now: int) -> int:
+        """Exclusive scheduled cutoff for a verified single-authority root snapshot."""
+        snapshot = self.verify_historical(signed, evaluated_at=now, verified_at=now)
+        return min(
+            [
+                snapshot.expires_at,
+                *(
+                    a.compromised_at
+                    for a in self._authorities
+                    if a.key_id == snapshot.key_id and a.compromised_at is not None
+                ),
+            ]
+        )
+
     def verify_current(
         self,
         signed: SignedRootSnapshot,

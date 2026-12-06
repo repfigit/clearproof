@@ -485,7 +485,7 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       tree = renderWorkbench();
       expect(JSON.stringify(tree)).toContain('Root quorum: REJECTED');
 
-      // Edit policy & bundles textareas + running state
+      // Edit policy & bundles textareas back to valid inputs, then test independent now & verified_at clocks
       const quorumTextAreas = findAll(tree, el => el.type === 'textarea');
       (quorumTextAreas[0].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
         target: { value: quorum.policyJson },
@@ -493,6 +493,44 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       (quorumTextAreas[1].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
         target: { value: quorum.validBundlesJson },
       });
+      tree = renderWorkbench();
+
+      // Edit freshness clock (now) and compromise review clock (verified_at) independently
+      const quorumInputs = findAll(tree, el => el.type === 'input');
+      expect(quorumInputs).toHaveLength(2);
+      // Invalid non-numeric clock fails closed with invalid_clock
+      (quorumInputs[0].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: 'not-a-timestamp' },
+      });
+      tree = renderWorkbench();
+      (findAll(tree, el => el.type === 'button')[3].props as { onClick: () => void }).onClick();
+      await flush();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('invalid_clock');
+
+      // Blank verified_at defaults review clock to now
+      (quorumInputs[0].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: String(quorum.referenceNow) },
+      });
+      (quorumInputs[1].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: '' },
+      });
+      tree = renderWorkbench();
+      (findAll(tree, el => el.type === 'button')[3].props as { onClick: () => void }).onClick();
+      await flush();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Root quorum: ACCEPTED');
+
+      // Independent historical now + later verified_at review clock (e.g. post-signing compromise review)
+      (quorumInputs[1].props as { onChange: (e: { target: { value: string } }) => void }).onChange({
+        target: { value: String(quorum.referenceNow + 120) },
+      });
+      tree = renderWorkbench();
+      (findAll(tree, el => el.type === 'button')[3].props as { onClick: () => void }).onClick();
+      await flush();
+      tree = renderWorkbench();
+      expect(JSON.stringify(tree)).toContain('Root quorum: ACCEPTED');
+
       hookControl.states[9] = true;
       tree = renderWorkbench();
       expect(JSON.stringify(tree)).toContain('Verifying quorum');

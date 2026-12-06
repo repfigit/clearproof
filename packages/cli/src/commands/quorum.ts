@@ -22,13 +22,15 @@ quorumCommand
   .requiredOption('--bundle <file>', 'Path to QuorumAttestedRoot JSON object or array of candidate bundles')
   .requiredOption('--policy <file>', 'Path to RootQuorumPolicy JSON file')
   .option('--now <epoch>', 'Unix epoch seconds for freshness checks (defaults to current time)')
-  .action((opts: { bundle: string; policy: string; now?: string }) => {
+  .option('--verified-at <epoch>', 'Unix epoch seconds for historical compromise review checks (defaults to --now)')
+  .action((opts: { bundle: string; policy: string; now?: string; verifiedAt?: string }) => {
     const bundle = readJsonValue(opts.bundle);
     const policy = readJsonValue(opts.policy);
     const now = opts.now !== undefined ? Number(opts.now) : Math.floor(Date.now() / 1000);
+    const verifiedAt = opts.verifiedAt !== undefined ? Number(opts.verifiedAt) : undefined;
     const result = Array.isArray(bundle)
-      ? reconcileRootQuorumOffline(bundle, policy, now)
-      : verifyRootQuorumOffline(bundle, policy, now);
+      ? reconcileRootQuorumOffline(bundle, policy, now, verifiedAt)
+      : verifyRootQuorumOffline(bundle, policy, now, verifiedAt);
     printJson(result);
     process.exitCode = result.valid ? 0 : 1;
   });

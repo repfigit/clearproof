@@ -490,8 +490,26 @@ async def test_unified_bilateral_adapter_trisa_and_taip10():
     vp = adapter.build_taip10_presentation(
         b["record"], b["receipt"], originator_vasp_did=b["sender_did"], signing_key=b["sender_key"]
     )
-    assert adapter.verify_taip10_presentation(vp, public_key=b["sender_key"].public_key()) is True
-    assert adapter.verify_taip10_presentation(vp, public_key=b["recipient_sign_key"].public_key()) is False
+    assert (
+        adapter.verify_taip10_presentation(
+            vp,
+            public_key=b["sender_key"].public_key(),
+            receipt=b["receipt"],
+            context=b["context"],
+            authorization_request=b["record"],
+        )
+        is True
+    )
+    assert (
+        adapter.verify_taip10_presentation(
+            vp,
+            public_key=b["recipient_sign_key"].public_key(),
+            receipt=b["receipt"],
+            context=b["context"],
+            authorization_request=b["record"],
+        )
+        is False
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -51,6 +51,8 @@ export function RegulatorWorkbench({
   const [quorumBundlesJson, setQuorumBundlesJson] = useState<string>(sampleQuorumValidBundlesJson);
   const [quorumRunning, setQuorumRunning] = useState<boolean>(false);
   const [quorumResult, setQuorumResult] = useState<BrowserRootQuorumResult | null>(null);
+  const [quorumNowInput, setQuorumNowInput] = useState<string>(String(sampleQuorumReferenceNow));
+  const [quorumVerifiedAtInput, setQuorumVerifiedAtInput] = useState<string>(String(sampleQuorumReferenceNow));
 
   function applyPilotPreset(nextSignals: string[]) {
     setPilotSignals(nextSignals);
@@ -81,19 +83,35 @@ export function RegulatorWorkbench({
     void runPackVerify(nextJson, samplePackPublicKeyHex);
   }
 
-  async function runQuorumVerify(bundlesText: string, policyText: string) {
+  function parseQuorumEpochInput(raw: string): number {
+    const trimmed = raw.trim();
+    if (!/^(0|[1-9][0-9]*)$/.test(trimmed)) return Number.NaN;
+    return Number(trimmed);
+  }
+
+  async function runQuorumVerify(
+    bundlesText: string,
+    policyText: string,
+    nowText: string = quorumNowInput,
+    verifiedAtText: string = quorumVerifiedAtInput,
+  ) {
     setQuorumRunning(true);
     try {
-      setQuorumResult(await reconcileRootQuorumInBrowser(bundlesText, policyText, sampleQuorumReferenceNow));
+      const nowEpoch = parseQuorumEpochInput(nowText);
+      const verifiedAtEpoch = verifiedAtText.trim() === '' ? undefined : parseQuorumEpochInput(verifiedAtText);
+      setQuorumResult(await reconcileRootQuorumInBrowser(bundlesText, policyText, nowEpoch, verifiedAtEpoch));
     } finally {
       setQuorumRunning(false);
     }
   }
 
   function applyQuorumPreset(nextBundlesJson: string) {
+    const refNow = String(sampleQuorumReferenceNow);
     setQuorumPolicyJson(sampleQuorumPolicyJson);
     setQuorumBundlesJson(nextBundlesJson);
-    void runQuorumVerify(nextBundlesJson, sampleQuorumPolicyJson);
+    setQuorumNowInput(refNow);
+    setQuorumVerifiedAtInput(refNow);
+    void runQuorumVerify(nextBundlesJson, sampleQuorumPolicyJson, refNow, refNow);
   }
 
   const tabButtonClass = (tab: WorkbenchTab) =>
@@ -325,6 +343,35 @@ export function RegulatorWorkbench({
               >
                 Tamper operator signature
               </button>
+            </div>
+
+            <div className="x:grid x:grid-cols-1 x:gap-3 x:sm:grid-cols-2">
+              <label className="x:flex x:flex-col x:gap-1 x:text-xs">
+                <span className="x:font-mono x:text-gray-600 x:dark:text-gray-400">
+                  Freshness clock (now, Unix epoch)
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Quorum freshness clock (now)"
+                  value={quorumNowInput}
+                  onChange={event => setQuorumNowInput(event.target.value)}
+                  className="x:rounded x:border x:border-gray-300 x:dark:border-gray-700 x:bg-transparent x:px-2.5 x:py-1.5 x:font-mono x:text-xs"
+                />
+              </label>
+              <label className="x:flex x:flex-col x:gap-1 x:text-xs">
+                <span className="x:font-mono x:text-gray-600 x:dark:text-gray-400">
+                  Compromise review clock (verified_at, Unix epoch; blank = now)
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Quorum compromise review clock (verified_at)"
+                  value={quorumVerifiedAtInput}
+                  onChange={event => setQuorumVerifiedAtInput(event.target.value)}
+                  className="x:rounded x:border x:border-gray-300 x:dark:border-gray-700 x:bg-transparent x:px-2.5 x:py-1.5 x:font-mono x:text-xs"
+                />
+              </label>
             </div>
 
             <label className="x:flex x:flex-col x:gap-1 x:text-xs">

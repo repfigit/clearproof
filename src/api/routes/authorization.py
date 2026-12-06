@@ -1,5 +1,7 @@
 """Explicit local authorization, distinct from observation and fund execution."""
 
+import time
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from src.api.config import require_record_cipher
@@ -26,6 +28,14 @@ from src.services.transfer_consumption_backfill import (
 )
 from src.storage.pilot import RecordConflict, ReplayConflict, TransferConsumptionIndexIncomplete
 from src.storage.pilot_cipher import RecordIntegrityError
+
+_DEFAULT_INSPECTION_TIME = inspection_time
+
+
+def _authorization_commit_clock() -> int | float:
+    """Use subsecond wall time in production while honoring monkeypatched ``inspection_time``."""
+    return time.time() if inspection_time is _DEFAULT_INSPECTION_TIME else inspection_time()
+
 
 router = APIRouter(
     prefix="/pilot/proof",
@@ -73,6 +83,7 @@ async def authorize_proof(request: Request, principal: Principal = Depends(Tenan
     except (KeyError, ValueError, RuntimeError, TypeError, RecordIntegrityError):
         raise HTTPException(status_code=503, detail="Pilot authorization configuration is unavailable") from None
     try:
+        now_sample = _authorization_commit_clock()
         receipt = await service.authorize(
             body.credential_id,
             proof,
@@ -86,8 +97,8 @@ async def authorize_proof(request: Request, principal: Principal = Depends(Tenan
             recipient_trust=target.recipient_trust,
             recipient_key_id=target.recipient_key_id,
             idempotency_key=body.idempotency_key,
-            now=inspection_time(),
-            commit_clock=inspection_time,
+            now=int(now_sample),
+            commit_clock=_authorization_commit_clock,
         )
     except PairingCapacityExceeded:
         raise HTTPException(

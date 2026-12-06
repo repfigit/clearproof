@@ -108,15 +108,40 @@ async def _discovery_response_body(response) -> bytes:
         raise DiscoveryInvalid("Discovery redirects are forbidden")
     if response.status != 200:
         raise DiscoveryUnavailable(f"Discovery service returned HTTP {response.status}")
-    headers = {key.lower(): value.lower() for key, value in response.headers}
-    if headers.get(b"content-type", b"").split(b";")[0].strip() != b"application/json":
+    headers: dict[bytes, list[bytes]] = {}
+    for key, value in response.headers:
+        headers.setdefault(key.lower(), []).append(value.lower())
+    content_types = headers.get(b"content-type", [])
+    if len(content_types) != 1 or content_types[0].split(b";")[0].strip() != b"application/json":
         raise DiscoveryInvalid("Discovery requires application/json")
-    if headers.get(b"content-encoding", b"identity") != b"identity":
+    encodings = [
+        part.strip() for raw_val in headers.get(b"content-encoding", []) for part in raw_val.split(b",") if part.strip()
+    ]
+    if any(enc != b"identity" for enc in encodings):
         raise DiscoveryInvalid("Compressed discovery responses are unsupported")
-    body = await response.aread()
-    if len(body) > MAX_DOCUMENT_BYTES:
-        raise DiscoveryInvalid("Discovery document exceeds 64 KiB")
-    return body
+    for raw_cl in headers.get(b"content-length", []):
+        try:
+            declared_length = int(raw_cl.strip())
+        except ValueError:
+            raise DiscoveryInvalid("Invalid discovery Content-Length header") from None
+        if declared_length < 0 or declared_length > MAX_DOCUMENT_BYTES:
+            raise DiscoveryInvalid("Discovery document exceeds 64 KiB")
+    chunks = bytearray()
+    async for chunk in response.aiter_stream():
+        if len(chunks) + len(chunk) > MAX_DOCUMENT_BYTES:
+            raise DiscoveryInvalid("Discovery document exceeds 64 KiB")
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+async def _fetch_stream_body(pool: httpcore.AsyncConnectionPool, target: DiscoveryTarget, timeout: float) -> bytes:
+    async with pool.stream(
+        "GET",
+        target.url,
+        headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+        extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool"), timeout)},
+    ) as response:
+        return await _discovery_response_body(response)
 
 
 async def fetch_document(
@@ -149,16 +174,7 @@ async def fetch_document(
                 max_connections=1,
                 max_keepalive_connections=0,
             ) as pool:
-                response = await pool.request(
-                    "GET",
-                    target.url,
-                    headers={"Accept": "application/json", "Accept-Encoding": "identity"},
-                    extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool"), timeout)},
-                )
-                try:
-                    body = await _discovery_response_body(response)
-                finally:
-                    await response.aclose()
+                body = await _fetch_stream_body(pool, target, timeout)
 
         def reject_constant(value):
             raise ValueError("Non-JSON numeric constant")

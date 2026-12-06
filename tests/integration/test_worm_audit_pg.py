@@ -47,15 +47,15 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
     e1 = await ledger_a.append(
         WormAuditAppendRequest(
             event_type="external-review-opened",
-            transfer_ref="tx-w-1",
+            transfer_ref="a" * 64,
             occurred_at=1788650000,
-            metadata={"issuer": "did:web:issuer.example"},
+            metadata={"issuer_did": "did:web:issuer.example"},
         )
     )
     e2 = await ledger_a.append(
         WormAuditAppendRequest(
             event_type="proof-authorized",
-            transfer_ref="tx-w-1",
+            transfer_ref="b" * 64,
             occurred_at=1788650010,
             metadata={"outcome": "ALLOW", "sar_review_flag": True, "raw_pii": "DO-NOT-EXPORT"},
         )
@@ -63,9 +63,9 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
     e3 = await ledger_a.append(
         WormAuditAppendRequest(
             event_type="bilateral-accepted",
-            transfer_ref="tx-w-1",
+            transfer_ref="c" * 64,
             occurred_at=1788650020,
-            metadata={"peer": "did:web:beneficiary.example"},
+            metadata={"outcome": "accepted"},
         )
     )
     assert (e1["sequence"], e2["sequence"], e3["sequence"]) == (1, 2, 3)
@@ -98,6 +98,6 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
     pack = await SupervisorExportService(pg_db, ciph, principal_a).export_pack(signer, exported_at=1788650030)
     assert verify_supervisor_pack(pack, signer.public_key()) == {"valid": True, "reasons": []}
     assert pack["supervision_summary"]["entry_count"] == 3
-    assert pack["supervision_summary"]["redacted_field_count"] == 2
+    assert pack["supervision_summary"]["redacted_field_count"] == 6
     assert "DO-NOT-EXPORT" not in json.dumps(pack)
     assert "sar_review_flag" not in json.dumps(pack)

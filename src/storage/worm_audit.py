@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from psycopg.rows import dict_row
-from pydantic import Field
+from pydantic import Field, StringConstraints
 
 from src.auth.principal import Principal
 from src.protocol.canonical import canonical_bytes, record_digest
@@ -18,6 +18,7 @@ from src.storage.database import Database
 from src.storage.pilot_cipher import RecordCipher
 
 GENESIS_HASH = "0" * 64
+TransferRef = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_.:-]{0,127}$", min_length=1, max_length=128)]
 
 SYSTEM_WORM_EVENT_TYPES = frozenset(
     {
@@ -74,7 +75,7 @@ def compute_worm_entry_hash(
 
 class WormAuditAppendRequest(Record):
     event_type: OpaqueId
-    transfer_ref: str = Field(min_length=1, max_length=128)
+    transfer_ref: TransferRef
     occurred_at: Epoch
     metadata: dict[str, Any] = Field(default_factory=dict)
 

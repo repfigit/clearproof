@@ -71,7 +71,7 @@ async def send_bilateral(
         raise HTTPException(status_code=503, detail="Bilateral sender configuration is unavailable") from None
 
     try:
-        return await service.send(body, now=bilateral_time())
+        return await service.send(body, now=bilateral_time(), response_clock=bilateral_time)
     except EventAuthorityError:
         raise HTTPException(
             status_code=403, detail="Actor is outside the configured bilateral source authority"

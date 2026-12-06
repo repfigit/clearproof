@@ -84,6 +84,114 @@ describe('cross-language verifier parity (Browser WebCrypto)', () => {
     expect(mixedIssuer.reasons).toEqual(['mixed_scope_or_revision']);
   });
 
+  it('enforces full RootSnapshot invariants in Browser WebCrypto (W1-#11)', async () => {
+    const q = vectors.quorum_reconciliation;
+    const policyJson = JSON.stringify(q.policy);
+    const baseSnap = q.bundle_a.snapshot;
+    const bn254Modulus = '21888242871839275222246405745257275088548364400416034343698204186575808495617';
+
+    // Policy rejects zero registry address and non-canonical issuer_dids
+    const zeroRegPolicy = { ...q.policy, registry_address: `0x${'0'.repeat(40)}` };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), JSON.stringify(zeroRegPolicy), q.valid_now)).reasons)
+      .toEqual(['invalid_policy']);
+    const badIssuerPolicy = {
+      ...q.issuance_policy,
+      authorities: q.issuance_policy.authorities.map((a: Record<string, unknown>) => ({ ...a, issuer_dids: ['did:web:a.example%3A443'] })),
+    };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_issuer_a), JSON.stringify(badIssuerPolicy), q.valid_now)).reasons)
+      .toEqual(['invalid_policy']);
+
+    const malformedCases: Array<[string, Record<string, unknown>, string]> = [
+      ['wrong proof_profile', { proof_profile: 'legacy' }, policyJson],
+      ['root >= BN254 modulus', { root: bn254Modulus }, policyJson],
+      ['root leading zero', { root: '01' }, policyJson],
+      ['tree_depth > 32', { tree_depth: 33 }, policyJson],
+      ['expires_at - issued_at > 86400', { expires_at: baseSnap.issued_at + 86401 }, policyJson],
+      ['revision 1 with previous_digest', { revision: 1, previous_digest: 'b'.repeat(64) }, policyJson],
+      ['revision 2 missing previous_digest', { revision: 2, previous_digest: null }, policyJson],
+      ['sanctions-root carrying issuer_did', { issuer_did: 'did:web:issuer.example' }, policyJson],
+      ['issuance-root missing issuer_did', { kind: 'issuance-root', issuer_did: null }, JSON.stringify(q.issuance_policy)],
+      ['issuance-root non-canonical did:web', { kind: 'issuance-root', issuer_did: 'did:web:issuer.example:..' }, JSON.stringify(q.issuance_policy)],
+      ['extra unexpected snapshot key', { extra_field: 'x' }, policyJson],
+    ];
+    for (const [label, overrides, pJson] of malformedCases) {
+      const mutated = { ...q.bundle_a, snapshot: { ...baseSnap, ...overrides } };
+      const res = await verifyRootQuorumInBrowser(JSON.stringify(mutated), pJson, q.valid_now);
+      expect(res.valid, label).toBe(false);
+      expect(res.reasons, label).toEqual(['malformed_snapshot']);
+    }
+
+    // Non-safe integer field triggers noncanonical_snapshot
+    const nonCanon = { ...q.bundle_a, snapshot: { ...baseSnap, float_field: 1.5 } };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(nonCanon), policyJson, q.valid_now)).reasons)
+      .toEqual(['noncanonical_snapshot']);
+
+    // > 64 attestations rejected as malformed_bundle
+    const tooMany = { ...q.bundle_a, attestations: Array.from({ length: 65 }, () => q.bundle_a.attestations[0]) };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(tooMany), policyJson, q.valid_now)).reasons)
+      .toEqual(['malformed_bundle']);
+
+    // Duplicate/invalid authority kinds rejected as invalid_policy
+    const dupKindsPolicy = {
+      ...q.policy,
+      authorities: q.policy.authorities.map((a: Record<string, unknown>) => ({ ...a, kinds: ['sanctions-root', 'sanctions-root'] })),
+    };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), JSON.stringify(dupKindsPolicy), q.valid_now)).reasons)
+      .toEqual(['invalid_policy']);
+
+    // Unknown attestation with malformed key_id or signature rejected even if other signers reach quorum
+    const badAttBundle = {
+      ...q.bundle_a,
+      attestations: [...q.bundle_a.attestations, { key_id: 'not-hex', signature: '0'.repeat(128), signed_at: 1500 }],
+    };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(badAttBundle), policyJson, q.valid_now)).reasons)
+      .toEqual(['malformed_attestation']);
+
+    // Omitted Python-defaultable snapshot fields normalize identically and reconcile with the full snapshot
+    const omittedSnap = { ...baseSnap } as Record<string, unknown>;
+    delete omittedSnap.schema_version;
+    delete omittedSnap.proof_profile;
+    delete omittedSnap.issuer_did;
+    delete omittedSnap.previous_digest;
+    const omittedBundle = { ...q.bundle_a, snapshot: omittedSnap };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(omittedBundle), policyJson, q.valid_now)).valid).toBe(true);
+    expect((await reconcileRootQuorumInBrowser(JSON.stringify([q.bundle_a, omittedBundle]), policyJson, q.valid_now)).valid).toBe(true);
+
+    // Extra keys on bundle/policy/authority and explicit issuer_dids: null rejected; omitted bundle schema_version defaults
+    expect((await verifyRootQuorumInBrowser(JSON.stringify({ ...q.bundle_a, extra: 1 }), policyJson, q.valid_now)).reasons)
+      .toEqual(['malformed_bundle']);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), JSON.stringify({ ...q.policy, extra: 1 }), q.valid_now)).reasons)
+      .toEqual(['invalid_policy']);
+    const nullIssuerPolicy = {
+      ...q.policy,
+      authorities: q.policy.authorities.map((a: Record<string, unknown>) => ({ ...a, issuer_dids: null })),
+    };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), JSON.stringify(nullIssuerPolicy), q.valid_now)).reasons)
+      .toEqual(['invalid_policy']);
+    const omittedBundleSchema = { ...q.bundle_a } as Record<string, unknown>;
+    delete omittedBundleSchema.schema_version;
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(omittedBundleSchema), policyJson, q.valid_now)).valid).toBe(true);
+
+    // Separate historical review clock (verifiedAt) enforces compromise cutoffs identically to Python and Node
+    const histCompPolicy = {
+      ...q.policy,
+      authorities: q.policy.authorities.map((a: Record<string, unknown>, i: number) =>
+        i === 1 ? { ...a, compromised_at: q.valid_now + 500 } : a,
+      ),
+    };
+    const histPolicyJson = JSON.stringify(histCompPolicy);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), histPolicyJson, q.valid_now, q.valid_now - 1)).reasons)
+      .toEqual(['invalid_clock']);
+    expect((await reconcileRootQuorumInBrowser(JSON.stringify([q.bundle_a]), histPolicyJson, q.valid_now, q.valid_now - 1)).reasons)
+      .toEqual(['invalid_clock']);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), histPolicyJson, q.valid_now, q.valid_now + 499)).valid)
+      .toBe(true);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), histPolicyJson, q.valid_now, q.valid_now + 500)).reasons)
+      .toEqual(['insufficient_quorum']);
+    expect((await reconcileRootQuorumInBrowser(JSON.stringify([q.bundle_a]), histPolicyJson, q.valid_now, q.valid_now + 500)).reasons)
+      .toEqual(['insufficient_quorum']);
+  });
+
   it('matches Python and Node supervisor pack verification', async () => {
     const s = vectors.supervisor_packs;
     const ok = await verifySupervisorPackInBrowser(JSON.stringify(s.valid_pack), s.public_key_hex);

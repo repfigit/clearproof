@@ -6432,6 +6432,7 @@ async def test_slow_groth16_pairing_does_not_hold_tenant_lock_and_preserves_atom
                 model_dump=lambda mode="json": {"digest": manifest_digest, "assurance": "development-unapproved"},
             ),
             verification_key_bytes=b'{"protocol":"groth16"}',
+            check_artifact_context=lambda _ctx: None,
         ),
         bundle=b"synthetic-bundle",
     )
@@ -6893,8 +6894,19 @@ async def test_slow_groth16_pairing_does_not_hold_tenant_lock_and_preserves_atom
     )
     release.set()
     monkeypatch.setattr(inspection_module, "inspect_current_statement", paused_pairing)
+    from src.prover.pilot_current import expected_current_signals
+
     commit_signals = list(signals)
     commit_signals[3] = str(int(signals[3]) + 4)
+    commit_signals = list(
+        expected_current_signals(
+            artifacts=stub_verifier.artifacts,
+            credential=cred2,
+            signals=commit_signals,
+            now=now,
+            **inputs,
+        )
+    )
 
     real_finish = authorizer._finish_evaluation
     finish_calls = 0

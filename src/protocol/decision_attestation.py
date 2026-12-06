@@ -69,18 +69,32 @@ class DecisionTrustStore:
             raise ValueError("Expected distinct independently approved decision keys")
         self._keys = MappingProxyType({a.key_id: a for a in values})
 
-    def verify(self, signed: SignedDecision, receipt: dict, context: VerificationContext, *, verified_at: int) -> None:
+    def verify(
+        self,
+        signed: SignedDecision,
+        receipt: dict,
+        context: VerificationContext,
+        *,
+        verified_at: int,
+        max_clock_skew_seconds: int = 0,
+    ) -> None:
         signed = SignedDecision.model_validate(signed)
         statement = signed.statement
         authority = self._keys.get(statement.key_id)
         if (
             type(verified_at) is not int
-            or not statement.decision_at <= verified_at < 2**53
+            or type(max_clock_skew_seconds) is not int
+            or not 0 <= max_clock_skew_seconds <= 300
+            or not 0 <= verified_at < 2**53
+            or not statement.decision_at <= verified_at + max_clock_skew_seconds
             or authority is None
             or (authority.tenant_id, authority.chain_id, authority.registry_address)
             != (statement.tenant_id, statement.chain_id, statement.registry_address)
             or not authority.not_before <= statement.decision_at < authority.not_after
-            or (authority.compromised_at is not None and authority.compromised_at <= verified_at)
+            or (
+                authority.compromised_at is not None
+                and (authority.compromised_at <= verified_at or authority.compromised_at <= statement.decision_at)
+            )
         ):
             raise DecisionTrustError("Decision signer is not trusted for this historical claim")
         if (

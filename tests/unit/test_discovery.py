@@ -429,8 +429,8 @@ async def test_discovery_response_body_maps_http_404_to_unsupported():
         status = 404
         headers = []
 
-        async def aread(self, _limit=None):
-            return b""
+        async def aiter_stream(self):
+            yield b""
 
     with pytest.raises(DiscoveryUnsupported, match="404"):
         await _discovery_response_body(FakeResponse())
@@ -443,14 +443,71 @@ async def test_discovery_response_body_returns_streamed_json_bytes():
         status = 200
         headers = [(b"content-type", b"application/json"), (b"content-encoding", b"identity")]
 
-        async def aread(self, _limit=None):
-            return document
+        async def aiter_stream(self):
+            yield document[:12]
+            yield document[12:]
 
     assert await _discovery_response_body(FakeResponse()) == document
 
 
+async def test_discovery_response_body_caps_stream_and_validates_headers():
+    from src.protocol.discovery_profile import MAX_DOCUMENT_BYTES, DiscoveryInvalid
+
+    chunks_read = 0
+
+    class OversizedStream:
+        status = 200
+        headers = [(b"content-type", b"application/json")]
+
+        async def aiter_stream(self):
+            nonlocal chunks_read
+            for _ in range(32):
+                chunks_read += 1
+                yield b"x" * 8192
+
+    with pytest.raises(DiscoveryInvalid, match="exceeds 64 KiB"):
+        await _discovery_response_body(OversizedStream())
+    assert chunks_read == 9
+
+    for bad_cl in (b"not-int", b"-1", str(MAX_DOCUMENT_BYTES + 1).encode()):
+
+        class BadContentLength:
+            status = 200
+            headers = [(b"content-type", b"application/json"), (b"content-length", bad_cl)]
+
+            async def aiter_stream(self):
+                yield b"{}"
+
+        with pytest.raises(DiscoveryInvalid):
+            await _discovery_response_body(BadContentLength())
+
+    class ValidContentLength:
+        status = 200
+        headers = [(b"content-type", b"application/json"), (b"content-length", b"2")]
+
+        async def aiter_stream(self):
+            yield b"{}"
+
+    assert await _discovery_response_body(ValidContentLength()) == b"{}"
+
+    class MultiEncoding:
+        status = 200
+        headers = [
+            (b"content-type", b"application/json"),
+            (b"content-encoding", b"identity"),
+            (b"content-encoding", b"gzip"),
+        ]
+
+        async def aiter_stream(self):
+            yield b"{}"
+
+    with pytest.raises(DiscoveryInvalid, match="Compressed"):
+        await _discovery_response_body(MultiEncoding())
+
+
 async def test_fetch_document_maps_http_404_to_unsupported(monkeypatch):
     import ssl
+    from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
 
     from src.protocol.discovery_transport import DiscoveryUnsupported, EgressPolicy, fetch_document, parse_target
@@ -463,15 +520,13 @@ async def test_fetch_document_maps_http_404_to_unsupported(monkeypatch):
         status = 404
         headers = []
 
-        async def aread(self, _limit=None):
-            return b""
-
-        async def aclose(self):
-            return None
+        async def aiter_stream(self):
+            yield b""
 
     class FakePool:
-        async def request(self, *_args, **_kwargs):
-            return FakeResponse()
+        @asynccontextmanager
+        async def stream(self, *_args, **_kwargs):
+            yield FakeResponse()
 
         async def __aenter__(self):
             return self
@@ -488,6 +543,7 @@ async def test_fetch_document_maps_http_404_to_unsupported(monkeypatch):
 
 async def test_fetch_document_returns_json_for_http_200(monkeypatch):
     import ssl
+    from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
 
     from src.protocol.discovery_transport import EgressPolicy, fetch_document, parse_target
@@ -501,15 +557,13 @@ async def test_fetch_document_returns_json_for_http_200(monkeypatch):
         status = 200
         headers = [(b"content-type", b"application/json"), (b"content-encoding", b"identity")]
 
-        async def aread(self, _limit=None):
-            return json.dumps(document).encode()
-
-        async def aclose(self):
-            return None
+        async def aiter_stream(self):
+            yield json.dumps(document).encode()
 
     class FakePool:
-        async def request(self, *_args, **_kwargs):
-            return FakeResponse()
+        @asynccontextmanager
+        async def stream(self, *_args, **_kwargs):
+            yield FakeResponse()
 
         async def __aenter__(self):
             return self
