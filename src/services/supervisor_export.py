@@ -124,8 +124,8 @@ SYSTEM_EVENT_EXPORT_METADATA_KEYS: dict[str, frozenset[str]] = {
         }
     ),
     "transfer_event_ingested": frozenset({"delegated_by", "dimension", "event_id", "provenance", "source_id", "state"}),
-    "wallet_ownership_revoked": frozenset({"credential_id", "delegated_by"}),
-    "wallet_ownership_verified": frozenset({"credential_id", "delegated_by", "method"}),
+    "wallet_ownership_revoked": frozenset({"delegated_by"}),
+    "wallet_ownership_verified": frozenset({"delegated_by", "method"}),
 }
 
 SYSTEM_EXPORT_METADATA_KEYS = frozenset().union(*SYSTEM_EVENT_EXPORT_METADATA_KEYS.values())
@@ -143,7 +143,6 @@ SYSTEM_TRUSTED_DIGEST_REF_EVENTS = frozenset(SYSTEM_EVENT_EXPORT_METADATA_KEYS) 
 # enums, and positive integer revisions survive; nested containers and arbitrary text are stripped.
 CALLER_EXPORT_METADATA_KEYS = frozenset(
     {
-        "credential_id",
         "delegated_by",
         "event_id",
         "issuer_did",
@@ -200,7 +199,7 @@ def _is_bn254_scalar(value: Any) -> bool:
 def _is_safe_caller_metadata_value(key: str, value: Any) -> bool:
     if key == "outcome":
         return isinstance(value, str) and value in ALLOWED_OUTCOME_VALUES
-    if key in ("policy_digest", "credential_id", "recipient_key_id", "event_id"):
+    if key in ("policy_digest", "recipient_key_id", "event_id"):
         return isinstance(value, str) and bool(HEX32_RE.fullmatch(value))
     if key == "issuer_did":
         return _is_canonical_did_web(value)

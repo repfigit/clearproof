@@ -180,7 +180,9 @@ class ProofAuthorizationService(ProofInspectionService):
             ]
             if decision_signer.authority.compromised_at is not None:
                 deadlines.append(decision_signer.authority.compromised_at)
-            commit_state["deadline_epoch"] = min(deadlines)
+            deadline_epoch = min(deadlines)
+            commit_state["deadline_epoch"] = deadline_epoch
+            commit_state["deadline_db"] = commit_state["tx_start_db"] + (deadline_epoch - commit_now)
             envelope_digest = record_digest("clearproof/pilot-envelope/v1", envelope)
             proof_id = record_digest("clearproof/authorized-proof/v1", {**request, "envelope_digest": envelope_digest})
             receipt = {
@@ -284,13 +286,13 @@ class ProofAuthorizationService(ProofInspectionService):
                 post_read_now = effective_commit_clock()
                 if type(post_read_now) is not int or post_read_now != final_now:
                     raise AuthorizationRejected("Authorization clock advanced during final revalidation")
-            # Database-side commit boundary: assert remaining validity budget against PostgreSQL
-            # clock_timestamp() and bind transaction-local statement_timeout through COMMIT.
-            max_elapsed = min(commit_state["deadline_epoch"] - commit_now, commit_state["deadline_epoch"] - final_now)
+            # Database-side commit boundary: atomically assert remaining validity budget against
+            # PostgreSQL clock_timestamp() (anchored once at tx start so elapsed time is never
+            # double-subtracted) and arm transaction-local transaction_timeout + statement_timeout.
             try:
                 await tx.enforce_commit_deadline(
-                    started_at_db=commit_state["tx_start_db"],
-                    max_elapsed_seconds=max_elapsed,
+                    deadline_db=commit_state["deadline_db"],
+                    max_remaining_seconds=commit_state["deadline_epoch"] - final_now,
                 )
             except (TimeoutError, ValueError):
                 raise AuthorizationRejected("Proof or authority deadline expired at database commit boundary") from None

@@ -67,6 +67,8 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     assert ALLOWED_EXPORT_METADATA_KEYS.isdisjoint(FORBIDDEN_EXPORT_KEYS)
     assert "reason" not in SYSTEM_EXPORT_METADATA_KEYS
     assert "reason" not in CALLER_EXPORT_METADATA_KEYS
+    assert "credential_id" not in SYSTEM_EXPORT_METADATA_KEYS
+    assert "credential_id" not in CALLER_EXPORT_METADATA_KEYS
 
     # W1-#5: WormAuditAppendRequest rejects free-form / PII / formula transfer_ref
     for bad_ref in (
@@ -223,6 +225,18 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
             ),
             origin="system",
         )
+        e1e = await append_worm_entry_on_conn(
+            conn,
+            ciph,
+            principal,
+            WormAuditAppendRequest(
+                event_type="wallet_ownership_verified",
+                transfer_ref="1" * 64,
+                occurred_at=1008,
+                metadata={"method": "eoa", "credential_id": "d" * 64},
+            ),
+            origin="system",
+        )
 
     e2 = await ledger.append(
         WormAuditAppendRequest(
@@ -243,7 +257,7 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     legacy_actor = '=HYPERLINK("https://evil.example")'
     legacy_hash = compute_worm_entry_hash(
         tenant_id=principal.tenant_id,
-        sequence=7,
+        sequence=8,
         prev_hash=e2["entry_hash"],
         event_type="legacy_note",
         actor_id=legacy_actor,
@@ -253,12 +267,12 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     )
     legacy_entry_id = record_digest(
         "clearproof/worm-audit-id/v1",
-        {"tenant_id": principal.tenant_id, "sequence": 7, "entry_hash": legacy_hash},
+        {"tenant_id": principal.tenant_id, "sequence": 8, "entry_hash": legacy_hash},
     )
     legacy_body = {
         "schema_version": "clearproof-worm-entry-v1",
         "tenant_id": principal.tenant_id,
-        "sequence": 7,
+        "sequence": 8,
         "entry_id": legacy_entry_id,
         "prev_hash": e2["entry_hash"],
         "entry_hash": legacy_hash,
@@ -269,11 +283,11 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         "occurred_at": 1020,
         "metadata": legacy_meta,
     }
-    sealed = ciph.seal(principal.tenant_id, "worm-audit", legacy_entry_id, 7, legacy_body)
+    sealed = ciph.seal(principal.tenant_id, "worm-audit", legacy_entry_id, 8, legacy_body)
     db.rows.append(
         {
             "tenant_id": principal.tenant_id,
-            "sequence": 7,
+            "sequence": 8,
             "entry_id": legacy_entry_id,
             "prev_hash": e2["entry_hash"],
             "entry_hash": legacy_hash,
@@ -311,20 +325,28 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     assert pack["entries"][4]["metadata"] == {"issuer_did": "did:web:issuer.example"}
     assert pack["entries"][4]["metadata_redacted"] is True
 
-    assert pack["entries"][5]["transfer_ref"] == f"ref:{e2['entry_id'][:16]}"
-    assert pack["entries"][5]["metadata"] == {"outcome": "ALLOW"}
+    # Externally supplied 64-hex credential_nonce on wallet_ownership_verified metadata is stripped,
+    # while the server-generated attestation nonce transfer_ref and verification method survive.
+    assert pack["entries"][5]["entry_hash"] == e1e["entry_hash"]
+    assert pack["entries"][5]["transfer_ref"] == "1" * 64
+    assert pack["entries"][5]["metadata"] == {"method": "eoa"}
     assert pack["entries"][5]["metadata_redacted"] is True
 
-    assert pack["entries"][6]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert pack["entries"][6]["transfer_ref"] == f"ref:{e2['entry_id'][:16]}"
     assert pack["entries"][6]["metadata"] == {"outcome": "ALLOW"}
     assert pack["entries"][6]["metadata_redacted"] is True
-    assert pack["supervision_summary"]["redacted_field_count"] == 10
+
+    assert pack["entries"][7]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert pack["entries"][7]["metadata"] == {"outcome": "ALLOW"}
+    assert pack["entries"][7]["metadata_redacted"] is True
+    assert pack["supervision_summary"]["redacted_field_count"] == 11
 
     dumped = json.dumps(pack)
     for secret in (
         "caller-supplied-free-text-secret",
         "f" * 64,
         "e" * 64,
+        "d" * 64,
         "alice-smith-wire-42",
         "SAR-SECRET-99",
         "must-strip-on-caller",
@@ -334,8 +356,8 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         assert secret not in dumped
 
     parsed_csv = list(csv.DictReader(io.StringIO(pack["csv"])))
-    assert parsed_csv[6]["actor_id"] == "'" + legacy_actor
-    assert parsed_csv[6]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert parsed_csv[7]["actor_id"] == "'" + legacy_actor
+    assert parsed_csv[7]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
 
     # Direct _render_csv also neutralizes formula-prefixed transfer_ref as defense in depth
     direct_csv = _render_csv(

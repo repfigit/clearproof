@@ -564,10 +564,19 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
             )
     assert PilotTransaction.db_clock_seconds is real_db_clock
 
-    # Direct enforce_commit_deadline rejects non-positive remaining budget
+    # Direct enforce_commit_deadline validation & atomic PostgreSQL 18 transaction_timeout arming
     async with PilotStore(pg_db, env["ciph"], env["principal"]).transaction() as tx:
+        with pytest.raises(ValueError, match="finite epoch"):
+            await tx.enforce_commit_deadline(deadline_db=float("inf"))
         with pytest.raises(ValueError, match="already expired"):
-            await tx.enforce_commit_deadline(started_at_db=0.0, max_elapsed_seconds=0)
+            await tx.enforce_commit_deadline(deadline_db=await tx.db_clock_seconds() + 10.0, max_remaining_seconds=0)
+        db_now = await tx.db_clock_seconds()
+        await tx.enforce_commit_deadline(deadline_db=db_now + 10.0)
+        # Verify transaction_timeout and statement_timeout were both armed locally in one query
+        async with tx._conn.cursor() as cur:
+            await cur.execute("SELECT current_setting('transaction_timeout'), current_setting('statement_timeout')")
+            tx_to, stmt_to = await cur.fetchone()
+        assert tx_to != "0" and stmt_to != "0"
 
     # 5. Valid advance both before and during persist(tx) (with stable final read clock) commits cleanly
     commit_now = now + 10

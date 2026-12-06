@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import math
 import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -198,23 +199,39 @@ class PilotTransaction:
             row = await cur.fetchone()
         return float(row[0])
 
-    async def enforce_commit_deadline(self, *, started_at_db: float, max_elapsed_seconds: int) -> None:
-        """Assert remaining validity budget on PostgreSQL ``clock_timestamp()`` and bind local ``statement_timeout``."""
+    async def enforce_commit_deadline(self, *, deadline_db: float, max_remaining_seconds: int | None = None) -> None:
+        """Atomically assert remaining budget on PG ``clock_timestamp()`` and arm ``transaction_timeout``."""
         self._check_open()
-        if type(max_elapsed_seconds) is not int or max_elapsed_seconds < 1:
+        if not isinstance(deadline_db, (int, float)) or isinstance(deadline_db, bool) or not math.isfinite(deadline_db):
+            raise ValueError("Commit deadline must be a finite epoch timestamp")
+        if max_remaining_seconds is not None and (type(max_remaining_seconds) is not int or max_remaining_seconds < 1):
             raise ValueError("Commit deadline already expired")
+        cap = float(max_remaining_seconds) if max_remaining_seconds is not None else None
         async with self._conn.cursor() as cur:
             await cur.execute(
-                "SELECT GREATEST(0.0, %s::double precision - "
-                "GREATEST(0.0, EXTRACT(EPOCH FROM clock_timestamp())::double precision - %s::double precision))",
-                (float(max_elapsed_seconds), float(started_at_db)),
+                """WITH budget AS (
+                    SELECT FLOOR(
+                        LEAST(
+                            %s::double precision - EXTRACT(EPOCH FROM clock_timestamp())::double precision,
+                            COALESCE(%s::double precision, 30.0)
+                        ) * 1000.0
+                    )::bigint AS rem_ms
+                )
+                SELECT
+                    rem_ms,
+                    CASE WHEN rem_ms > 0 THEN
+                        set_config('transaction_timeout', LEAST(rem_ms, 30000)::text || 'ms', true)
+                    END,
+                    CASE WHEN rem_ms > 0 THEN
+                        set_config('statement_timeout', LEAST(rem_ms, 30000)::text || 'ms', true)
+                    END
+                FROM budget""",
+                (float(deadline_db), cap),
             )
             row = await cur.fetchone()
-            remaining_seconds = float(row[0])
-            if remaining_seconds <= 0.0:
-                raise TimeoutError("Authorization validity deadline expired at database commit boundary")
-            timeout_ms = max(1, min(int(remaining_seconds * 1000), 30000))
-            await cur.execute("SELECT set_config('statement_timeout', %s, true)", (f"{timeout_ms}ms",))
+        remaining_ms = int(row[0])
+        if remaining_ms <= 0:
+            raise TimeoutError("Authorization validity deadline expired at database commit boundary")
 
     def require_issuer(self, issuer_did: str) -> None:
         self._check_open()
