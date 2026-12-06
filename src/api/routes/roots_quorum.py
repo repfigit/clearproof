@@ -24,6 +24,7 @@ from src.services.quorum_roots import (
     QuorumRootService,
     is_quorum_root_record,
     quorum_halt_record_id,
+    quorum_head_record_id_for_scope,
 )
 from src.storage.pilot import PilotStore, RecordConflict
 
@@ -286,6 +287,8 @@ async def quorum_status(
                     continue
                 scope_key = (policy.kind, policy.chain_id, policy.registry_address, snap.get("issuer_did"))
                 if scope_key in seen_scopes:
+                    continue
+                if await tx.read(QUORUM_HEAD_KIND, quorum_head_record_id_for_scope(policy.kind, record_id)) is not None:
                     continue
                 seen_scopes.add(scope_key)
                 heads.append(await _build_head_entry(tx, policy, record_id, row, snap))

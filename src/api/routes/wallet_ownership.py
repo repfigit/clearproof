@@ -63,12 +63,10 @@ def account_probe(request: Optional[Request] = None, *, expected_chain_id: Optio
     w3 = get_wallet_web3(request)
     if w3 is None:
         return None
+    chain_id = get_wallet_ownership_config(request).chain_id if expected_chain_id is None else expected_chain_id
 
     async def probe(address: str) -> dict:
-        if expected_chain_id is not None:
-            code = await account_code(w3, address, expected_chain_id=expected_chain_id)
-        else:
-            code = await account_code(w3, address)
+        code = await account_code(w3, address, expected_chain_id=chain_id)
         result = delegation_indicator(code)
         result["has_code"] = len(code) > 2
         return result
@@ -85,14 +83,13 @@ def chain_verifier(request: Optional[Request] = None, *, expected_chain_id: Opti
     w3 = get_wallet_web3(request)
     if w3 is None:
         return None
+    chain_id = get_wallet_ownership_config(request).chain_id if expected_chain_id is None else expected_chain_id
 
     async def verify(address: str, message: str, signature: str) -> tuple[bool, str]:
         # Smart wallets sign the SIWE message as personal_sign; ERC-1271
         # validators therefore receive the EIP-191 prehash of that message.
         digest = defunct_hash_message(text=message)
-        if expected_chain_id is not None:
-            return await verify_on_chain(w3, address, digest, signature, expected_chain_id=expected_chain_id)
-        return await verify_on_chain(w3, address, digest, signature)
+        return await verify_on_chain(w3, address, digest, signature, expected_chain_id=chain_id)
 
     return verify
 

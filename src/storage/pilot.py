@@ -281,15 +281,35 @@ class PilotTransaction:
         )
         return revision
 
-    async def adopt_quorum_head(self, record_id: str, value: dict, *, revision: int) -> int:
-        """Create the first canonical ``root-quorum`` head at a migrated successor revision."""
+    async def adopt_quorum_head(
+        self,
+        record_id: str,
+        value: dict,
+        *,
+        legacy_kind: str,
+        legacy_record_id: str,
+        revision: int,
+    ) -> int:
+        """Create the first canonical ``root-quorum`` head as the direct successor of a legacy quorum head."""
         self._check_open()
         self._principal.require(_WRITE_ROLES["root-quorum"])
         _identifier(record_id)
+        if legacy_kind not in ("sanctions-root", "issuer-root", "issuance-root"):
+            raise ValueError("Invalid legacy quorum root kind")
+        _identifier(legacy_record_id)
+        expected_id = record_digest("clearproof/root-quorum-head/v1", {"kind": legacy_kind, "scope": legacy_record_id})
+        if record_id != expected_id:
+            raise ValueError("Canonical quorum head ID does not match legacy scope")
         if type(revision) is not int or not 2 <= revision <= 2**53 - 1:
             raise ValueError("Adopted quorum head revision must be at least two")
         if await self._row("root-quorum", record_id) is not None:
             raise RecordConflict("Canonical quorum head already exists")
+        legacy = await self._row(legacy_kind, legacy_record_id)
+        if legacy is None or revision != legacy["revision"] + 1:
+            raise RecordConflict("Adopted quorum head must extend the retained legacy revision")
+        legacy_value = self._cipher.open(self._principal.tenant_id, legacy_kind, legacy_record_id, legacy)
+        if not isinstance(legacy_value, dict) or legacy_value.get("schema_version") != "clearproof-root-quorum-v1":
+            raise RecordConflict("Legacy record is not a quorum-attested root")
         sealed = self._cipher.seal(self._principal.tenant_id, "root-quorum", record_id, revision, value)
         await self._conn.execute(
             """INSERT INTO pilot_records

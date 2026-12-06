@@ -163,7 +163,11 @@ class WalletAccountRPCError(Exception):
     """
 
 
-class WalletAccountChainMismatchError(WalletAccountRPCError):
+class WalletAccountChainIdError(WalletAccountRPCError):
+    """Raised when the wallet RPC chain ID cannot be verified or differs from the expected chain."""
+
+
+class WalletAccountChainMismatchError(WalletAccountChainIdError):
     """Raised when the configured wallet RPC reports a different ``eth_chainId``."""
 
 
@@ -212,7 +216,7 @@ async def assert_rpc_chain_id(w3: Any, expected_chain_id: int) -> int:
     try:
         actual = await w3.eth.chain_id
     except Exception as exc:  # transport/RPC failure — fail closed
-        raise WalletAccountRPCError(f"eth_chainId failed: {exc}") from exc
+        raise WalletAccountChainIdError(f"eth_chainId failed: {exc}") from exc
     if type(actual) is not int or actual != expected_chain_id:
         raise WalletAccountChainMismatchError(
             f"Wallet ownership RPC chain_id {actual!r} does not match expected chain_id {expected_chain_id}"

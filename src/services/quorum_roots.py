@@ -60,12 +60,17 @@ def quorum_halt_record_id(
     return record_digest("clearproof/root-quorum-halt/v1", payload)
 
 
-def quorum_head_record_id(snapshot: RootSnapshot) -> str:
-    """Canonical 64-hex storage key for a quorum-attested root, isolated from SignedRootSnapshot heads."""
+def quorum_head_record_id_for_scope(kind: str, scope_id: str) -> str:
+    """Canonical 64-hex storage key for a quorum-attested root from its ``(kind, root_scope_id)``."""
     return record_digest(
         "clearproof/root-quorum-head/v1",
-        {"kind": snapshot.kind, "scope": root_scope_id(snapshot)},
+        {"kind": kind, "scope": scope_id},
     )
+
+
+def quorum_head_record_id(snapshot: RootSnapshot) -> str:
+    """Canonical 64-hex storage key for a quorum-attested root, isolated from SignedRootSnapshot heads."""
+    return quorum_head_record_id_for_scope(snapshot.kind, root_scope_id(snapshot))
 
 
 def root_record_locator(approval: SignedRootSnapshot | QuorumAttestedRoot) -> tuple[str, str]:
@@ -299,7 +304,7 @@ class QuorumRootService:
                         revision=legacy_halt.value.get("revision"),
                     )
             rid = quorum_head_record_id(approved)
-            prev_kind, _prev_id, previous = await read_quorum_head(tx, approved)
+            prev_kind, prev_id, previous = await read_quorum_head(tx, approved)
             if previous is None:
                 if approved.revision != 1:
                     raise RecordConflict("Initial quorum root revision must be one")
@@ -355,6 +360,8 @@ class QuorumRootService:
                 await tx.adopt_quorum_head(
                     rid,
                     winning_bundle.model_dump(mode="json"),
+                    legacy_kind=prev_kind,
+                    legacy_record_id=prev_id,
                     revision=approved.revision,
                 )
             else:

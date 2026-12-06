@@ -14,6 +14,7 @@ from eth_abi import encode as abi_encode
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from src.api.config import WalletOwnershipConfig
 from src.api.middleware.auth import JWTAuthDependency
 from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import authorization as auth_route
@@ -22,8 +23,8 @@ from src.api.routes import wallet_ownership as wallet_route
 from src.auth.principal import Principal
 from src.chain.wallet_account import (
     ERC_6492_MAGIC_SUFFIX,
+    WalletAccountChainIdError,
     WalletAccountChainMismatchError,
-    WalletAccountRPCError,
     account_code,
     assert_rpc_chain_id,
     verify_signature,
@@ -90,7 +91,7 @@ async def test_assert_rpc_chain_id_and_wallet_account_chain_guard():
         await assert_rpc_chain_id(w3_bool, 1)
 
     w3_err = _fake_w3(chain_exc=ConnectionError("boom"))
-    with pytest.raises(WalletAccountRPCError, match="eth_chainId failed"):
+    with pytest.raises(WalletAccountChainIdError, match="eth_chainId failed"):
         await assert_rpc_chain_id(w3_err, 31337)
 
     # account_code enforces expected_chain_id when supplied
@@ -135,7 +136,7 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
     with pytest.raises(WalletAccountChainMismatchError):
         await verifier("0x" + "11" * 20, "msg", "0x" + "ab" * 64)
 
-    # WalletOwnershipService._probe_delegation never swallows chain mismatch into checked=False
+    # WalletOwnershipService._probe_delegation never swallows chain mismatch OR eth_chainId lookup failure
     principal = Principal(
         tenant_id="tenant-a",
         actor_id="actor-a",
@@ -153,6 +154,24 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
     )
     with pytest.raises(WalletOwnershipError, match="does not match expected chain_id 31337"):
         await svc._probe_delegation("0x" + "11" * 20, now=100)
+
+    w3_err = _fake_w3(chain_exc=ConnectionError("rpc down"))
+    cfg = WalletOwnershipConfig(chain_id=31337, registry_address="0x" + "1" * 40)
+    req_err = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(wallet_web3=w3_err, wallet_ownership_config=cfg))
+    )
+    # Direct account_probe(req_err) resolves chain_id from config and propagates WalletAccountChainIdError
+    probe_err = wallet_route.account_probe(req_err)
+    svc_err = WalletOwnershipService(
+        SimpleNamespace(),
+        cipher,
+        principal,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        account_probe=probe_err,
+    )
+    with pytest.raises(WalletOwnershipError, match="eth_chainId failed"):
+        await svc_err._probe_delegation("0x" + "11" * 20, now=100)
 
 
 def test_validate_retained_authorized_proof_rejects_malformed_and_mismatched():
@@ -251,6 +270,23 @@ def test_validate_retained_authorized_proof_rejects_malformed_and_mismatched():
         "context": context.model_dump(mode="json"),
     }
     assert validate_retained_authorized_proof("tenant-a", nullifier, proof_id, stored) == transfer.digest
+
+    # Historical Format 2 (65bdb46: recipient_key_id + recipient_envelope, no information_signature_digest)
+    req_v2 = {k: v for k, v in req.items() if k != "information_signature_digest"}
+    proof_id_v2 = record_digest("clearproof/authorized-proof/v1", {**req_v2, "envelope_digest": envelope_digest})
+    stored_v2 = {k: v for k, v in stored.items() if k != "information_signature_digest"}
+    assert validate_retained_authorized_proof("tenant-a", nullifier, proof_id_v2, stored_v2) == transfer.digest
+
+    # Historical Format 1 (dac9a4d: core fields only, no recipient envelope or information_signature_digest)
+    req_v1 = {k: v for k, v in req_v2.items() if k != "recipient_key_id"}
+    proof_id_v1 = record_digest("clearproof/authorized-proof/v1", req_v1)
+    stored_v1 = {k: v for k, v in stored_v2.items() if k not in ("recipient_key_id", "recipient_envelope")}
+    assert validate_retained_authorized_proof("tenant-a", nullifier, proof_id_v1, stored_v1) == transfer.digest
+
+    # Half-formed envelope record (information_signature_digest without recipient_envelope) is rejected
+    bad_half = {k: v for k, v in stored.items() if k != "recipient_envelope"}
+    with pytest.raises(ValueError, match="missing required fields"):
+        validate_retained_authorized_proof("tenant-a", nullifier, proof_id, bad_half)
 
     # Wrong nullifier -> binding mismatch
     with pytest.raises(ValueError, match="binding mismatch"):
@@ -449,7 +485,9 @@ async def test_legacy_quorum_head_validation_and_status_fallback():
             ids = sorted(rid for (k, rid) in self.rows if k == kind and (after is None or rid > after))
             return ids[:limit]
 
-        async def adopt_quorum_head(self, rid, val, *, revision):
+        async def adopt_quorum_head(self, rid, val, *, legacy_kind, legacy_record_id, revision):
+            assert legacy_kind in ("sanctions-root", "issuer-root", "issuance-root")
+            assert legacy_record_id
             self.rows[(QUORUM_HEAD_KIND, rid)] = (revision, val)
             return revision
 
@@ -545,3 +583,21 @@ async def test_legacy_quorum_head_validation_and_status_fallback():
         assert len(heads_after) == 1
         assert heads_after[0]["revision"] == 3
         assert heads_after[0]["root"] == "333"
+
+    # Even when canonical root-quorum scan is truncated past canon_id, exact-key lookup
+    # prevents superseded legacy rev 2 from ever reappearing in quorum-status!
+    trunc_rows = dict(status_rows)
+    for i in range(260):
+        trunc_rows[(QUORUM_HEAD_KIND, f"{i:064x}")] = (
+            1,
+            {"snapshot": {"kind": "issuer-root", "chain_id": 1, "registry_address": "0x" + "2" * 40, "root": "1"}},
+        )
+    with (
+        patch.object(quorum_route, "_MAX_STATUS_PAGES", 1),
+        patch.object(quorum_route, "PilotStore", return_value=_FakeStore(trunc_rows)),
+    ):
+        st_trunc = client.get("/pilot/roots/quorum-status")
+        assert st_trunc.status_code == 200
+        assert st_trunc.json()["truncated"] is True
+        heads_trunc = st_trunc.json()["policies"][0]["heads"]
+        assert all(h["revision"] != 2 for h in heads_trunc)

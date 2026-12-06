@@ -177,7 +177,10 @@ def test_wallet_chain_builds_web3_with_timeout_when_rpc_configured(monkeypatch):
 
 def test_account_probe_and_chain_verifier_read_app_state_wallet_web3():
     fake_w3 = SimpleNamespace()
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(wallet_web3=fake_w3)))
+    cfg = WalletOwnershipConfig(chain_id=31337, registry_address="0x" + "1" * 40)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(wallet_web3=fake_w3, wallet_ownership_config=cfg))
+    )
     assert routes.account_probe(request) is not None
     assert routes.chain_verifier(request) is not None
 
@@ -185,10 +188,14 @@ def test_account_probe_and_chain_verifier_read_app_state_wallet_web3():
 @pytest.mark.asyncio
 async def test_chain_verifier_calls_on_chain_helper(monkeypatch):
     fake_w3 = SimpleNamespace()
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(wallet_web3=fake_w3)))
+    cfg = WalletOwnershipConfig(chain_id=31337, registry_address="0x" + "1" * 40)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(wallet_web3=fake_w3, wallet_ownership_config=cfg))
+    )
 
-    async def fake_verify(w3, _address, _digest, _signature):
+    async def fake_verify(w3, _address, _digest, _signature, *, expected_chain_id=None):
         assert w3 is fake_w3
+        assert expected_chain_id == 31337
         return True, "erc-1271"
 
     monkeypatch.setattr("src.chain.wallet_account.verify_signature", fake_verify)
@@ -200,10 +207,14 @@ async def test_chain_verifier_calls_on_chain_helper(monkeypatch):
 @pytest.mark.asyncio
 async def test_account_probe_delegation_helper(monkeypatch):
     fake_w3 = SimpleNamespace()
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(wallet_web3=fake_w3)))
+    cfg = WalletOwnershipConfig(chain_id=31337, registry_address="0x" + "1" * 40)
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(wallet_web3=fake_w3, wallet_ownership_config=cfg))
+    )
 
-    async def fake_account_code(w3, _address):
+    async def fake_account_code(w3, _address, *, expected_chain_id=None):
         assert w3 is fake_w3
+        assert expected_chain_id == 31337
         return "0xef0100" + "22" * 20
 
     monkeypatch.setattr("src.chain.wallet_account.account_code", fake_account_code)

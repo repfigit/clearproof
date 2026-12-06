@@ -145,16 +145,34 @@ async def test_w3_1_pre_upgrade_consumptions_fail_closed_and_backfill_enforces_r
     n3, pid3, td3, proof3 = _make_retained_proof(p.tenant_id, "tx-new-3", 103)
     n_replay, pid_replay, _td_dup, proof_replay = _make_retained_proof(p.tenant_id, "tx-pre-1", 104)
 
-    # Seed pre-upgrade state: proof records + pilot_consumptions rows, NO pilot_transfer_consumptions rows.
+    # Seed pre-upgrade state: Format 3 (current) + Format 2 (65bdb46, no information_signature_digest)
+    # proof records + pilot_consumptions rows, NO pilot_transfer_consumptions rows.
+    proof2_v2 = {k: v for k, v in proof2.items() if k != "information_signature_digest"}
+    req2_v2 = {
+        k: proof2_v2[k]
+        for k in (
+            "credential_id",
+            "proof_digest",
+            "signals",
+            "fact_ids",
+            "transfer_digest",
+            "context_digest",
+            "recipient_key_id",
+        )
+    }
+    pid2_v2 = record_digest(
+        "clearproof/authorized-proof/v1",
+        {**req2_v2, "envelope_digest": record_digest("clearproof/pilot-envelope/v1", proof2_v2["recipient_envelope"])},
+    )
     async with store.transaction() as tx:
         await tx.put("proof", pid1, proof1)
-        await tx.put("proof", pid2, proof2)
+        await tx.put("proof", pid2_v2, proof2_v2)
         await tx.put("proof", pid3, proof3)
         await tx.put("proof", pid_replay, proof_replay)
     async with db.connection() as conn:
         await conn.execute(
             "INSERT INTO pilot_consumptions (tenant_id, nullifier, proof_id) VALUES (%s, %s, %s), (%s, %s, %s)",
-            (p.tenant_id, n1, pid1, p.tenant_id, n2, pid2),
+            (p.tenant_id, n1, pid1, p.tenant_id, n2, pid2_v2),
         )
 
     # Before backfill: is_transfer_authorized AND consume MUST fail closed with TransferConsumptionIndexIncomplete.
@@ -322,10 +340,50 @@ async def test_w3_2_legacy_quorum_head_inspection_halt_and_adoption_pg(db):
         await tx.put("sanctions-root", legacy_id, b2.model_dump(mode="json"), expected_revision=1)
         assert await tx.read(QUORUM_HEAD_KIND, canon_id) is None
 
-    # tx.adopt_quorum_head rejects invalid revision < 2
+    # tx.adopt_quorum_head enforces kind, scope binding, revision >= 2, legacy presence,
+    # legacy quorum schema, and exact successor revision == legacy.revision + 1 at storage layer.
     async with store.transaction() as tx:
+        with pytest.raises(ValueError, match="Invalid legacy quorum root kind"):
+            await tx.adopt_quorum_head(
+                canon_id, b2.model_dump(mode="json"), legacy_kind="proof", legacy_record_id=legacy_id, revision=3
+            )
+        with pytest.raises(ValueError, match="does not match legacy scope"):
+            await tx.adopt_quorum_head(
+                "0" * 64,
+                b3.model_dump(mode="json"),
+                legacy_kind="sanctions-root",
+                legacy_record_id=legacy_id,
+                revision=3,
+            )
         with pytest.raises(ValueError, match="at least two"):
-            await tx.adopt_quorum_head(canon_id, b2.model_dump(mode="json"), revision=1)
+            await tx.adopt_quorum_head(
+                canon_id,
+                b2.model_dump(mode="json"),
+                legacy_kind="sanctions-root",
+                legacy_record_id=legacy_id,
+                revision=1,
+            )
+        # Cannot skip from legacy rev 2 to rev 9 directly at storage layer!
+        with pytest.raises(RecordConflict, match="extend the retained legacy revision"):
+            await tx.adopt_quorum_head(
+                canon_id,
+                b3.model_dump(mode="json"),
+                legacy_kind="sanctions-root",
+                legacy_record_id=legacy_id,
+                revision=9,
+            )
+        # Cannot adopt from a non-quorum single-operator root record!
+        non_q_scope = "9" * 64
+        non_q_canon = record_digest("clearproof/root-quorum-head/v1", {"kind": "issuer-root", "scope": non_q_scope})
+        await tx.put("issuer-root", non_q_scope, {"snapshot": s1.model_dump(mode="json"), "signature": "00" * 64})
+        with pytest.raises(RecordConflict, match="not a quorum-attested root"):
+            await tx.adopt_quorum_head(
+                non_q_canon,
+                b2.model_dump(mode="json"),
+                legacy_kind="issuer-root",
+                legacy_record_id=non_q_scope,
+                revision=2,
+            )
 
     svc = QuorumRootService(db, c, p_base, policy)
 
@@ -350,7 +408,13 @@ async def test_w3_2_legacy_quorum_head_inspection_halt_and_adoption_pg(db):
         assert canon_head is not None and canon_head.revision == 3
         # Calling adopt_quorum_head once canonical head exists fails with RecordConflict
         with pytest.raises(RecordConflict, match="already exists"):
-            await tx.adopt_quorum_head(canon_id, b4.model_dump(mode="json"), revision=4)
+            await tx.adopt_quorum_head(
+                canon_id,
+                b4.model_dump(mode="json"),
+                legacy_kind="sanctions-root",
+                legacy_record_id=legacy_id,
+                revision=3,
+            )
 
     # Subsequent rev 4 advances normally on canonical root-quorum head via expected_revision=3!
     res4 = await svc.publish(QuorumPublishRequest(candidates=(b4,), idempotency_key="pub-rev4"), now=1035)

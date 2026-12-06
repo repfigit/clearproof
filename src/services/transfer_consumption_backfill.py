@@ -18,15 +18,13 @@ from src.storage.pilot_cipher import RecordCipher
 
 CONSUMPTION_BACKFILL_PAGE_SIZE = 64
 
-_PROOF_REQUEST_KEYS = (
+_CORE_PROOF_KEYS = (
     "credential_id",
     "proof_digest",
     "signals",
     "fact_ids",
     "transfer_digest",
     "context_digest",
-    "recipient_key_id",
-    "information_signature_digest",
 )
 
 
@@ -42,13 +40,25 @@ class TransferConsumptionBackfillPage(Record):
 
 
 def validate_retained_authorized_proof(tenant_id: str, nullifier: str, proof_id: str, stored: object) -> str:
-    """Authenticate a retained authorized proof record and return its verified ``transfer_digest``."""
+    """Authenticate a retained authorized proof record and return its verified ``transfer_digest``.
+
+    Accepts all three historical ``clearproof-retained-proof-v1`` formats:
+    1. Initial (no recipient envelope or information approval digest).
+    2. Pre-approval envelope format (``recipient_key_id`` + ``recipient_envelope``).
+    3. Current format (adds ``information_signature_digest``).
+    """
     if (
         not isinstance(stored, dict)
         or stored.get("schema_version") != "clearproof-retained-proof-v1"
-        or any(key not in stored for key in _PROOF_REQUEST_KEYS)
+        or any(key not in stored for key in _CORE_PROOF_KEYS)
         or not isinstance(stored.get("proof_base64"), str)
-        or not isinstance(stored.get("recipient_envelope"), dict)
+    ):
+        raise ValueError("Retained authorized proof is missing required fields")
+    has_envelope_fields = any(
+        key in stored for key in ("recipient_key_id", "recipient_envelope", "information_signature_digest")
+    )
+    if has_envelope_fields and (
+        "recipient_key_id" not in stored or not isinstance(stored.get("recipient_envelope"), dict)
     ):
         raise ValueError("Retained authorized proof is missing required fields")
     try:
@@ -56,12 +66,15 @@ def validate_retained_authorized_proof(tenant_id: str, nullifier: str, proof_id:
         proof_bytes = base64.b64decode(stored["proof_base64"], validate=True)
         transfer = Transfer.model_validate(stored["transfer"])
         context = VerificationContext.model_validate(stored["context"])
-        envelope_digest = record_digest("clearproof/pilot-envelope/v1", stored["recipient_envelope"])
-        request_payload = {key: stored[key] for key in _PROOF_REQUEST_KEYS}
-        expected_proof_id = record_digest(
-            "clearproof/authorized-proof/v1",
-            {**request_payload, "envelope_digest": envelope_digest},
-        )
+        request_payload = {key: stored[key] for key in _CORE_PROOF_KEYS}
+        if has_envelope_fields:
+            request_payload["recipient_key_id"] = stored["recipient_key_id"]
+            if "information_signature_digest" in stored:
+                request_payload["information_signature_digest"] = stored["information_signature_digest"]
+            request_payload["envelope_digest"] = record_digest(
+                "clearproof/pilot-envelope/v1", stored["recipient_envelope"]
+            )
+        expected_proof_id = record_digest("clearproof/authorized-proof/v1", request_payload)
     except Exception as exc:
         raise ValueError("Retained authorized proof failed structural validation") from exc
     if (
