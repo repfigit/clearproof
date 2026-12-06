@@ -263,6 +263,9 @@ describe("PilotQuorumCheckpoint (N-of-M on-chain root quorum & disagreement halt
     await expect(
       contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 0, 1, validFrom, validFrom + 86401))
     ).to.be.revertedWithCustomError(contract, "InvalidApproval");
+    await expect(
+      contract.connect(op3).attest(inp(TENANT, SCOPE, DIGEST_CONFLICT, 999n, 0, 1, validFrom, MAX_SAFE + 1n))
+    ).to.be.revertedWithCustomError(contract, "InvalidApproval");
     expect(await contract.halted(TENANT)).to.equal(false);
 
     // A conflicting late attestation from the remaining operator halts the tenant once.

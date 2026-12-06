@@ -242,8 +242,8 @@ contract PilotQuorumCheckpoint is AccessControlDefaultAdminRules, Pausable {
         if (input.expectedRevision >= input.approvalRevision) revert StaleRevision();
         if (
             input.snapshotDigest == bytes32(0) || input.root >= SCALAR_FIELD || input.validFrom > block.timestamp
-                || input.validUntil <= block.timestamp || input.validUntil <= input.validFrom
-                || input.validUntil > MAX_SAFE_INTEGER || input.validUntil - input.validFrom > 1 days
+                || input.validUntil <= block.timestamp || input.validUntil > MAX_SAFE_INTEGER
+                || input.validUntil - input.validFrom > 1 days
         ) revert InvalidApproval();
         bytes32 proposalKey = keccak256(abi.encode(input.tenantHash, input.rootScope, epoch, input.approvalRevision));
         if (hasAttested[proposalKey][msg.sender]) revert AlreadyAttested();
