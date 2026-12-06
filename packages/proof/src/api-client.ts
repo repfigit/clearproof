@@ -14,6 +14,7 @@ export const PILOT_AND_WALLET_ROUTES = [
   '/pilot/proof/inspect',
   '/pilot/proof/evaluate',
   '/pilot/proof/authorize',
+  '/pilot/proof/backfill-consumptions',
   '/pilot/proof/observe',
   '/pilot/proof/observations/read',
   '/pilot/proof/observations/report',

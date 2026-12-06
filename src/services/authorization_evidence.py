@@ -6,7 +6,7 @@ import hashlib
 from src.protocol.canonical import canonical_bytes, record_digest
 from src.prover.history_status import status_registry_id
 from src.services.policy_activation import activation_scope
-from src.services.quorum_roots import root_record_locator
+from src.services.quorum_roots import resolve_root_head
 
 
 async def retain_authorization_evidence(tx, *, inputs, verifier, credential_id, fact_ids, policy, now):
@@ -17,15 +17,16 @@ async def retain_authorization_evidence(tx, *, inputs, verifier, credential_id, 
     """
     references = []
     enrollment = None
+    resolved_roots = [await resolve_root_head(tx, inputs[name]) for name in ("issuance", "issuers", "sanctions")]
     root_revisions = {
-        root_record_locator(inputs[name]): inputs[name].snapshot.revision
-        for name in ("issuance", "issuers", "sanctions")
+        (r_kind, r_id): inputs[name].snapshot.revision
+        for name, (r_kind, r_id, _row) in zip(("issuance", "issuers", "sanctions"), resolved_roots, strict=True)
     }
     selected = [
         ("credential", credential_id),
         ("policy", policy.digest),
         ("policy-activation", activation_scope(policy)),
-        *(root_record_locator(inputs[name]) for name in ("issuance", "issuers", "sanctions")),
+        *((r_kind, r_id) for r_kind, r_id, _row in resolved_roots),
         *(("fact-evidence", identity) for identity in fact_ids),
     ]
     for kind, identity in selected:

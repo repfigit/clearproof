@@ -1,23 +1,30 @@
 """Explicit local authorization, distinct from observation and fund execution."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from src.api.config import require_record_cipher
 from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_authorization_limiter
+from src.api.request_body import read_private_body
 from src.api.routes.pilot_proof import EvaluationBody, inspection_time, prepare_inspection
 from src.auth.principal import Principal
 from src.policy.fact_approval import FactTrustStore
 from src.protocol.decision_attestation import DecisionSigner
 from src.protocol.information_approval import InformationTrustStore
 from src.protocol.transfer import OpaqueId
+from src.prover.pilot_artifacts import strict_json
 from src.prover.pilot_verifier import PairingCapacityExceeded
 from src.sar.pilot_envelope import RecipientTrustStore
 from src.services.authorization_input import SealedAuthorizationInformation
 from src.services.enrollment import EnrollmentNotFound
 from src.services.proof_authorization import AuthorizationRejected, ProofAuthorizationService
 from src.services.targets import AuthorizationTarget
-from src.storage.pilot import RecordConflict, ReplayConflict
+from src.services.transfer_consumption_backfill import (
+    TransferConsumptionBackfillPage,
+    TransferConsumptionBackfillRequest,
+    TransferConsumptionBackfillService,
+)
+from src.storage.pilot import RecordConflict, ReplayConflict, TransferConsumptionIndexIncomplete
 from src.storage.pilot_cipher import RecordIntegrityError
 
 router = APIRouter(
@@ -90,6 +97,11 @@ async def authorize_proof(request: Request, principal: Principal = Depends(Tenan
         raise HTTPException(status_code=409, detail="Authorization request or consumption conflict") from None
     except EnrollmentNotFound:
         raise HTTPException(status_code=404, detail="Pilot enrollment is unavailable") from None
+    except TransferConsumptionIndexIncomplete:
+        raise HTTPException(
+            status_code=503,
+            detail="Transfer consumption replay index is incomplete; validated backfill is required",
+        ) from None
     except (AuthorizationRejected, ValueError, TypeError, RuntimeError):
         raise HTTPException(status_code=422, detail="Current authorization input or trust checks rejected") from None
     except RecordIntegrityError:
@@ -100,3 +112,39 @@ async def authorize_proof(request: Request, principal: Principal = Depends(Tenan
         "assurance": "development-unapproved",
         "receipt": receipt,
     }
+
+
+@router.post(
+    "/backfill-consumptions",
+    summary="Validate and index one page of pre-upgrade transfer consumptions",
+)
+async def backfill_transfer_consumptions(
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(TenantPrincipalDependency),
+) -> TransferConsumptionBackfillPage:
+    response.headers["Cache-Control"] = "no-store"
+    principal.require("tenant:admin")
+    principal.require("proof:inspect")
+    principal.require("evidence:decrypt")
+    if request.query_params:
+        raise HTTPException(status_code=422, detail="Backfill selectors belong in the private body")
+    raw = await read_private_body(request, limit=1024)
+    try:
+        strict_json(raw, limit=1024)
+        page = TransferConsumptionBackfillRequest.model_validate_json(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(status_code=422, detail="Invalid transfer consumption backfill page") from None
+    db = getattr(request.app.state, "db", None)
+    if db is None or not db.is_ready:
+        raise HTTPException(status_code=503, detail="Pilot database is unavailable")
+    try:
+        service = TransferConsumptionBackfillService(db, require_record_cipher(request), principal)
+        return TransferConsumptionBackfillPage(**await service.backfill_page(after=page.after, limit=page.limit))
+    except ReplayConflict:
+        raise HTTPException(
+            status_code=409,
+            detail="Pre-upgrade duplicate transfer authorization conflict detected during backfill",
+        ) from None
+    except (KeyError, ValueError, TypeError, RuntimeError, TimeoutError, RecordConflict, RecordIntegrityError):
+        raise HTTPException(status_code=503, detail="Transfer consumption backfill is unavailable") from None

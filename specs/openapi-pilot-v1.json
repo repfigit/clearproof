@@ -507,6 +507,42 @@
         "title": "RevocationRequest",
         "type": "object"
       },
+      "TransferConsumptionBackfillPage": {
+        "additionalProperties": false,
+        "properties": {
+          "index_complete": {
+            "title": "Index Complete",
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "validated_records": {
+            "maximum": 64.0,
+            "minimum": 0.0,
+            "title": "Validated Records",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "validated_records",
+          "next_cursor",
+          "index_complete"
+        ],
+        "title": "TransferConsumptionBackfillPage",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -1409,6 +1445,27 @@
           }
         },
         "summary": "Consume a local pilot authorization or retrieve its exact retry receipt",
+        "tags": [
+          "pilot-authorization"
+        ]
+      }
+    },
+    "/pilot/proof/backfill-consumptions": {
+      "post": {
+        "operationId": "backfill_transfer_consumptions_pilot_proof_backfill_consumptions_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferConsumptionBackfillPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Validate and index one page of pre-upgrade transfer consumptions",
         "tags": [
           "pilot-authorization"
         ]

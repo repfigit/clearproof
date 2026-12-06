@@ -163,6 +163,10 @@ class WalletAccountRPCError(Exception):
     """
 
 
+class WalletAccountChainMismatchError(WalletAccountRPCError):
+    """Raised when the configured wallet RPC reports a different ``eth_chainId``."""
+
+
 class EoaVerificationRequired(Exception):
     """Sentinel raised by ``verify_signature`` for an account with empty code.
 
@@ -201,13 +205,30 @@ def _normalize_hex(value: str, label: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-async def account_code(w3: Any, address: str) -> str:
+async def assert_rpc_chain_id(w3: Any, expected_chain_id: int) -> int:
+    """Verify ``eth_chainId`` matches ``expected_chain_id``, failing closed on mismatch or RPC error."""
+    if type(expected_chain_id) is not int or expected_chain_id <= 0:
+        raise ValueError("Expected chain ID must be a positive integer")
+    try:
+        actual = await w3.eth.chain_id
+    except Exception as exc:  # transport/RPC failure — fail closed
+        raise WalletAccountRPCError(f"eth_chainId failed: {exc}") from exc
+    if type(actual) is not int or actual != expected_chain_id:
+        raise WalletAccountChainMismatchError(
+            f"Wallet ownership RPC chain_id {actual!r} does not match expected chain_id {expected_chain_id}"
+        )
+    return actual
+
+
+async def account_code(w3: Any, address: str, *, expected_chain_id: int | None = None) -> str:
     """Return the account's code via ``eth_getCode`` as lowercase hex.
 
     ``"0x"`` is returned for an EOA or any account with empty code.
-    Raises :class:`WalletAccountRPCError` on RPC/transport failure.
+    Raises :class:`WalletAccountRPCError` on RPC/transport failure or chain mismatch.
     """
     normalized = _normalize_address(address)
+    if expected_chain_id is not None:
+        await assert_rpc_chain_id(w3, expected_chain_id)
     try:
         raw = await w3.eth.get_code(normalized)
     except Exception as exc:  # transport/RPC failure — fail closed
@@ -347,13 +368,20 @@ async def _call_erc6492_validator(
     return bytes(raw) == _ERC6492_VALID_RETURN
 
 
-async def verify_signature(w3: Any, address: str, digest: bytes, signature: str) -> tuple[bool, str]:
+async def verify_signature(
+    w3: Any,
+    address: str,
+    digest: bytes,
+    signature: str,
+    *,
+    expected_chain_id: int | None = None,
+) -> tuple[bool, str]:
     """Verify ``signature`` over ``digest`` for ``address`` (see module docstring).
 
     Returns ``(valid, method)`` with ``method`` in ``{"eoa", "erc-1271",
     "erc-6492"}``. Raises :class:`EoaVerificationRequired` for an undeployed,
     non-wrapped account (EOA sentinel for the caller's ``ecrecover`` path) and
-    :class:`WalletAccountRPCError` on RPC/transport failure.
+    :class:`WalletAccountRPCError` on RPC/transport failure or chain mismatch.
     """
     normalized = _normalize_address(address)
     if isinstance(digest, (bytes, bytearray)):
@@ -368,6 +396,9 @@ async def verify_signature(w3: Any, address: str, digest: bytes, signature: str)
         wrapper = parse_erc6492(signature)
     except ValueError:
         return False, "erc-6492"
+
+    if expected_chain_id is not None:
+        await assert_rpc_chain_id(w3, expected_chain_id)
 
     if wrapper is not None:
         factory_calldata = _normalize_hex(wrapper["factory_calldata"], "factory_calldata")

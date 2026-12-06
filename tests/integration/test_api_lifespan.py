@@ -359,7 +359,14 @@ async def test_lifespan_constructs_and_disconnects_wallet_web3_on_every_exit(mod
     monkeypatch.delenv("PILOT_FIREBLOCKS_INTEGRATIONS", raising=False)
 
     disconnect = AsyncMock()
-    managed_w3 = SimpleNamespace(provider=SimpleNamespace(disconnect=disconnect))
+
+    async def _chain_id():
+        return 31337
+
+    managed_w3 = SimpleNamespace(
+        provider=SimpleNamespace(disconnect=disconnect),
+        eth=SimpleNamespace(chain_id=_chain_id()),
+    )
     builder = Mock(return_value=managed_w3)
     monkeypatch.setattr(module, "build_wallet_web3", builder)
 
@@ -387,6 +394,52 @@ async def test_lifespan_constructs_and_disconnects_wallet_web3_on_every_exit(mod
     builder.assert_called_once_with()
     disconnect.assert_awaited_once()
     assert app.state.wallet_web3 is None
+
+
+@pytest.mark.parametrize("mode", ["wrong-chain", "rpc-error", "missing-config"])
+async def test_wallet_rpc_chain_id_mismatch_or_missing_config_blocks_startup(module, monkeypatch, mode):
+    monkeypatch.setenv("DATABASE_URL", "configured")
+    monkeypatch.setenv("WALLET_OWNERSHIP_RPC_URL", "http://127.0.0.1:8545")
+    monkeypatch.delenv("PILOT_EVENT_AUTHORITIES", raising=False)
+    monkeypatch.delenv("PILOT_INVESTIGATION_LINKS", raising=False)
+    monkeypatch.delenv("PILOT_FIREBLOCKS_INTEGRATIONS", raising=False)
+
+    disconnect = AsyncMock()
+    if mode == "missing-config":
+        monkeypatch.delenv("PILOT_CHAIN_ID", raising=False)
+        monkeypatch.delenv("PILOT_REGISTRY_ADDRESS", raising=False)
+        monkeypatch.delenv("WALLET_OWNERSHIP_DELEGATION_RECHECK_SECONDS", raising=False)
+        monkeypatch.delenv("PILOT_SIWE_DOMAIN", raising=False)
+        managed_w3 = SimpleNamespace(provider=SimpleNamespace(disconnect=disconnect))
+    elif mode == "wrong-chain":
+
+        async def _wrong_chain():
+            return 1
+
+        managed_w3 = SimpleNamespace(
+            provider=SimpleNamespace(disconnect=disconnect),
+            eth=SimpleNamespace(chain_id=_wrong_chain()),
+        )
+    else:
+
+        async def _rpc_error():
+            raise ConnectionError("rpc unreachable")
+
+        managed_w3 = SimpleNamespace(
+            provider=SimpleNamespace(disconnect=disconnect),
+            eth=SimpleNamespace(chain_id=_rpc_error()),
+        )
+
+    monkeypatch.setattr(module, "build_wallet_web3", Mock(return_value=managed_w3))
+    database = Mock()
+    monkeypatch.setattr(module, "Database", database)
+
+    with pytest.raises(RuntimeError, match="Invalid wallet ownership RPC configuration"):
+        async with module.lifespan(module.create_app()):
+            pytest.fail("wrong-chain or unpinned wallet RPC reached serving state")
+
+    disconnect.assert_awaited_once()
+    database.assert_not_called()
 
 
 async def test_invalid_wallet_chain_id_blocks_startup_before_db(module, monkeypatch):

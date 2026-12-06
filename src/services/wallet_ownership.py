@@ -7,7 +7,7 @@ import time
 from typing import Awaitable, Callable
 
 from src.auth.principal import Principal
-from src.chain.wallet_account import WalletAccountRPCError, is_erc6492_signature
+from src.chain.wallet_account import WalletAccountChainMismatchError, WalletAccountRPCError, is_erc6492_signature
 from src.protocol.wallet_ownership import (
     ATTESTATION_TTL,
     CHALLENGE_TTL,
@@ -161,6 +161,8 @@ class WalletOwnershipService:
             return _delegation_record(False, None, None, checked_at, "delegation check not configured")
         try:
             result = await self.account_probe(address)
+        except WalletAccountChainMismatchError as exc:
+            raise WalletOwnershipError(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - any probe failure is recorded, never swallowed as "not delegated"
             return _delegation_record(False, None, None, checked_at, f"delegation check failed: {exc}")
         if not isinstance(result, dict) or not isinstance(result.get("delegated"), bool):

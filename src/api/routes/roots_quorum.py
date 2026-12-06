@@ -22,6 +22,7 @@ from src.services.quorum_roots import (
     QUORUM_HEAD_KIND,
     QuorumPublishRequest,
     QuorumRootService,
+    is_quorum_root_record,
     quorum_halt_record_id,
 )
 from src.storage.pilot import PilotStore, RecordConflict
@@ -81,6 +82,29 @@ async def _scan_kind(tx, kind: str, *, stop_prefix: str | None = None) -> tuple[
     return rows, bool(more)
 
 
+async def _build_head_entry(tx, policy: RootQuorumPolicy, record_id: str, row, snap: dict) -> dict:
+    head_entry = {
+        "record_id": record_id,
+        "revision": row.revision,
+        "root": snap.get("root"),
+        "issued_at": snap.get("issued_at"),
+        "expires_at": snap.get("expires_at"),
+    }
+    if policy.kind == "issuance-root":
+        issuer_halt = await tx.read(
+            QUORUM_HALT_KIND,
+            quorum_halt_record_id(
+                policy.kind,
+                policy.chain_id,
+                policy.registry_address,
+                issuer_did=snap.get("issuer_did"),
+            ),
+        )
+        head_entry["issuer_did"] = snap.get("issuer_did")
+        head_entry["halted"] = bool(issuer_halt is not None and issuer_halt.value.get("halted"))
+    return head_entry
+
+
 @router.post(
     "/quorum-publish",
     status_code=201,
@@ -131,6 +155,29 @@ async def quorum_publish_root(
         raise HTTPException(status_code=409, detail="Root revision or idempotency conflict") from None
     except (QuorumError, ValueError):
         raise HTTPException(status_code=422, detail="Root quorum threshold, scope, or freshness check failed") from None
+
+
+async def _build_head_entry(tx, policy: RootQuorumPolicy, record_id: str, row, snap: dict) -> dict:
+    head_entry = {
+        "record_id": record_id,
+        "revision": row.revision,
+        "root": snap.get("root"),
+        "issued_at": snap.get("issued_at"),
+        "expires_at": snap.get("expires_at"),
+    }
+    if policy.kind == "issuance-root":
+        issuer_halt = await tx.read(
+            QUORUM_HALT_KIND,
+            quorum_halt_record_id(
+                policy.kind,
+                policy.chain_id,
+                policy.registry_address,
+                issuer_did=snap.get("issuer_did"),
+            ),
+        )
+        head_entry["issuer_did"] = snap.get("issuer_did")
+        head_entry["halted"] = bool(issuer_halt is not None and issuer_halt.value.get("halted"))
+    return head_entry
 
 
 @router.post(
@@ -214,6 +261,7 @@ async def quorum_status(
         truncated = heads_truncated or halts_truncated
         for policy in tenant_policies:
             heads = []
+            seen_scopes: set[tuple[str, int, str, str | None]] = set()
             for record_id, row in quorum_rows:
                 snap = row.value.get("snapshot", {})
                 if (
@@ -222,26 +270,25 @@ async def quorum_status(
                     or snap.get("registry_address") != policy.registry_address
                 ):
                     continue
-                head_entry = {
-                    "record_id": record_id,
-                    "revision": row.revision,
-                    "root": snap.get("root"),
-                    "issued_at": snap.get("issued_at"),
-                    "expires_at": snap.get("expires_at"),
-                }
-                if policy.kind == "issuance-root":
-                    issuer_halt = await tx.read(
-                        QUORUM_HALT_KIND,
-                        quorum_halt_record_id(
-                            policy.kind,
-                            policy.chain_id,
-                            policy.registry_address,
-                            issuer_did=snap.get("issuer_did"),
-                        ),
-                    )
-                    head_entry["issuer_did"] = snap.get("issuer_did")
-                    head_entry["halted"] = bool(issuer_halt is not None and issuer_halt.value.get("halted"))
-                heads.append(head_entry)
+                seen_scopes.add((policy.kind, policy.chain_id, policy.registry_address, snap.get("issuer_did")))
+                heads.append(await _build_head_entry(tx, policy, record_id, row, snap))
+            legacy_rows, legacy_truncated = await _scan_kind(tx, policy.kind)
+            truncated = truncated or legacy_truncated
+            for record_id, row in legacy_rows:
+                if not is_quorum_root_record(row.value):
+                    continue
+                snap = row.value.get("snapshot", {})
+                if (
+                    snap.get("kind") != policy.kind
+                    or snap.get("chain_id") != policy.chain_id
+                    or snap.get("registry_address") != policy.registry_address
+                ):
+                    continue
+                scope_key = (policy.kind, policy.chain_id, policy.registry_address, snap.get("issuer_did"))
+                if scope_key in seen_scopes:
+                    continue
+                seen_scopes.add(scope_key)
+                heads.append(await _build_head_entry(tx, policy, record_id, row, snap))
             halt_row = await tx.read(
                 QUORUM_HALT_KIND, quorum_halt_record_id(policy.kind, policy.chain_id, policy.registry_address)
             )

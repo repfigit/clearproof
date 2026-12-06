@@ -6664,6 +6664,7 @@ async def test_slow_groth16_pairing_does_not_hold_tenant_lock_and_preserves_atom
         # Production never deletes these rows; a transfer is authorized at most once.
         async with db.connection() as conn:
             await conn.execute("DELETE FROM pilot_transfer_consumptions")
+            await conn.execute("DELETE FROM pilot_consumptions")
 
     # 6b. A second nullifier for the already-authorized transfer is refused before pairing.
     second_signals = list(signals)

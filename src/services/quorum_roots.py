@@ -8,7 +8,7 @@ from typing import Any
 from pydantic import Field
 
 from src.auth.principal import Principal
-from src.protocol.canonical import record_digest
+from src.protocol.canonical import canonical_bytes, record_digest
 from src.protocol.root_quorum import (
     QuorumAttestedRoot,
     QuorumDisagreementError,
@@ -24,7 +24,13 @@ from src.storage.pilot_cipher import RecordCipher
 
 QUORUM_HEAD_KIND = "root-quorum"
 QUORUM_HALT_KIND = "root-quorum-halt"
+QUORUM_SCHEMA_VERSION = "clearproof-root-quorum-v1"
 _PRINTABLE_ASCII_RE = re.compile(r"^[\x20-\x7e]{1,256}$")
+
+
+def is_quorum_root_record(value: Any) -> bool:
+    """Return True when a retained pilot record payload is a ``QuorumAttestedRoot`` bundle."""
+    return isinstance(value, dict) and value.get("schema_version") == QUORUM_SCHEMA_VERSION
 
 
 def quorum_resolved_record_id(halt_id: str, digest: str) -> str:
@@ -67,6 +73,32 @@ def root_record_locator(approval: SignedRootSnapshot | QuorumAttestedRoot) -> tu
     if isinstance(approval, QuorumAttestedRoot):
         return QUORUM_HEAD_KIND, quorum_head_record_id(approval.snapshot)
     return approval.snapshot.kind, root_scope_id(approval.snapshot)
+
+
+async def read_quorum_head(tx, snapshot: RootSnapshot) -> tuple[str, str, Any | None]:
+    """Read a quorum head from canonical ``root-quorum`` storage, falling back to its legacy slot.
+
+    Pre-upgrade deployments stored ``QuorumAttestedRoot`` bundles under
+    ``(snapshot.kind, root_scope_id(snapshot))``. Once a canonical ``root-quorum``
+    head exists for the scope, it is authoritative and the legacy slot is ignored.
+    """
+    rid = quorum_head_record_id(snapshot)
+    head = await tx.read(QUORUM_HEAD_KIND, rid)
+    if head is not None:
+        return QUORUM_HEAD_KIND, rid, head
+    legacy_id = root_scope_id(snapshot)
+    legacy = await tx.read(snapshot.kind, legacy_id)
+    if legacy is not None and is_quorum_root_record(legacy.value):
+        return snapshot.kind, legacy_id, legacy
+    return QUORUM_HEAD_KIND, rid, None
+
+
+async def resolve_root_head(tx, approval: SignedRootSnapshot | QuorumAttestedRoot) -> tuple[str, str, Any | None]:
+    """Resolve the active retained ``(kind, record_id, snapshot)`` for a root approval."""
+    if isinstance(approval, QuorumAttestedRoot):
+        return await read_quorum_head(tx, approval.snapshot)
+    kind, rid = root_record_locator(approval)
+    return kind, rid, await tx.read(kind, rid)
 
 
 class QuorumPublishRequest(Record):
@@ -267,13 +299,26 @@ class QuorumRootService:
                         revision=legacy_halt.value.get("revision"),
                     )
             rid = quorum_head_record_id(approved)
-            previous = await tx.read(QUORUM_HEAD_KIND, rid)
+            prev_kind, _prev_id, previous = await read_quorum_head(tx, approved)
             if previous is None:
                 if approved.revision != 1:
                     raise RecordConflict("Initial quorum root revision must be one")
             else:
-                prev_raw = previous.value.get("snapshot", {})
-                prev_snap = RootSnapshot.model_validate(prev_raw)
+                if prev_kind != QUORUM_HEAD_KIND:
+                    try:
+                        prev_bundle = QuorumAttestedRoot.model_validate_json(canonical_bytes(previous.value))
+                    except ValueError:
+                        raise RecordConflict("Legacy quorum root record is invalid") from None
+                    prev_snap = prev_bundle.snapshot
+                    if (
+                        prev_snap.revision != previous.revision
+                        or prev_snap.kind != approved.kind
+                        or prev_snap.issuer_did != approved.issuer_did
+                    ):
+                        raise RecordConflict("Legacy quorum root revision or scope differs")
+                else:
+                    prev_raw = previous.value.get("snapshot", {})
+                    prev_snap = RootSnapshot.model_validate(prev_raw)
                 if approved.revision == previous.revision and approved.digest != prev_snap.digest:
                     if await self._is_digest_resolved(tx, halt_id, approved.digest):
                         raise RecordConflict("Conflicting quorum snapshot was already resolved")
@@ -306,12 +351,19 @@ class QuorumRootService:
                     or approved.tree_depth != prev_snap.tree_depth
                 ):
                     raise RecordConflict("Quorum root predecessor, audience or tree profile differs")
-            await tx.put(
-                QUORUM_HEAD_KIND,
-                rid,
-                winning_bundle.model_dump(mode="json"),
-                expected_revision=previous.revision if previous else None,
-            )
+            if previous is not None and prev_kind != QUORUM_HEAD_KIND:
+                await tx.adopt_quorum_head(
+                    rid,
+                    winning_bundle.model_dump(mode="json"),
+                    revision=approved.revision,
+                )
+            else:
+                await tx.put(
+                    QUORUM_HEAD_KIND,
+                    rid,
+                    winning_bundle.model_dump(mode="json"),
+                    expected_revision=previous.revision if previous else None,
+                )
             await tx.append_worm_audit(
                 event_type="root_quorum_published",
                 transfer_ref=approved.digest,
