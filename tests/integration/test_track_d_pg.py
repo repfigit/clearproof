@@ -542,6 +542,33 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
             **common,
         )
 
+    # Database-side commit deadline enforcement: expired PG clock_timestamp() budget rolls back atomically
+    from src.storage.pilot import PilotTransaction
+
+    real_db_clock = PilotTransaction.db_clock_seconds
+
+    async def stale_start(_self):
+        return 0.0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PilotTransaction, "db_clock_seconds", stale_start)
+        with pytest.raises(AuthorizationRejected, match="database commit boundary"):
+            await authorizer.authorize(
+                env["credential"].credential_nonce,
+                env["proof_bytes"],
+                env["signals"],
+                env["fact_ids"],
+                idempotency_key="w1-7-db-deadline-expired",
+                commit_clock=lambda: now + 5,
+                **common,
+            )
+    assert PilotTransaction.db_clock_seconds is real_db_clock
+
+    # Direct enforce_commit_deadline rejects non-positive remaining budget
+    async with PilotStore(pg_db, env["ciph"], env["principal"]).transaction() as tx:
+        with pytest.raises(ValueError, match="already expired"):
+            await tx.enforce_commit_deadline(started_at_db=0.0, max_elapsed_seconds=0)
+
     # 5. Valid advance both before and during persist(tx) (with stable final read clock) commits cleanly
     commit_now = now + 10
     it_ok = iter([commit_now, commit_now + 2, commit_now + 2])

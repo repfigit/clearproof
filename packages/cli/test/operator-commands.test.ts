@@ -208,6 +208,25 @@ describe('offline quorum verify and bilateral verify-request/verify-response CLI
     expect(process.exitCode).toBe(1);
     expect(JSON.parse(logs.at(-1)!).reasons).toEqual(['quorum_disagreement']);
 
+    // Also cover `--verified-at` historical compromise review clock
+    const compPolicy = {
+      ...policy,
+      authorities: policy.authorities.map((a, i) => (i === 1 ? { ...a, compromised_at: 2500 } : a)),
+    };
+    const compPolicyFile = path.join(dir, 'comp-policy.json');
+    fs.writeFileSync(compPolicyFile, JSON.stringify(compPolicy), 'utf8');
+    await quorumCommand.parseAsync(
+      ['verify', '--bundle', bundleFile, '--policy', compPolicyFile, '--now', '2100', '--verified-at', '2499'],
+      { from: 'user' },
+    );
+    expect(process.exitCode).toBe(0);
+    await quorumCommand.parseAsync(
+      ['verify', '--bundle', bundleFile, '--policy', compPolicyFile, '--now', '2100', '--verified-at', '2500'],
+      { from: 'user' },
+    );
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(logs.at(-1)!).reasons).toEqual(['insufficient_quorum']);
+
     // Also cover default `--now` (omitted)
     await quorumCommand.parseAsync(['verify', '--bundle', bundleFile, '--policy', policyFile], { from: 'user' });
     expect(process.exitCode).toBe(1);

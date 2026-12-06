@@ -211,6 +211,18 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
             ),
             origin="system",
         )
+        e1d = await append_worm_entry_on_conn(
+            conn,
+            ciph,
+            principal,
+            WormAuditAppendRequest(
+                event_type="credential_enrolled",
+                transfer_ref="e" * 64,
+                occurred_at=1007,
+                metadata={"issuer_did": "did:web:issuer.example"},
+            ),
+            origin="system",
+        )
 
     e2 = await ledger.append(
         WormAuditAppendRequest(
@@ -231,7 +243,7 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     legacy_actor = '=HYPERLINK("https://evil.example")'
     legacy_hash = compute_worm_entry_hash(
         tenant_id=principal.tenant_id,
-        sequence=6,
+        sequence=7,
         prev_hash=e2["entry_hash"],
         event_type="legacy_note",
         actor_id=legacy_actor,
@@ -241,12 +253,12 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     )
     legacy_entry_id = record_digest(
         "clearproof/worm-audit-id/v1",
-        {"tenant_id": principal.tenant_id, "sequence": 6, "entry_hash": legacy_hash},
+        {"tenant_id": principal.tenant_id, "sequence": 7, "entry_hash": legacy_hash},
     )
     legacy_body = {
         "schema_version": "clearproof-worm-entry-v1",
         "tenant_id": principal.tenant_id,
-        "sequence": 6,
+        "sequence": 7,
         "entry_id": legacy_entry_id,
         "prev_hash": e2["entry_hash"],
         "entry_hash": legacy_hash,
@@ -257,11 +269,11 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         "occurred_at": 1020,
         "metadata": legacy_meta,
     }
-    sealed = ciph.seal(principal.tenant_id, "worm-audit", legacy_entry_id, 6, legacy_body)
+    sealed = ciph.seal(principal.tenant_id, "worm-audit", legacy_entry_id, 7, legacy_body)
     db.rows.append(
         {
             "tenant_id": principal.tenant_id,
-            "sequence": 6,
+            "sequence": 7,
             "entry_id": legacy_entry_id,
             "prev_hash": e2["entry_hash"],
             "entry_hash": legacy_hash,
@@ -294,19 +306,25 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     assert pack["entries"][3]["transfer_ref"] == "sanctions-root:11155111"
     assert pack["entries"][3]["metadata_redacted"] is False
 
-    assert pack["entries"][4]["transfer_ref"] == f"ref:{e2['entry_id'][:16]}"
-    assert pack["entries"][4]["metadata"] == {"outcome": "ALLOW"}
+    # Externally supplied 64-hex credential_nonce on credential_enrolled is ALSO pseudonymized
+    assert pack["entries"][4]["transfer_ref"] == f"ref:{e1d['entry_id'][:16]}"
+    assert pack["entries"][4]["metadata"] == {"issuer_did": "did:web:issuer.example"}
     assert pack["entries"][4]["metadata_redacted"] is True
 
-    assert pack["entries"][5]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert pack["entries"][5]["transfer_ref"] == f"ref:{e2['entry_id'][:16]}"
     assert pack["entries"][5]["metadata"] == {"outcome": "ALLOW"}
     assert pack["entries"][5]["metadata_redacted"] is True
-    assert pack["supervision_summary"]["redacted_field_count"] == 9
+
+    assert pack["entries"][6]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert pack["entries"][6]["metadata"] == {"outcome": "ALLOW"}
+    assert pack["entries"][6]["metadata_redacted"] is True
+    assert pack["supervision_summary"]["redacted_field_count"] == 10
 
     dumped = json.dumps(pack)
     for secret in (
         "caller-supplied-free-text-secret",
         "f" * 64,
+        "e" * 64,
         "alice-smith-wire-42",
         "SAR-SECRET-99",
         "must-strip-on-caller",
@@ -316,8 +334,8 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         assert secret not in dumped
 
     parsed_csv = list(csv.DictReader(io.StringIO(pack["csv"])))
-    assert parsed_csv[5]["actor_id"] == "'" + legacy_actor
-    assert parsed_csv[5]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert parsed_csv[6]["actor_id"] == "'" + legacy_actor
+    assert parsed_csv[6]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
 
     # Direct _render_csv also neutralizes formula-prefixed transfer_ref as defense in depth
     direct_csv = _render_csv(
@@ -464,16 +482,26 @@ def test_w1_10_bilateral_receivers_and_taip10_validate_public_signals():
         )
         is True
     )
-    # Authorization verification requires receipt, context, and authorization_request (omission raises TypeError)
+    # Authorization verification requires non-None receipt, context, and authorization_request
     with pytest.raises(TypeError):
         taip10.verify_verifiable_presentation(vp, sender_pub)  # type: ignore[call-arg]
     assert (
         taip10.verify_verifiable_presentation(
             vp,
             sender_pub,
+            receipt=None,  # type: ignore[arg-type]
+            context=None,
+            authorization_request=None,  # type: ignore[arg-type]
+        )
+        is False
+    )
+    assert (
+        taip10.verify_verifiable_presentation(
+            vp,
+            sender_pub,
             receipt=b["receipt"],
             context=b["context"],
-            authorization_request=None,  # type: ignore[arg-type]
+            authorization_request={},
         )
         is False
     )

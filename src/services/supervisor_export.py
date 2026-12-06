@@ -129,10 +129,12 @@ SYSTEM_EVENT_EXPORT_METADATA_KEYS: dict[str, frozenset[str]] = {
 }
 
 SYSTEM_EXPORT_METADATA_KEYS = frozenset().union(*SYSTEM_EVENT_EXPORT_METADATA_KEYS.values())
-# System events whose transfer_ref is a trusted internal cryptographic digest produced by
-# Clearproof (excludes externally supplied transfer_ids on transfer_event_ingested and
+# System events whose transfer_ref is a trusted server-computed digest or server-generated
+# random nonce (excludes externally supplied transfer_ids and credential_nonces, plus
 # scope-formatted refs on root_quorum_disagreement_halt).
 SYSTEM_TRUSTED_DIGEST_REF_EVENTS = frozenset(SYSTEM_EVENT_EXPORT_METADATA_KEYS) - {
+    "credential_enrolled",
+    "credential_revoked",
     "transfer_event_ingested",
     "root_quorum_disagreement_halt",
 }

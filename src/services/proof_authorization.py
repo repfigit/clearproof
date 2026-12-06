@@ -117,6 +117,7 @@ class ProofAuthorizationService(ProofInspectionService):
             if commit_now >= int(signals[5]):
                 raise AuthorizationRejected("Proof expired before the authorization committed")
             commit_state["commit_now"] = commit_now
+            commit_state["tx_start_db"] = await tx.db_clock_seconds()
             if await tx.is_consumed(nullifier):
                 raise ReplayConflict("Authorization is already consumed")
             if await tx.is_transfer_authorized(self._context.transfer_digest):
@@ -156,6 +157,9 @@ class ProofAuthorizationService(ProofInspectionService):
                 policy=policy,
                 now=commit_now,
             )
+            recipient_authority = recipient_trust.select(
+                recipient_key_id, self._inputs["transfer"], self._context, now=commit_now
+            )
             envelope = seal_pilot_envelope(
                 pii,
                 recipient_trust,
@@ -165,6 +169,18 @@ class ProofAuthorizationService(ProofInspectionService):
                 proof_digest=request["proof_digest"],
                 now=commit_now,
             )
+            deadlines = [
+                int(signals[5]),
+                information_approval.approval.expires_at,
+                decision_signer.authority.not_after,
+                credential.expires_at,
+                self._inputs["transfer"].expires_at,
+                recipient_authority.not_after,
+                *(self._inputs[name].snapshot.expires_at for name in ("issuance", "issuers", "sanctions")),
+            ]
+            if decision_signer.authority.compromised_at is not None:
+                deadlines.append(decision_signer.authority.compromised_at)
+            commit_state["deadline_epoch"] = min(deadlines)
             envelope_digest = record_digest("clearproof/pilot-envelope/v1", envelope)
             proof_id = record_digest("clearproof/authorized-proof/v1", {**request, "envelope_digest": envelope_digest})
             receipt = {
@@ -268,6 +284,16 @@ class ProofAuthorizationService(ProofInspectionService):
                 post_read_now = effective_commit_clock()
                 if type(post_read_now) is not int or post_read_now != final_now:
                     raise AuthorizationRejected("Authorization clock advanced during final revalidation")
+            # Database-side commit boundary: assert remaining validity budget against PostgreSQL
+            # clock_timestamp() and bind transaction-local statement_timeout through COMMIT.
+            max_elapsed = min(commit_state["deadline_epoch"] - commit_now, commit_state["deadline_epoch"] - final_now)
+            try:
+                await tx.enforce_commit_deadline(
+                    started_at_db=commit_state["tx_start_db"],
+                    max_elapsed_seconds=max_elapsed,
+                )
+            except (TimeoutError, ValueError):
+                raise AuthorizationRejected("Proof or authority deadline expired at database commit boundary") from None
 
         # Payload fingerprints stay inside the encrypted idempotency request digest;
         # public identifiers bind randomized ciphertext, never a guessable PII hash.

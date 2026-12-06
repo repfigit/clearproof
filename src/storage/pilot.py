@@ -190,6 +190,32 @@ class PilotTransaction:
         if self._closed:
             raise RuntimeError("Pilot transaction is closed")
 
+    async def db_clock_seconds(self) -> float:
+        """Read PostgreSQL's own ``clock_timestamp()`` in epoch seconds inside this transaction."""
+        self._check_open()
+        async with self._conn.cursor() as cur:
+            await cur.execute("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision")
+            row = await cur.fetchone()
+        return float(row[0])
+
+    async def enforce_commit_deadline(self, *, started_at_db: float, max_elapsed_seconds: int) -> None:
+        """Assert remaining validity budget on PostgreSQL ``clock_timestamp()`` and bind local ``statement_timeout``."""
+        self._check_open()
+        if type(max_elapsed_seconds) is not int or max_elapsed_seconds < 1:
+            raise ValueError("Commit deadline already expired")
+        async with self._conn.cursor() as cur:
+            await cur.execute(
+                "SELECT GREATEST(0.0, %s::double precision - "
+                "GREATEST(0.0, EXTRACT(EPOCH FROM clock_timestamp())::double precision - %s::double precision))",
+                (float(max_elapsed_seconds), float(started_at_db)),
+            )
+            row = await cur.fetchone()
+            remaining_seconds = float(row[0])
+            if remaining_seconds <= 0.0:
+                raise TimeoutError("Authorization validity deadline expired at database commit boundary")
+            timeout_ms = max(1, min(int(remaining_seconds * 1000), 30000))
+            await cur.execute("SELECT set_config('statement_timeout', %s, true)", (f"{timeout_ms}ms",))
+
     def require_issuer(self, issuer_did: str) -> None:
         self._check_open()
         self._principal.require_issuer(issuer_did)

@@ -148,6 +148,8 @@ class TAIP10Bridge:
         authorization_request: dict[str, Any],
     ) -> bool:
         """Verify an Ed25519-signed TAIP-10 VP AND bind all signals and digests to a retained authorization."""
+        if receipt is None or context is None or authorization_request is None:
+            return False
         if not cls.verify_verifiable_presentation_signature(presentation, public_key):
             return False
         subject = presentation["verifiableCredential"][0]["credentialSubject"]
