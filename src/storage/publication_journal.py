@@ -190,12 +190,19 @@ class PublicationJournal:
                 "chain_outcome": "not-established",
             }
 
-    async def abandon_unbroadcast(
-        self, identity: str, *, observation_id: str, reason: str = "expired_unbroadcast"
+    async def _abandon_unbroadcast(
+        self,
+        identity: str,
+        *,
+        observation_id: str,
+        reason: str = "expired_unbroadcast",
+        capability: object,
     ) -> dict:
-        """Audit-abandon an expired unbroadcast intent backed by the latest retained not-found observation."""
-        from src.storage.publication_history import PublicationHistory
+        """Internal abandonment path gated on a live, RPC-verified chain-absence observation."""
+        from src.storage.publication_history import _ABANDONMENT_CAPTURE_CAPABILITY, PublicationHistory
 
+        if capability is not _ABANDONMENT_CAPTURE_CAPABILITY:
+            raise PermissionError("Publication abandonment requires verified chain reconciliation")
         self._require()
         if (
             type(observation_id) is not str
@@ -234,14 +241,12 @@ class PublicationJournal:
             observed = PublicationHistory(self)._open(obs_row)
             obs = observed["observation"]
             observed_at = observed["observed_at"]
-            if obs["status"] != "not-found":
-                raise RecordConflict("Cannot abandon a publication intent without a not-found chain observation")
+            if obs.get("abandonment_verified") is not True:
+                raise RecordConflict("Abandonment requires a verified not-found chain observation")
             if observed_at < binding.expires_at:
                 raise RecordConflict("Cannot abandon a publication intent before its validity expires")
-            nonce_latest = obs.get("sender_nonce_latest")
-            nonce_pending = obs.get("sender_nonce_pending")
-            if nonce_latest is None:
-                raise RecordConflict("Abandonment observation must include sender nonce counts")
+            nonce_latest = obs["sender_nonce_latest"]
+            nonce_pending = obs["sender_nonce_pending"]
             if nonce_latest > row["nonce"] or nonce_pending > row["nonce"]:
                 raise RecordConflict(
                     "Cannot abandon a publication intent whose account nonce is already used or pending"

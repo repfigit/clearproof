@@ -9,6 +9,10 @@ from src.protocol.canonical import record_digest
 from src.protocol.transfer import Epoch, Hex32, Record
 from src.storage.pilot import RecordConflict
 
+# Private process capability shared exclusively with PublicationRecoveryService and
+# PublicationJournal so only live, RPC-verified observations can authorize abandonment.
+_ABANDONMENT_CAPTURE_CAPABILITY = object()
+
 
 class PublicationObservation(Record):
     schema_version: Literal["clearproof-publication-observation-v1"]
@@ -31,11 +35,16 @@ class PublicationObservation(Record):
     inclusion_hash: Hex32 | None = None
     sender_nonce_latest: Epoch | None = None
     sender_nonce_pending: Epoch | None = None
+    abandonment_verified: bool | None = None
 
     @model_validator(mode="after")
     def coherent(self):
         if (self.sender_nonce_latest is None) != (self.sender_nonce_pending is None):
             raise ValueError("Sender nonce observation requires both latest and pending counts")
+        if self.abandonment_verified is not None and (
+            self.abandonment_verified is not True or self.status != "not-found" or self.sender_nonce_latest is None
+        ):
+            raise ValueError("Verified abandonment observation requires not-found status and sender nonce counts")
         missing = self.status in ("not-found", "pending")
         unestablished = missing or self.status == "noncanonical"
         if missing != (self.inclusion_number is None and self.inclusion_hash is None):
@@ -103,8 +112,23 @@ class PublicationHistory:
         return {"observation_id": identity, **value}
 
     async def append(self, identity, observation, *, policy_digest: str, observed_at: int):
-        self.journal._require()
         parsed = PublicationObservation.model_validate(observation)
+        if parsed.sender_nonce_latest is not None or parsed.abandonment_verified is not None:
+            raise ValueError("Abandonment evidence fields can only be captured via verified chain reconciliation")
+        return await self._append_parsed(identity, parsed, policy_digest=policy_digest, observed_at=observed_at)
+
+    async def _append_verified_abandonment(
+        self, identity, observation, *, policy_digest: str, observed_at: int, capability: object
+    ):
+        if capability is not _ABANDONMENT_CAPTURE_CAPABILITY:
+            raise PermissionError("Abandonment observations require the verified recovery capture path")
+        parsed = PublicationObservation.model_validate(observation)
+        if parsed.abandonment_verified is not True:
+            raise ValueError("Verified abandonment observation must set abandonment_verified=True")
+        return await self._append_parsed(identity, parsed, policy_digest=policy_digest, observed_at=observed_at)
+
+    async def _append_parsed(self, identity, parsed: PublicationObservation, *, policy_digest: str, observed_at: int):
+        self.journal._require()
         if parsed.intent_id != identity or type(observed_at) is not int or not 0 <= observed_at < 2**53:
             raise ValueError("Publication history scope or clock is invalid")
 

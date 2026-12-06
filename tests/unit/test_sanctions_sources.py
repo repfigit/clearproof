@@ -23,7 +23,8 @@ FETCHERS = [
 @pytest.mark.parametrize("namespace", ["", ' xmlns="urn:synthetic-sanctions"'])
 async def test_ofac_xml_extracts_crypto_features_ids_and_raw_text(namespace):
     payload = (
-        f"<sdnList{namespace}><sdnEntry><feature>Digital currency address <value>{ADDRESS}</value></feature>"
+        f"<sdnList{namespace}><sdnEntry><uid>1001</uid><sdnType>Individual</sdnType>"
+        f"<feature>Digital currency address <value>{ADDRESS}</value></feature>"
         f"<id>ordinary label</id><id>ETH {OTHER}</id><feature/>"
         f"<notes>{ADDRESS}</notes><!-- {OTHER} --></sdnEntry></sdnList>"
     ).encode()
@@ -51,17 +52,19 @@ async def test_ofac_xml_extracts_crypto_features_ids_and_raw_text(namespace):
             builder.fetch_ofac_consolidated_xml,
             builder.OFAC_CONS_ADVANCED_XML_URL,
             (
-                f'<Sanctions xmlns="urn:synthetic-sanctions"><DistinctParty>'
+                f'<Sanctions xmlns="urn:synthetic-sanctions"><DistinctParties>'
+                f'<DistinctParty FixedRef="2001"><Profile ID="2001"/>'
                 f"<feature>Digital Currency Address - ETH <value>{ADDRESS}</value></feature>"
-                f"<id>ordinary label</id><id>ETH {OTHER}</id><feature/><!-- {ADDRESS} --></DistinctParty></Sanctions>"
+                f"<id>ordinary label</id><id>ETH {OTHER}</id><feature/><!-- {ADDRESS} -->"
+                f"</DistinctParty></DistinctParties></Sanctions>"
             ),
         ),
         (
             builder.fetch_eu_sanctions_xml,
             builder.EU_SANCTIONS_URL,
             (
-                f'<export><sanctionEntity> "{ADDRESS}" <entry> {OTHER} </entry> '
-                f"{ADDRESS} ignored </sanctionEntity></export>"
+                f'<export><sanctionEntity logicalId="3001"><nameAlias wholeName="Synthetic"/>'
+                f' "{ADDRESS}" <entry> {OTHER} </entry> {ADDRESS} ignored </sanctionEntity></export>'
             ),
         ),
     ],
@@ -144,10 +147,25 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
         requests.append(str(request.url))
         url = str(request.url)
         if url == builder.OFAC_SDN_XML_URL:
-            return httpx.Response(200, text=f"<sdnList><sdnEntry> {ADDRESS} </sdnEntry></sdnList>")
+            return httpx.Response(
+                200,
+                text=f"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType> {ADDRESS} </sdnEntry></sdnList>",
+            )
         if url == builder.OFAC_CONS_ADVANCED_XML_URL:
-            return httpx.Response(200, text=f"<Sanctions><DistinctParty> {ADDRESS} </DistinctParty></Sanctions>")
-        return httpx.Response(200, text=f"<export><sanctionEntity> {ADDRESS} </sanctionEntity></export>")
+            return httpx.Response(
+                200,
+                text=(
+                    f'<Sanctions><DistinctParties><DistinctParty FixedRef="2"><Profile ID="2"/> '
+                    f"{ADDRESS} </DistinctParty></DistinctParties></Sanctions>"
+                ),
+            )
+        return httpx.Response(
+            200,
+            text=(
+                f'<export><sanctionEntity logicalId="3"><subjectType code="enterprise"/> '
+                f"{ADDRESS} </sanctionEntity></export>"
+            ),
+        )
 
     client_type = httpx.AsyncClient
     monkeypatch.setattr(
@@ -249,8 +267,17 @@ async def test_live_feed_failure_aborts_without_overwriting_existing_list(output
         if url == builder.EU_SANCTIONS_URL:
             return httpx.Response(503, text="outage")
         if url == builder.OFAC_SDN_XML_URL:
-            return httpx.Response(200, text=f"<sdnList><sdnEntry> {ADDRESS} </sdnEntry></sdnList>")
-        return httpx.Response(200, text=f"<Sanctions><DistinctParty> {ADDRESS} </DistinctParty></Sanctions>")
+            return httpx.Response(
+                200,
+                text=f"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType> {ADDRESS} </sdnEntry></sdnList>",
+            )
+        return httpx.Response(
+            200,
+            text=(
+                f'<Sanctions><DistinctParties><DistinctParty FixedRef="2"><Profile ID="2"/> '
+                f"{ADDRESS} </DistinctParty></DistinctParties></Sanctions>"
+            ),
+        )
 
     client_type = httpx.AsyncClient
     monkeypatch.setattr(

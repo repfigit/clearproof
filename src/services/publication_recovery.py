@@ -3,7 +3,7 @@
 import asyncio
 
 from src.protocol.canonical import record_digest
-from src.storage.publication_history import PublicationHistory
+from src.storage.publication_history import _ABANDONMENT_CAPTURE_CAPABILITY, PublicationHistory
 
 
 class PublicationRecoveryService:
@@ -110,8 +110,11 @@ class PublicationRecoveryService:
         if retained is None:
             raise ValueError("Publication intent is unavailable")
         if retained["abandoned_at"] is not None:
-            return await journal.abandon_unbroadcast(
-                identity, observation_id=retained["abandoned_observation_id"], reason=reason
+            return await journal._abandon_unbroadcast(
+                identity,
+                observation_id=retained["abandoned_observation_id"],
+                reason=reason,
+                capability=_ABANDONMENT_CAPTURE_CAPABILITY,
             )
         if retained["broadcast_claimed"] or retained["broadcast_attempts"] != 0:
             raise RecordConflict("Cannot abandon a publication intent that was already claimed for broadcast")
@@ -132,19 +135,29 @@ class PublicationRecoveryService:
         nonce_latest = await web3.eth.get_transaction_count(sender, latest["number"])
         nonce_pending = await web3.eth.get_transaction_count(sender, "pending")
         checked = await web3.eth.get_block(latest["number"])
-        if checked["hash"] != latest["hash"] or self.reconciler.policy != policy:
+        checked_anchor = await web3.eth.get_block(observation["anchor_number"])
+        if (
+            checked["hash"] != latest["hash"]
+            or bytes(checked_anchor["hash"]).hex() != observation["anchor_hash"]
+            or self.reconciler.policy != policy
+        ):
             raise ValueError("Abandonment observation block or policy changed during nonce check")
         policy_digest = record_digest("clearproof/publication-chain-policy/v1", policy.model_dump(mode="json"))
-        persisted_obs = await self.history.append(
+        persisted_obs = await self.history._append_verified_abandonment(
             identity,
             {
                 **observation,
                 "sender_nonce_latest": nonce_latest,
                 "sender_nonce_pending": nonce_pending,
+                "abandonment_verified": True,
             },
             policy_digest=policy_digest,
             observed_at=now,
+            capability=_ABANDONMENT_CAPTURE_CAPABILITY,
         )
-        return await journal.abandon_unbroadcast(
-            identity, observation_id=persisted_obs["observation_id"], reason=reason
+        return await journal._abandon_unbroadcast(
+            identity,
+            observation_id=persisted_obs["observation_id"],
+            reason=reason,
+            capability=_ABANDONMENT_CAPTURE_CAPABILITY,
         )

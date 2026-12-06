@@ -19,8 +19,10 @@
  * Publishers are not constructor arguments. Each admin assigns them per tenant with
  * `setPublisher` after deployment; this module sends no such transaction.
  */
+import { spawn } from "child_process";
 import { createHash } from "crypto";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { AbiCoder, ZeroAddress, getAddress, getCreateAddress, isAddress, keccak256 } from "ethers";
 import { NETWORKS } from "./networks";
@@ -241,9 +243,10 @@ const runtimeHashes = (code: string) => ({
   runtimeSha256: createHash("sha256").update(Buffer.from(code.slice(2), "hex")).digest("hex"),
 });
 
-/** Atomically writes JSON to disk via exclusive temp file + fsync + rename. */
+/** Atomically writes JSON to disk via exclusive temp file + fsync + rename + parent directory fsync. */
 export function writeJsonAtomic(filePath: string, payload: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const parentDir = path.dirname(filePath);
+  fs.mkdirSync(parentDir, { recursive: true });
   const temporary = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   const data = JSON.stringify(payload, null, 2) + "\n";
   try {
@@ -255,38 +258,111 @@ export function writeJsonAtomic(filePath: string, payload: unknown): void {
       fs.closeSync(fd);
     }
     fs.renameSync(temporary, filePath);
+    try {
+      const dirFd = fs.openSync(parentDir, "r");
+      try {
+        fs.fsyncSync(dirFd);
+      } finally {
+        fs.closeSync(dirFd);
+      }
+    } catch (dirError) {
+      const code = (dirError as NodeJS.ErrnoException)?.code;
+      if (code !== "EPERM" && code !== "EINVAL" && code !== "EBADF") {
+        throw dirError;
+      }
+    }
   } catch (error) {
     fs.rmSync(temporary, { force: true });
     throw error;
   }
 }
 
-/** Acquires an exclusive cross-process lockfile around manifest load, reconciliation, and broadcast. */
-export async function withDeploymentLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
-  const lockDir = path.dirname(lockPath);
-  const dirExisted = fs.existsSync(lockDir);
-  fs.mkdirSync(lockDir, { recursive: true });
-  let fd: number;
-  try {
-    fd = fs.openSync(lockPath, "wx", 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
-      throw new Error(
-        `Deployment lock ${lockPath} is already held by another process; wait or inspect the manifest before retrying.`
-      );
-    }
-    throw error;
+const _PYTHON_FLOCK_SCRIPT =
+  "import fcntl, os, sys\n" +
+  "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)\n" +
+  "try:\n" +
+  "    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
+  "except BlockingIOError:\n" +
+  "    sys.exit(1)\n" +
+  "sys.stdout.write('READY\\n')\n" +
+  "sys.stdout.flush()\n" +
+  "sys.stdin.read()\n";
+
+function spawnFlockHolder(lockFile: string, usePythonFallback: boolean) {
+  if (usePythonFallback) {
+    return spawn("python3", ["-c", _PYTHON_FLOCK_SCRIPT, lockFile], { stdio: ["pipe", "pipe", "pipe"] });
   }
+  return spawn("flock", ["-n", lockFile, "sh", "-c", "printf 'READY\\n'; exec cat"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+async function acquireKernelFlock(
+  lockTarget: string,
+  lockFile: string,
+  usePythonFallback = false
+): Promise<{ release: () => Promise<void> }> {
+  return await new Promise((resolve, reject) => {
+    const child = spawnFlockHolder(lockFile, usePythonFallback);
+    let settled = false;
+    let out = "";
+    const release = async () => {
+      await new Promise<void>((done) => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          done();
+          return;
+        }
+        child.once("close", () => done());
+        try {
+          child.stdin?.end();
+        } catch {
+          // ignore already-closed pipe
+        }
+        child.kill("SIGTERM");
+      });
+    };
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      out += chunk;
+      if (!settled && out.includes("READY\n")) {
+        settled = true;
+        resolve({ release });
+      }
+    });
+    child.once("error", (err: NodeJS.ErrnoException) => {
+      if (settled) return;
+      settled = true;
+      if (!usePythonFallback && err.code === "ENOENT") {
+        acquireKernelFlock(lockTarget, lockFile, true).then(resolve, reject);
+        return;
+      }
+      reject(err);
+    });
+    child.once("close", () => {
+      if (settled) return;
+      settled = true;
+      reject(
+        new Error(
+          `Deployment lock ${lockTarget} is already held by another process; wait or inspect the manifest before retrying.`
+        )
+      );
+    });
+  });
+}
+
+/**
+ * Acquires an OS kernel `flock(2)` exclusive lock around manifest load, reconciliation, and broadcast.
+ * Because the holder exits on stdin EOF when the parent exits or receives SIGKILL, the kernel releases
+ * the lock automatically on crash so the next invocation can immediately load the manifest and reconcile.
+ */
+export async function withDeploymentLock<T>(lockTarget: string, fn: () => Promise<T>): Promise<T> {
+  const key = createHash("sha256").update(path.resolve(lockTarget)).digest("hex");
+  const lockFile = path.join(os.tmpdir(), `clearproof-deploy-${key}.lock`);
+  const lock = await acquireKernelFlock(lockTarget, lockFile);
   try {
-    fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`, 0, "utf8");
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
     return await fn();
   } finally {
-    fs.rmSync(lockPath, { force: true });
-    if (!dirExisted && fs.existsSync(lockDir) && fs.readdirSync(lockDir).length === 0) {
-      fs.rmdirSync(lockDir);
-    }
+    await lock.release();
   }
 }
 

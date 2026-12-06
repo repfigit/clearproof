@@ -71,6 +71,7 @@ class EventAuthority(Record):
             or len(set(self.dimensions)) != len(self.dimensions)
             or len(set(self.methods)) != len(self.methods)
             or ("internal" in self.methods and len(self.methods) > 1)
+            or ("fireblocks" in self.methods and len(self.methods) > 1)
         ):
             raise ValueError("Invalid event authority")
         TransferScope(
@@ -96,6 +97,8 @@ class EventIngestionService:
             seen.update(authority.methods)
             if "internal" in seen and len(seen) > 1:
                 raise ValueError("Source authority cannot mix internal and provider-signed ingestion methods")
+            if "fireblocks" in seen and len(seen) > 1:
+                raise ValueError("Source authority cannot mix fireblocks with sequenced ingestion methods")
         self.store = PilotStore(db, cipher, self.principal)
 
     def require_authority(
@@ -308,6 +311,7 @@ class EventIngestionService:
         events = []
         quarantined = 0
         unsequenced: set[str] = set()
+        sequenced: set[str] = set()
         for record_id in await tx.event_ids(scope_digest):
             value = await tx.get("event", record_id)
             if value is None:
@@ -350,7 +354,11 @@ class EventIngestionService:
                 raise ValueError("Retained event provenance does not match configured source authority")
             if provenance == "fireblocks":
                 unsequenced.add(event.source_id)
+            else:
+                sequenced.add(event.source_id)
             events.append(event)
+        if unsequenced & sequenced:
+            raise ValueError("Source cannot mix sequenced and unsequenced event provenance")
         return tuple(events), quarantined, frozenset(unsequenced)
 
     async def queue(self, request: QueueRequest, *, now: int) -> QueuePage:

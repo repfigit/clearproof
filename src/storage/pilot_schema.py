@@ -224,8 +224,7 @@ CHECK (kind IN ('credential','proof','transfer','receipt','event','bilateral-int
 """
 
 # Audited abandonment for expired, unbroadcast publication intents (broadcast_attempts = 0):
-# requires a retained chain-absence observation FK and releases the active nonce/phase slots
-# via partial unique indexes while retaining the abandoned intent row and ciphertext permanently.
+# releases active nonce/phase slots via partial unique indexes while retaining abandoned rows.
 PUBLICATION_ABANDONMENT_MIGRATION = """
 ALTER TABLE pilot_publications
     ADD COLUMN IF NOT EXISTS abandoned_at BIGINT
@@ -234,7 +233,41 @@ ALTER TABLE pilot_publications
         CHECK (
             abandoned_reason IS NULL
             OR (length(abandoned_reason) BETWEEN 1 AND 256 AND abandoned_reason ~ '^[ -~]+$')
-        ),
+        );
+ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publication_abandon_unbroadcast;
+ALTER TABLE pilot_publications
+    ADD CONSTRAINT pilot_publication_abandon_unbroadcast
+    CHECK (
+        abandoned_at IS NULL
+        OR (
+            NOT broadcast_claimed
+            AND broadcast_attempts = 0
+            AND abandoned_reason IS NOT NULL
+        )
+    );
+ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publications_chain_id_sender_nonce_key;
+ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publications_tenant_id_receipt_id_phase_key;
+CREATE UNIQUE INDEX IF NOT EXISTS pilot_publications_active_nonce_idx
+    ON pilot_publications (chain_id, sender, nonce) WHERE abandoned_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS pilot_publications_active_phase_idx
+    ON pilot_publications (tenant_id, receipt_id, phase) WHERE abandoned_at IS NULL;
+"""
+
+# Allow unsequenced timestamped webhook feeds (e.g. Fireblocks) to retain multiple distinct
+# events in the same millisecond without colliding, while keeping strict sequence uniqueness
+# for explicitly sequenced providers (internal, custody, bilateral).
+EVENT_INDEX_UNSEQUENCED_MIGRATION = """
+ALTER TABLE pilot_event_index
+    ADD COLUMN IF NOT EXISTS allow_equal_sequence BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE pilot_event_index DROP CONSTRAINT IF EXISTS pilot_event_index_tenant_id_stream_digest_source_sequence_key;
+CREATE UNIQUE INDEX IF NOT EXISTS pilot_event_index_unique_seq_idx
+    ON pilot_event_index (tenant_id, stream_digest, source_sequence) WHERE NOT allow_equal_sequence;
+"""
+
+# Forward migration binding every newly abandoned publication intent to a retained
+# chain-absence observation row via foreign key (compatible with DBs upgraded from v39).
+PUBLICATION_ABANDONMENT_OBSERVATION_MIGRATION = """
+ALTER TABLE pilot_publications
     ADD COLUMN IF NOT EXISTS abandoned_observation_id TEXT
         CHECK (
             abandoned_observation_id IS NULL
@@ -257,21 +290,4 @@ ALTER TABLE pilot_publications
     ADD CONSTRAINT pilot_publication_abandon_observation_fk
     FOREIGN KEY (tenant_id, intent_id, abandoned_observation_id)
     REFERENCES pilot_publication_observations(tenant_id, intent_id, observation_id);
-ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publications_chain_id_sender_nonce_key;
-ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publications_tenant_id_receipt_id_phase_key;
-CREATE UNIQUE INDEX IF NOT EXISTS pilot_publications_active_nonce_idx
-    ON pilot_publications (chain_id, sender, nonce) WHERE abandoned_at IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS pilot_publications_active_phase_idx
-    ON pilot_publications (tenant_id, receipt_id, phase) WHERE abandoned_at IS NULL;
-"""
-
-# Allow unsequenced timestamped webhook feeds (e.g. Fireblocks) to retain multiple distinct
-# events in the same millisecond without colliding, while keeping strict sequence uniqueness
-# for explicitly sequenced providers (internal, custody, bilateral).
-EVENT_INDEX_UNSEQUENCED_MIGRATION = """
-ALTER TABLE pilot_event_index
-    ADD COLUMN IF NOT EXISTS allow_equal_sequence BOOLEAN NOT NULL DEFAULT false;
-ALTER TABLE pilot_event_index DROP CONSTRAINT IF EXISTS pilot_event_index_tenant_id_stream_digest_source_sequence_key;
-CREATE UNIQUE INDEX IF NOT EXISTS pilot_event_index_unique_seq_idx
-    ON pilot_event_index (tenant_id, stream_digest, source_sequence) WHERE NOT allow_equal_sequence;
 """

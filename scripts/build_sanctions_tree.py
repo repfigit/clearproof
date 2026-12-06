@@ -192,12 +192,52 @@ def _xml_local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].lower()
 
 
-def _validate_feed_xml(root: ET.Element, *, expected_root: str, expected_entry: str, feed_name: str) -> None:
-    """Reject well-formed HTTP 200 error/maintenance XML documents lacking expected feed structure."""
-    if _xml_local_tag(root.tag) != expected_root:
-        raise ValueError(f"Unexpected {feed_name} XML root tag: {root.tag!r}")
-    if not any(_xml_local_tag(elem.tag) == expected_entry for elem in root.iter()):
-        raise ValueError(f"{feed_name} XML contains no <{expected_entry}> entries")
+def _direct_children(parent: ET.Element, local_tag: str) -> list[ET.Element]:
+    return [child for child in list(parent) if _xml_local_tag(child.tag) == local_tag]
+
+
+def _has_nonempty_child_text(parent: ET.Element, local_tag: str) -> bool:
+    return any((child.text or "").strip() != "" for child in _direct_children(parent, local_tag))
+
+
+def _validate_ofac_sdn_xml(root: ET.Element) -> None:
+    """Validate OFAC SDN XML root, direct <sdnEntry> placement, and mandatory <uid>+<sdnType> fields."""
+    if _xml_local_tag(root.tag) != "sdnlist":
+        raise ValueError(f"Unexpected OFAC SDN XML root tag: {root.tag!r}")
+    entries = _direct_children(root, "sdnentry")
+    if not entries or not any(
+        _has_nonempty_child_text(entry, "uid") and _has_nonempty_child_text(entry, "sdntype") for entry in entries
+    ):
+        raise ValueError("OFAC SDN XML contains no valid <sdnEntry> elements with <uid> and <sdnType>")
+
+
+def _validate_ofac_consolidated_xml(root: ET.Element) -> None:
+    """Validate OFAC Enhanced Consolidated XML <Sanctions>/<DistinctParties>/<DistinctParty FixedRef=...>/<Profile>."""
+    if _xml_local_tag(root.tag) != "sanctions":
+        raise ValueError(f"Unexpected OFAC consolidated XML root tag: {root.tag!r}")
+    containers = _direct_children(root, "distinctparties")
+    parties = [party for container in containers for party in _direct_children(container, "distinctparty")]
+    if not parties or not any(
+        bool(party.attrib.get("FixedRef", "").strip()) and bool(_direct_children(party, "profile")) for party in parties
+    ):
+        raise ValueError(
+            "OFAC consolidated XML contains no valid <DistinctParties>/<DistinctParty FixedRef><Profile> entries"
+        )
+
+
+def _validate_eu_sanctions_xml(root: ET.Element) -> None:
+    """Validate EU FSF XML <export>/<sanctionEntity logicalId|euReferenceNumber>/<nameAlias|subjectType>."""
+    if _xml_local_tag(root.tag) != "export":
+        raise ValueError(f"Unexpected EU sanctions XML root tag: {root.tag!r}")
+    entities = _direct_children(root, "sanctionentity")
+    if not entities or not any(
+        (bool(entity.attrib.get("logicalId", "").strip()) or bool(entity.attrib.get("euReferenceNumber", "").strip()))
+        and (bool(_direct_children(entity, "namealias")) or bool(_direct_children(entity, "subjecttype")))
+        for entity in entities
+    ):
+        raise ValueError(
+            "EU sanctions XML contains no valid <sanctionEntity> entries with identifier and subject/alias"
+        )
 
 
 async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict[str, Any]]:
@@ -214,7 +254,7 @@ async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
-        _validate_feed_xml(root, expected_root="sdnlist", expected_entry="sdnentry", feed_name="OFAC SDN")
+        _validate_ofac_sdn_xml(root)
         ns = ""
         if root.tag.startswith("{"):
             ns = root.tag.split("}")[0] + "}"
@@ -270,9 +310,7 @@ async def fetch_ofac_consolidated_xml(client: httpx.AsyncClient) -> tuple[list[s
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
-        _validate_feed_xml(
-            root, expected_root="sanctions", expected_entry="distinctparty", feed_name="OFAC consolidated"
-        )
+        _validate_ofac_consolidated_xml(root)
         ns = ""
         if root.tag.startswith("{"):
             ns = root.tag.split("}")[0] + "}"
@@ -322,7 +360,7 @@ async def fetch_eu_sanctions_xml(client: httpx.AsyncClient) -> tuple[list[str], 
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
         root = ET.fromstring(resp.content)
-        _validate_feed_xml(root, expected_root="export", expected_entry="sanctionentity", feed_name="EU sanctions")
+        _validate_eu_sanctions_xml(root)
         for elem in root.iter():
             for text in (elem.text, elem.tail, *elem.attrib.values()):
                 if text and _ETH_ADDRESS_PREFIX in text.lower():

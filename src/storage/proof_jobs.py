@@ -270,6 +270,9 @@ class ProofJobQueue:
 
     async def claim(self) -> JobClaim | None:
         """Trusted worker operation; serialized global control prevents overclaiming."""
+        from src.storage.key_provider import KeyProviderUnavailableError
+
+        deferred_error: KeyProviderUnavailableError | None = None
         async with self._transaction() as cur:
             control = await self._control(cur)
             now = await self._clock(cur)
@@ -286,10 +289,17 @@ class ProofJobQueue:
             if row is None:
                 return None
             # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
-            # transient KeyProviderUnavailableError rolls back without burning attempts
-            # or quarantining, whereas permanent RecordIntegrityError quarantines the job.
+            # transient KeyProviderUnavailableError defers this job without burning an
+            # attempt (preventing head-of-line blocking for jobs on healthy keys), while
+            # permanent RecordIntegrityError quarantines the job.
             try:
                 snapshot = self._snapshot(row)
+            except KeyProviderUnavailableError as exc:
+                await cur.execute(
+                    "UPDATE proof_jobs SET available_at=%s WHERE tenant_id=%s AND job_id=%s",
+                    (now + 5, row["tenant_id"], row["job_id"]),
+                )
+                deferred_error = exc
             except RecordIntegrityError:
                 # Preserve encrypted evidence, quarantine this job, and allow
                 # the next poll to progress instead of poisoning the FIFO head.
@@ -299,33 +309,46 @@ class ProofJobQueue:
                     (row["tenant_id"], row["job_id"]),
                 )
                 return None
-            token = secrets.token_hex(32)
-            await cur.execute(
-                """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,
-                lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s RETURNING *""",
-                (token, now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
-            )
-            updated = await cur.fetchone()
-            return JobClaim(replace(snapshot, status=updated["status"], attempts=updated["attempts"]), token)
+            else:
+                token = secrets.token_hex(32)
+                await cur.execute(
+                    """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,
+                    lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s RETURNING *""",
+                    (token, now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
+                )
+                updated = await cur.fetchone()
+                return JobClaim(replace(snapshot, status=updated["status"], attempts=updated["attempts"]), token)
+        raise deferred_error  # pragma: no branch
 
     async def heartbeat(self, claim: JobClaim) -> str:
         async with self._transaction() as cur:
+            sampled = await self._clock(cur)
             await cur.execute(
-                """SELECT * FROM proof_jobs WHERE tenant_id=%s AND job_id=%s
-                AND lease_token=%s AND status IN ('proving','cancelling') FOR UPDATE""",
-                (claim.snapshot.principal.tenant_id, claim.snapshot.job_id, claim.token),
+                """WITH clk AS (
+                    SELECT GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) AS now
+                )
+                UPDATE proof_jobs AS j
+                SET lease_expires_at = CASE
+                    WHEN j.expires_at > clk.now THEN clk.now + %s
+                    ELSE j.lease_expires_at
+                END
+                FROM clk
+                WHERE j.tenant_id = %s AND j.job_id = %s AND j.lease_token = %s
+                  AND j.status IN ('proving', 'cancelling')
+                  AND j.lease_expires_at > clk.now
+                RETURNING j.status, (j.expires_at <= clk.now) AS expired""",
+                (
+                    sampled,
+                    LEASE_SECONDS,
+                    claim.snapshot.principal.tenant_id,
+                    claim.snapshot.job_id,
+                    claim.token,
+                ),
             )
             row = await cur.fetchone()
-            now = await self._clock(cur)
-            if row is None or row["lease_expires_at"] <= now:
+            if row is None:
                 raise LeaseLost("job_lease_lost")
-            if row["expires_at"] <= now:
-                return "job_expired"
-            await cur.execute(
-                "UPDATE proof_jobs SET lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s",
-                (now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
-            )
-            return row["status"]
+            return "job_expired" if row["expired"] else row["status"]
 
     async def cancel(self, principal: Principal, job_id: str) -> str:
         authorize(principal)
@@ -407,26 +430,57 @@ class ProofJobQueue:
             elif result is not None:
                 status = "completed"
                 seal = self._cipher.seal(row["tenant_id"], "proof-job-result", row["job_id"], 1, result)
-                # Re-check lease & job deadlines AFTER potentially slow KMS wrap_dek.
-                commit_now = await self._clock(cur)
-                if row["lease_expires_at"] <= commit_now:
-                    raise LeaseLost("job_lease_lost")
-                if row["expires_at"] <= commit_now:
-                    status, error, seal = "failed", "job_expired", empty_seal
-                now = commit_now
+                # Re-sample clock after potentially slow KMS wrap_dek; final lease and job
+                # expiry are enforced atomically inside the UPDATE below via clock_timestamp().
+                now = await self._clock(cur)
             elif retryable and row["attempts"] < 3:
                 status = "queued"
             else:
                 status = "failed"
             await cur.execute(
-                """UPDATE proof_jobs SET status=%s,last_error=%s,available_at=%s,
-                lease_token=NULL,lease_expires_at=NULL,result_key_id=%s,result_content_tag=%s,
-                result_nonce=%s,result_ciphertext=%s WHERE tenant_id=%s AND job_id=%s
-                AND lease_token=%s AND lease_expires_at>%s""",
+                """WITH clk AS (
+                    SELECT GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) AS now
+                )
+                UPDATE proof_jobs AS j
+                SET status = CASE
+                        WHEN j.status = 'cancelling' THEN 'cancelled'
+                        WHEN j.expires_at <= clk.now THEN 'failed'
+                        ELSE %s::text
+                    END,
+                    last_error = CASE
+                        WHEN j.status = 'cancelling' THEN NULL
+                        WHEN j.expires_at <= clk.now THEN 'job_expired'
+                        ELSE %s::text
+                    END,
+                    available_at = clk.now + %s,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    result_key_id = CASE
+                        WHEN j.status = 'cancelling' OR j.expires_at <= clk.now THEN NULL
+                        ELSE %s::text
+                    END,
+                    result_content_tag = CASE
+                        WHEN j.status = 'cancelling' OR j.expires_at <= clk.now THEN NULL
+                        ELSE %s::text
+                    END,
+                    result_nonce = CASE
+                        WHEN j.status = 'cancelling' OR j.expires_at <= clk.now THEN NULL
+                        ELSE %s::bytea
+                    END,
+                    result_ciphertext = CASE
+                        WHEN j.status = 'cancelling' OR j.expires_at <= clk.now THEN NULL
+                        ELSE %s::bytea
+                    END
+                FROM clk
+                WHERE j.tenant_id = %s AND j.job_id = %s AND j.lease_token = %s
+                  AND j.status IN ('proving', 'cancelling')
+                  AND j.lease_expires_at > clk.now
+                RETURNING j.status""",
                 (
+                    now,
                     status,
                     error,
-                    now + 2 ** row["attempts"],
+                    2 ** row["attempts"],
                     seal["key_id"],
                     seal["content_tag"],
                     seal["nonce"],
@@ -434,10 +488,12 @@ class ProofJobQueue:
                     row["tenant_id"],
                     row["job_id"],
                     claim.token,
-                    now,
                 ),
             )
-            return status
+            updated = await cur.fetchone()
+            if updated is None:
+                raise LeaseLost("job_lease_lost")
+            return updated["status"]
 
     async def configure(self, *, max_concurrent: int, max_pending: int, max_tenant_pending: int):
         """Operator-only configuration; never exposed as a tenant API operation."""

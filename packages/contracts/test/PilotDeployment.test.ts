@@ -1,12 +1,13 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
 import { setCode } from "@nomicfoundation/hardhat-network-helpers";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { artifactManifestDigest, deployPilot, PILOT_CONTRACTS, verifyPilotDeployment,
-  type PilotDeployContext } from "../scripts/pilot-deployment";
+  withDeploymentLock, type PilotDeployContext } from "../scripts/pilot-deployment";
 
 // Synthetic key built from the BN254 generators. It passes the verifier's curve checks
 // and proves nothing: these tests exercise deployment, never pairing soundness.
@@ -242,14 +243,43 @@ describe("Pilot deployment script (local Hardhat network)", function () {
     await expect(deployPilot(await context())).to.be.rejectedWith(/pre-broadcast intent/);
     expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
 
-    // 3. Concurrent deployment lockfile blocks overlapping invocations without broadcasting
-    const lockPath = `${manifestPath}.lock`;
-    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid }));
-    try {
+    // 3. Concurrent OS kernel flock blocks overlapping invocations without broadcasting
+    const lockTarget = `${manifestPath}.lock`;
+    await withDeploymentLock(lockTarget, async () => {
       await expect(deployPilot(await context())).to.be.rejectedWith(/already held/);
       expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
-    } finally {
-      fs.rmSync(lockPath, { force: true });
-    }
+    });
+
+    // 4. SIGKILL of a process holding the lock releases the kernel flock automatically so next run recovers!
+    const lockFile = path.join(
+      os.tmpdir(),
+      `clearproof-deploy-${createHash("sha256").update(path.resolve(lockTarget)).digest("hex")}.lock`
+    );
+    const holder = spawn(
+      "python3",
+      [
+        "-c",
+        "import fcntl, os, sys, time\n" +
+          "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)\n" +
+          "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
+          "sys.stdout.write('LOCKED\\n'); sys.stdout.flush(); time.sleep(60)\n",
+        lockFile,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] }
+    );
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout?.once("data", () => resolve());
+      holder.once("error", reject);
+    });
+    await expect(deployPilot(await context())).to.be.rejectedWith(/already held/);
+    const killed = new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    holder.kill("SIGKILL");
+    await killed;
+    // Now lock is released by OS kernel -> next deployPilot loads manifest and reconciles cleanly!
+    fs.writeFileSync(manifestPath, JSON.stringify(resumed));
+    const recovered = await deployPilot(
+      await context({ confirm: async () => { throw new Error("must not prompt"); } })
+    );
+    expect(recovered.status).to.equal("complete");
   });
 });

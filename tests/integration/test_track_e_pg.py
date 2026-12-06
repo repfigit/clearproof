@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 from types import SimpleNamespace
 
 import jwt
@@ -39,7 +40,11 @@ from src.storage.keyring import KeyRing, KeyVersion
 from src.storage.pilot import PilotStore, RecordConflict
 from src.storage.pilot_cipher import RecordCipher
 from src.storage.proof_jobs import LeaseLost, ProofJobQueue
-from src.storage.publication_history import PublicationHistory, PublicationObservation
+from src.storage.publication_history import (
+    _ABANDONMENT_CAPTURE_CAPABILITY,
+    PublicationHistory,
+    PublicationObservation,
+)
 from src.storage.publication_journal import PublicationBinding, PublicationJournal
 from tests.unit.test_audit_kms_quorum_custody import _cipher
 from tests.unit.test_fireblocks import FIXTURE as FIREBLOCKS_FIXTURE
@@ -71,11 +76,11 @@ async def pg_db():
 
 async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, monkeypatch):
     ring = KeyRing(KeyVersion("v1", bytes([9]) * 32, activated_at=1000))
-    fail_unwrap = False
+    fail_job_ids: set[str] = set()
 
     class _FlakyKP(LocalKeyringProvider):
         def unwrap_dek(self, wrapped, *, aad: bytes):
-            if fail_unwrap:
+            if any(jid.encode("ascii") in aad for jid in fail_job_ids):
                 raise KeyProviderUnavailableError("vault outage")
             return super().unwrap_dek(wrapped, aad=aad)
 
@@ -85,7 +90,7 @@ async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, mo
         actor_id="worker-1",
         roles=("proof:generate", "policy:read", "evidence:decrypt"),
     )
-    now_box = [1788650000]
+    now_box = [int(time.time()) + 1000]
     store = ProofJobQueue(pg_db, ciph)
 
     async def _fake_clock(_cur):
@@ -93,20 +98,29 @@ async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, mo
 
     monkeypatch.setattr(store, "_clock", _fake_clock)
     enqueued = await store.enqueue(principal, "job-k1", {"target_id": "t1"}, expires_at=now_box[0] + 120)
+    now_box[0] += 1  # ensure job-k1 is strictly oldest at FIFO head
+    enq_healthy = await store.enqueue(principal, "job-k2", {"target_id": "t-healthy"}, expires_at=now_box[0] + 120)
 
-    # W2-#6: Transient KMS outage during claim() rolls back WITHOUT burning an attempt or quarantining
-    fail_unwrap = True
+    # W2-#6: Transient KMS outage on job-k1 defers it (available_at = now + 5) WITHOUT burning an attempt
+    # or quarantining, AND does NOT head-of-line block job-k2 on a healthy key!
+    fail_job_ids.add(enqueued.job_id)
     with pytest.raises(KeyProviderUnavailableError):
         await store.claim()
-    fail_unwrap = False
-    after_outage = await store.read(principal, enqueued.job_id)
-    assert after_outage.status == "queued" and after_outage.attempts == 0
+    listed = {row["job_id"]: row for row in await store.list_jobs(principal)}
+    assert listed[enqueued.job_id]["status"] == "queued" and listed[enqueued.job_id]["attempts"] == 0
 
-    # Next claim succeeds on attempt 1
+    # While job-k1's KMS key is STILL failing, the very next claim() picks up healthy job-k2 immediately!
+    claim_healthy = await store.claim()
+    assert claim_healthy is not None and claim_healthy.snapshot.job_id == enq_healthy.job_id
+    assert await store.finish(claim_healthy, result={"ok": True}) == "completed"
+
+    # Once job-k1's backoff elapses and KMS recovers, job-k1 claims cleanly on attempt 1
+    fail_job_ids.clear()
+    now_box[0] += 5
     claim = await store.claim()
     assert claim is not None and claim.snapshot.job_id == enqueued.job_id and claim.snapshot.attempts == 1
 
-    # W2-#7: Heartbeat and finish sample DB clock AFTER acquiring FOR UPDATE; expired lease fails closed
+    # W2-#7: Heartbeat and finish enforce deadlines atomically inside SQL UPDATE via live DB clock
     assert await store.heartbeat(claim) == "proving"
     now_box[0] += 150  # past LEASE_SECONDS (30s) and job-k1 expires_at (+120s)
     with pytest.raises(LeaseLost):
@@ -135,8 +149,7 @@ async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, mo
     assert lease_after == lease_before
     await store.finish(claim_exp, error="job_expired", retryable=False)
 
-    # W2-#7 Round 2: finish() re-samples DB clock AFTER cipher.seal(); clock advance during KMS wrap
-    # downgrades expired job to failed/job_expired (not completed!) or raises LeaseLost if lease elapsed
+    # W2-#7 Round 2+3: finish() enforces both deadlines atomically inside SQL UPDATE via live clock_timestamp()
     enq_seal_exp = await store.enqueue(principal, "job-seal-exp", {"target_id": "t3"}, expires_at=now_box[0] + 10)
     claim_seal_exp = await store.claim()
     assert claim_seal_exp is not None and claim_seal_exp.snapshot.job_id == enq_seal_exp.job_id
@@ -152,7 +165,7 @@ async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, mo
     assert finished_exp == "failed"
     assert (await store.read(principal, enq_seal_exp.job_id)).last_error == "job_expired"
 
-    # Lease expires during KMS seal() -> raises LeaseLost even though lease was valid before seal()
+    # Lease expires during KMS seal() -> SQL UPDATE matches 0 rows -> raises LeaseLost!
     monkeypatch.setattr(ciph, "seal", orig_seal)
     enq_seal_lease = await store.enqueue(principal, "job-seal-lease", {"target_id": "t4"}, expires_at=now_box[0] + 120)
     claim_seal_lease = await store.claim()
@@ -162,6 +175,29 @@ async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, mo
     with pytest.raises(LeaseLost):
         await store.finish(claim_seal_lease, result={"ok": True})
     monkeypatch.setattr(ciph, "seal", orig_seal)
+
+    # W2-#7 Round 3: Even if Python's sampled _clock() is STALE (before deadline), live PostgreSQL
+    # clock_timestamp() inside the SQL UPDATE rejects an expired lease and downgrades an expired job!
+    real_now = int(time.time())
+    async with pg_db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE proof_jobs SET status='failed', last_error='job_expired', lease_token=NULL, lease_expires_at=NULL "
+            "WHERE job_id=%s",
+            (enq_seal_lease.job_id,),
+        )
+    now_box[0] = real_now - 10
+    enq_live = await store.enqueue(principal, "job-live-clk", {"target_id": "t5"}, expires_at=real_now + 60)
+    claim_live = await store.claim()
+    assert claim_live is not None and claim_live.snapshot.job_id == enq_live.job_id
+    # Push expires_at behind real PostgreSQL clock_timestamp(), while fake _clock still returns real_now - 10!
+    async with pg_db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE proof_jobs SET expires_at=%s, lease_expires_at=%s WHERE job_id=%s",
+            (real_now - 1, real_now + 60, enq_live.job_id),
+        )
+    assert await store.heartbeat(claim_live) == "job_expired"
+    assert await store.finish(claim_live, result={"ok": True}) == "failed"
+    assert (await store.read(principal, enq_live.job_id)).last_error == "job_expired"
 
 
 # ---------------------------------------------------------------------------
@@ -222,15 +258,34 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
     intent1 = await journal.reserve(binding1, raw1, now=1788650000)
     fake_obs_id = "11" * 32
 
-    # Validation checks on abandon_unbroadcast and PublicationObservation nonce pair
+    # Public PublicationJournal no longer exposes an unverified abandon_unbroadcast() bypass,
+    # and internal _abandon_unbroadcast / _append_verified_abandonment require the private capability.
+    assert not hasattr(journal, "abandon_unbroadcast")
+    with pytest.raises(PermissionError, match="verified chain reconciliation"):
+        await journal._abandon_unbroadcast(intent1, observation_id=fake_obs_id, capability=object())
+    with pytest.raises(PermissionError, match="verified recovery capture path"):
+        await history._append_verified_abandonment(
+            intent1, {}, policy_digest="22" * 32, observed_at=1788650200, capability=object()
+        )
     with pytest.raises(ValueError, match="observation ID"):
-        await journal.abandon_unbroadcast(intent1, observation_id="not-hex")
+        await journal._abandon_unbroadcast(
+            intent1, observation_id="not-hex", capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
     with pytest.raises(ValueError, match="printable ASCII"):
-        await journal.abandon_unbroadcast(intent1, observation_id=fake_obs_id, reason="bad\nreason")
+        await journal._abandon_unbroadcast(
+            intent1,
+            observation_id=fake_obs_id,
+            reason="bad\nreason",
+            capability=_ABANDONMENT_CAPTURE_CAPABILITY,
+        )
     with pytest.raises(ValueError, match="unavailable"):
-        await journal.abandon_unbroadcast("00" * 32, observation_id=fake_obs_id)
+        await journal._abandon_unbroadcast(
+            "00" * 32, observation_id=fake_obs_id, capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
     with pytest.raises(ValueError, match="latest retained publication observation"):
-        await journal.abandon_unbroadcast(intent1, observation_id=fake_obs_id)
+        await journal._abandon_unbroadcast(
+            intent1, observation_id=fake_obs_id, capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
 
     base_obs = {
         "schema_version": "clearproof-publication-observation-v1",
@@ -250,43 +305,66 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
     }
     with pytest.raises(ValueError, match="both latest and pending counts"):
         PublicationObservation.model_validate({**base_obs, "sender_nonce_latest": 7})
+    with pytest.raises(ValueError, match="requires not-found status and sender nonce counts"):
+        PublicationObservation.model_validate({**base_obs, "abandonment_verified": True})
+    # Public PublicationHistory.append() rejects caller-supplied abandonment/nonce fields!
+    with pytest.raises(ValueError, match="verified chain reconciliation"):
+        await history.append(
+            intent1,
+            {**base_obs, "sender_nonce_latest": 7, "sender_nonce_pending": 7},
+            policy_digest="22" * 32,
+            observed_at=1788650200,
+        )
+    with pytest.raises(ValueError, match="must set abandonment_verified=True"):
+        await history._append_verified_abandonment(
+            intent1,
+            base_obs,
+            policy_digest="22" * 32,
+            observed_at=1788650200,
+            capability=_ABANDONMENT_CAPTURE_CAPABILITY,
+        )
 
-    # Pre-expiry observation, missing nonce counts, pending observation, and stale observation all reject
-    obs_pre = await history.append(
+    # Pre-expiry verified observation, unverified public observation, stale observation, and used-nonce reject
+    obs_pre = await history._append_verified_abandonment(
         intent1,
-        {**base_obs, "sender_nonce_latest": 7, "sender_nonce_pending": 7},
+        {**base_obs, "sender_nonce_latest": 7, "sender_nonce_pending": 7, "abandonment_verified": True},
         policy_digest="22" * 32,
         observed_at=1788650099,
+        capability=_ABANDONMENT_CAPTURE_CAPABILITY,
     )
     with pytest.raises(RecordConflict, match="before its validity expires"):
-        await journal.abandon_unbroadcast(intent1, observation_id=obs_pre["observation_id"])
+        await journal._abandon_unbroadcast(
+            intent1, observation_id=obs_pre["observation_id"], capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
 
-    obs_no_nonce = await history.append(intent1, base_obs, policy_digest="22" * 32, observed_at=1788650150)
-    with pytest.raises(RecordConflict, match="sender nonce counts"):
-        await journal.abandon_unbroadcast(intent1, observation_id=obs_no_nonce["observation_id"])
-
-    obs_pending_tx = await history.append(
-        intent1, {**base_obs, "status": "pending"}, policy_digest="22" * 32, observed_at=1788650160
-    )
-    with pytest.raises(RecordConflict, match="not-found chain observation"):
-        await journal.abandon_unbroadcast(intent1, observation_id=obs_pending_tx["observation_id"])
+    obs_unverified = await history.append(intent1, base_obs, policy_digest="22" * 32, observed_at=1788650150)
+    with pytest.raises(RecordConflict, match="verified not-found chain observation"):
+        await journal._abandon_unbroadcast(
+            intent1, observation_id=obs_unverified["observation_id"], capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
     with pytest.raises(ValueError, match="latest retained publication observation"):
-        await journal.abandon_unbroadcast(intent1, observation_id=obs_pre["observation_id"])
+        await journal._abandon_unbroadcast(
+            intent1, observation_id=obs_pre["observation_id"], capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
 
-    obs_used_nonce = await history.append(
+    obs_used_nonce = await history._append_verified_abandonment(
         intent1,
-        {**base_obs, "sender_nonce_latest": 8, "sender_nonce_pending": 8},
+        {**base_obs, "sender_nonce_latest": 8, "sender_nonce_pending": 8, "abandonment_verified": True},
         policy_digest="22" * 32,
         observed_at=1788650170,
+        capability=_ABANDONMENT_CAPTURE_CAPABILITY,
     )
     with pytest.raises(RecordConflict, match="already used or pending"):
-        await journal.abandon_unbroadcast(intent1, observation_id=obs_used_nonce["observation_id"])
+        await journal._abandon_unbroadcast(
+            intent1, observation_id=obs_used_nonce["observation_id"], capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
 
-    obs_valid1 = await history.append(
+    obs_valid1 = await history._append_verified_abandonment(
         intent1,
-        {**base_obs, "sender_nonce_latest": 7, "sender_nonce_pending": 7},
+        {**base_obs, "sender_nonce_latest": 7, "sender_nonce_pending": 7, "abandonment_verified": True},
         policy_digest="22" * 32,
         observed_at=1788650200,
+        capability=_ABANDONMENT_CAPTURE_CAPABILITY,
     )
 
     # Set up synthetic Web3 + PublicationRecoveryService
@@ -402,10 +480,12 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
     intent_m2 = await journal.reserve(binding_m2, raw_m, now=1788650205)
     assert intent_m2 != intent_m
 
-    # Direct abandon on intent1 works with its verified latest observation, while broadcast-claimed intent_m2 CANNOT
-    assert (await journal.abandon_unbroadcast(intent1, observation_id=obs_valid1["observation_id"]))[
-        "status"
-    ] == "abandoned"
+    # Verified internal abandon on intent1 works, while broadcast-claimed intent_m2 CANNOT
+    assert (
+        await journal._abandon_unbroadcast(
+            intent1, observation_id=obs_valid1["observation_id"], capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
+    )["status"] == "abandoned"
 
     async def _noop_reval(_b):
         return None
@@ -415,7 +495,9 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
 
     await journal.broadcast_once(intent_m2, revalidate=_noop_reval, send_raw=_send_ok)
     with pytest.raises(RecordConflict, match="already claimed for broadcast"):
-        await journal.abandon_unbroadcast(intent_m2, observation_id=fake_obs_id)
+        await journal._abandon_unbroadcast(
+            intent_m2, observation_id=fake_obs_id, capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
     with pytest.raises(RecordConflict, match="already claimed for broadcast"):
         await recovery.abandon_expired_unbroadcast(intent_m2, now=1788650450)
 
@@ -423,15 +505,24 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
     intent_race = await journal.reserve(
         binding1_code.model_copy(update={"phase": "publish", "expires_at": 1788650300}), raw1, now=1788650205
     )
-    obs_race = await history.append(
+    obs_race = await history._append_verified_abandonment(
         intent_race,
-        {**base_obs, "intent_id": intent_race, "sender_nonce_latest": 7, "sender_nonce_pending": 7},
+        {
+            **base_obs,
+            "intent_id": intent_race,
+            "sender_nonce_latest": 7,
+            "sender_nonce_pending": 7,
+            "abandonment_verified": True,
+        },
         policy_digest="22" * 32,
         observed_at=1788650301,
+        capability=_ABANDONMENT_CAPTURE_CAPABILITY,
     )
 
     async def _abandon_mid_reval(_b):
-        await journal.abandon_unbroadcast(intent_race, observation_id=obs_race["observation_id"])
+        await journal._abandon_unbroadcast(
+            intent_race, observation_id=obs_race["observation_id"], capability=_ABANDONMENT_CAPTURE_CAPABILITY
+        )
 
     with pytest.raises(RecordConflict, match="abandoned"):
         await journal.broadcast_once(intent_race, revalidate=_abandon_mid_reval, send_raw=_send_ok)
@@ -631,6 +722,62 @@ async def test_w2_13_pg_custody_retry_and_fireblocks_same_ms_ingestion(pg_db):
     q = await svc.queue({}, now=1700000035)
     assert q.scanned_transfers == 2
 
+    # W2-#13 Round 3: Mixed fireblocks + sequenced method is rejected on EventAuthority,
+    # cross-authority config for same source_id, and retained mixed-provenance records!
+    with pytest.raises(ValueError, match="Invalid event authority"):
+        EventAuthority(
+            tenant_id="tenant-a",
+            chain_id="1",
+            registry_address=reg,
+            source_id="mixed-src",
+            actors=("ingestor-1",),
+            dimensions=("custody",),
+            methods=("fireblocks", "custody"),
+            valid_from=1699990000,
+            valid_until=1700100000,
+        )
+    a_mixed_1 = authorities[0].model_copy(update={"source_id": "mixed-src"})
+    a_mixed_2 = authorities[1].model_copy(update={"source_id": "mixed-src"})
+    with pytest.raises(ValueError, match="cannot mix fireblocks with sequenced"):
+        EventIngestionService(pg_db, ciph, principal, authorities=(a_mixed_1, a_mixed_2))
+
+    # Even if legacy DB rows somehow mixed fireblocks & custody on the same source_id, investigate() fails closed!
+    scope_mix = TransferScope(tenant_id="tenant-a", transfer_id="tx-mixed-db", chain_id="1", registry_address=reg)
+    svc_cust_only = EventIngestionService(
+        pg_db, ciph, principal, authorities=(authorities[0].model_copy(update={"source_id": "shared-legacy"}),)
+    )
+    svc_fb_only = EventIngestionService(
+        pg_db, ciph, principal, authorities=(authorities[1].model_copy(update={"source_id": "shared-legacy"}),)
+    )
+    mix_c_bind = c_bind.model_copy(update={"source_id": "shared-legacy", "scope": scope_mix})
+    mix_c_raw = json.dumps(
+        {
+            "provider": "bitgo",
+            "event_id": "mix-c1",
+            "provider_transfer_id": "bt-1",
+            "asset_id": c_bind.asset_id,
+            "status": "SUBMITTED",
+            "sequence": 1,
+            "occurred_at": 1700000000,
+        }
+    ).encode()
+    mix_c_sig = hmac.new(
+        secret, b"clearproof/custody-webhook/v1\0" + b"1700000010\0" + mix_c_raw, hashlib.sha256
+    ).hexdigest()
+    mix_c_ev = c_ver.verify(
+        mix_c_raw, signature_hex=mix_c_sig, timestamp=1700000010, binding=mix_c_bind, now=1700000015
+    )
+    await svc_cust_only._ingest_with_evidence(mix_c_ev, now=1700000015, evidence=({"k": "c"},), method="custody")
+    mix_fb_bind = fb_bind.model_copy(update={"source_id": "shared-legacy", "scope": scope_mix})
+    mix_fb_raw = json.dumps(
+        {**base, "id": "mix-fb1", "eventType": "transaction.created", "data": {**base["data"], "status": "SUBMITTED"}}
+    ).encode()
+    await FireblocksIntake(svc_fb_only, fb_ver).ingest(
+        mix_fb_raw, sign_fireblocks(mix_fb_raw, key), mix_fb_bind, now_ms=FIREBLOCKS_NOW
+    )
+    with pytest.raises(ValueError, match="cannot mix sequenced and unsequenced"):
+        await svc.investigate(scope_mix, now=1700000035)
+
 
 # ---------------------------------------------------------------------------
 # W2-#8 E2E on PostgreSQL: Overlapping quorum halts preserve first conflict
@@ -735,3 +882,41 @@ async def test_w2_8_pg_overlapping_quorum_halts_preserve_first_conflict_for_reso
         await svc.publish(QuorumPublishRequest(candidates=(b4a, b4b), idempotency_key="halt-4"), now=now + 6)
     cleared2 = await svc.clear_halt(now=now + 7, reason="reviewed-second-round")
     assert cleared2["status"] == "cleared"
+
+    # W2-#8 Round 3: Pre-upgrade Round 1 active halt with >64 legacy digests (no p_ records yet)
+    # materializes ALL legacy digests into p_ records BEFORE truncating summary to 64!
+    b_tail = _bundle("999", (0, 1))
+    # Put b_tail's digest lexicographically AFTER 65 dummy digests ("0000...".."0064...") so truncation drops it!
+    legacy_digests = [f"{i:064x}" for i in range(65)] + [b_tail.snapshot.digest]
+    legacy_roots = [str(1000 + i) for i in range(65)] + ["999"]
+    async with PilotStore(pg_db, _cipher(), principal).transaction() as tx:
+        cur_halt = await tx.read(QUORUM_HALT_KIND, svc._halt_id())
+        await tx.put(
+            QUORUM_HALT_KIND,
+            svc._halt_id(),
+            {
+                "halted": True,
+                "kind": policy.kind,
+                "chain_id": policy.chain_id,
+                "registry_address": policy.registry_address,
+                "first_halted_at": now + 8,
+                "halted_at": now + 8,
+                "revision": 1,
+                "conflicting_roots": legacy_roots,
+                "conflicting_digests": legacy_digests,
+            },
+            expected_revision=cur_halt.revision,
+        )
+    # Trigger a new conflict while that >64-digest legacy halt is active
+    b5a, b5b = _bundle("501", (0, 1)), _bundle("502", (1, 2))
+    with pytest.raises(QuorumDisagreementError):
+        await svc.publish(QuorumPublishRequest(candidates=(b5a, b5b), idempotency_key="halt-5"), now=now + 9)
+    # Confirm summary was capped at 64 (so b_tail.snapshot.digest is NOT in summary list anymore)
+    async with PilotStore(pg_db, _cipher(), principal).transaction() as tx:
+        capped_halt = await tx.read(QUORUM_HALT_KIND, svc._halt_id())
+    assert len(capped_halt.value["conflicting_digests"]) == 64
+    assert b_tail.snapshot.digest not in capped_halt.value["conflicting_digests"]
+    # Clear halt -> MUST still resolve b_tail.snapshot.digest via its materialized p_ record!
+    assert (await svc.clear_halt(now=now + 10, reason="cleared-upgraded-legacy"))["status"] == "cleared"
+    with pytest.raises(RecordConflict, match="already resolved"):
+        await svc.publish(QuorumPublishRequest(candidates=(b_tail,), idempotency_key="replay-tail"), now=now + 11)

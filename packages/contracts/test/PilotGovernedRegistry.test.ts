@@ -5,6 +5,7 @@ import path from "node:path";
 import { ethers } from "hardhat";
 import { time } from "@nomicfoundation/hardhat-network-helpers";
 import { deployPilotGoverned, PILOT_GOVERNED_MANIFEST_SCHEMA } from "../scripts/deploy-pilot-governed";
+import { withDeploymentLock } from "../scripts/pilot-deployment";
 import { buildValidBlsProof, makeGeneratorVK } from "./PilotGroth16VerifierBLS.test";
 
 describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)", () => {
@@ -551,10 +552,8 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
       expect(resumed.contracts.PilotQuorumCheckpoint).to.equal(manifest.contracts.PilotQuorumCheckpoint);
       expect(resumed.contracts.PilotGovernedRegistry).to.not.equal(manifest.contracts.PilotGovernedRegistry);
 
-      // W2-#11: Concurrent lockfile blocks overlapping governed deployment
-      const lockPath = `${manifestPath}.lock`;
-      fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid }));
-      try {
+      // W2-#11: Concurrent OS kernel flock blocks overlapping governed deployment
+      await withDeploymentLock(`${manifestPath}.lock`, async () => {
         await expect(
           deployPilotGoverned(ethers, {
             networkName: "hardhat",
@@ -563,9 +562,7 @@ describe("PilotGovernedRegistry (Router + QuorumCheckpoint + BLS12-381 / BN254)"
             skipConfirm: true,
           })
         ).to.be.rejectedWith(/already held/);
-      } finally {
-        fs.rmSync(lockPath, { force: true });
-      }
+      });
 
       await expect(
         deployPilotGoverned(ethers, { networkName: "ethereum-mainnet", manifestOutPath: manifestPath, skipConfirm: true })

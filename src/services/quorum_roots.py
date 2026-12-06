@@ -174,7 +174,6 @@ class QuorumRootService:
         issuer_did: str | None,
         now: int,
     ) -> None:
-        await self._record_pending_conflicts_on_tx(tx, halt_id=halt_id, digests=conflicting_digests, now=now)
         merged_roots = sorted(set(conflicting_roots))
         merged_digests = sorted(set(conflicting_digests))
         first_halted_at = now
@@ -182,6 +181,9 @@ class QuorumRootService:
             merged_roots = sorted(set(existing_halt.value.get("conflicting_roots", ())) | set(merged_roots))
             merged_digests = sorted(set(existing_halt.value.get("conflicting_digests", ())) | set(merged_digests))
             first_halted_at = existing_halt.value.get("first_halted_at", existing_halt.value.get("halted_at", now))
+        # Materialize ALL retained legacy + incoming digests as individual p_ pending records
+        # BEFORE truncating the halt summary so upgraded halts with >64 digests never drop any.
+        await self._record_pending_conflicts_on_tx(tx, halt_id=halt_id, digests=tuple(merged_digests), now=now)
         payload: dict[str, Any] = {
             "halted": True,
             "kind": self._policy.kind,

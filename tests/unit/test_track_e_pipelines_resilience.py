@@ -200,8 +200,10 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
             self.reorg = False
             self.head = [bytes(32), 0, 0, 0, 0, 0, 0, 0]
             self.is_halted = False
+            self.is_current = True
             self.config_epoch = 1
             self.receipt_logs: list[dict] = []
+            self.include_block_hash = True
 
         def make_request(self, method, params):
             if method == "eth_chainId":
@@ -220,7 +222,7 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
                         "0x" + encode(["(bytes32,uint256,uint64,uint64,uint64,uint64,uint64,uint8)"], [self.head]).hex()
                     )
                 elif data.startswith(IS_CURRENT):
-                    res = "0x" + encode(["bool"], [True]).hex()
+                    res = "0x" + encode(["bool"], [self.is_current]).hex()
                 elif data.startswith(HALTED):
                     res = "0x" + encode(["bool"], [self.is_halted]).hex()
                 elif data.startswith(THRESHOLDS):
@@ -264,6 +266,60 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
                         1,
                         2,
                     ]
+                    self.receipt_logs = [_op_attested_log(0)]
+                elif self.mode == "published_superseded_same_block":
+                    # This tx published revision N, and a later tx in the same block published N+1!
+                    self.head = [
+                        bytes.fromhex("99" * 32),
+                        int(snap.root) + 1,
+                        snap.revision + 1,
+                        snap.issued_at,
+                        snap.expires_at,
+                        150,
+                        1,
+                        2,
+                    ]
+                    self.is_current = True
+                    self.receipt_logs = [_op_attested_log(0), _published_log(1)]
+                elif self.mode == "published_rotated_not_current":
+                    # This tx published revision N, then a later tx rotated quorum so isCurrent() is False!
+                    self.head = [
+                        bytes.fromhex(snap.digest),
+                        int(snap.root),
+                        snap.revision,
+                        snap.issued_at,
+                        snap.expires_at,
+                        150,
+                        1,
+                        2,
+                    ]
+                    self.is_current = False
+                    self.receipt_logs = [_op_attested_log(0), _published_log(1)]
+                elif self.mode == "attested_superseded_same_block":
+                    self.head = [
+                        bytes.fromhex("99" * 32),
+                        int(snap.root) + 1,
+                        snap.revision + 1,
+                        snap.issued_at,
+                        snap.expires_at,
+                        150,
+                        1,
+                        2,
+                    ]
+                    self.is_current = True
+                    self.receipt_logs = [_op_attested_log(0)]
+                elif self.mode == "attested_rotated_not_current":
+                    self.head = [
+                        bytes.fromhex(snap.digest),
+                        int(snap.root),
+                        snap.revision,
+                        snap.issued_at,
+                        snap.expires_at,
+                        150,
+                        1,
+                        2,
+                    ]
+                    self.is_current = False
                     self.receipt_logs = [_op_attested_log(0)]
                 elif self.mode == "published_head_mismatch":
                     self.receipt_logs = [_published_log(0)]
@@ -335,21 +391,45 @@ def test_w2_9_and_w2_14_quorum_publish_pending_vs_finalized_and_pinned_read(tmp_
     assert rc_allow == 0
     assert "pending quorum attestation" in capsys.readouterr().out
 
-    # 3. Finalized 2-of-2 head (via QuorumCheckpointPublished or peer finalization in same block) exits 0
-    for mode in ("published", "published_same_block_by_peer"):
-        rc_pub = publish_cli.main(base_argv, web3=Web3(_QuorumProvider(mode)), environ=env, clock=lambda: 150)
+    # 3. Finalized 2-of-2 head (including same-block superseding revision N+1) exits 0 and pins blockHash
+    for mode in (
+        "published",
+        "published_same_block_by_peer",
+        "published_superseded_same_block",
+        "attested_superseded_same_block",
+    ):
+        prov = _QuorumProvider(mode)
+        rc_pub = publish_cli.main(base_argv, web3=Web3(prov), environ=env, clock=lambda: 150)
+        out_pub = capsys.readouterr().out
         assert rc_pub == 0
-        assert "Published sanctions head" in capsys.readouterr().out
+        assert "Published sanctions head" in out_pub
+        receipt_ref = {"blockHash": "0x" + "ef" * 32, "requireCanonical": True}
+        assert prov.call_blocks[-3:] == [receipt_ref, receipt_ref, receipt_ref]
+        if "superseded" in mode:
+            assert f"current head advanced in same block to revision {signed.snapshot.revision + 1}" in out_pub
 
-    # 4. Disagreement halt (even if cleared later in same block!), head mismatch, and unrecorded fail closed (exit 1)
+    # 4. Disagreement halt, quorum rotation making head non-current, head mismatch, and unrecorded fail closed (exit 1)
     for mode, expected_err in (
         ("halted", "disagreement halt"),
         ("halted_then_cleared_same_block", "disagreement halt"),
-        ("published_head_mismatch", "does not match the approval"),
+        ("published_rotated_not_current", "not current at receipt block"),
+        ("attested_rotated_not_current", "not current at receipt block"),
+        ("published_head_mismatch", "not current at receipt block"),
         ("unrecorded", "did not record publication or operator attestation"),
     ):
         assert publish_cli.main(base_argv, web3=Web3(_QuorumProvider(mode)), environ=env, clock=lambda: 150) == 1
         assert expected_err in capsys.readouterr().err
+
+    # Receipt missing canonical blockHash fails closed
+    p_nohash = _QuorumProvider("published")
+    w3_nohash = Web3(p_nohash)
+    c_nohash = w3_nohash.eth.contract(
+        address=Web3.to_checksum_address(CONTRACT), abi=publish_cli.PILOT_QUORUM_CHECKPOINT_ABI
+    )
+    with pytest.raises(publish_cli.PublishError, match="missing canonical blockHash"):
+        publish_cli._verify_published(
+            "quorum", c_nohash, t_hash, s_hash, signed.snapshot, {"blockNumber": 8, "logs": []}, web3=w3_nohash
+        )
 
     # W2-#14: read_quorum_checkpoint pins all 3 eth_call RPCs to canonical blockHash (EIP-1898) and detects reorg
     p_read = _QuorumProvider("published")
@@ -378,7 +458,7 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
     addr_attr = "0x2222222222222222222222222222222222222222"
     addr_tail = "0x3333333333333333333333333333333333333333"
     valid_xml = (
-        f"<export><sanctionEntity><remark>{addr_text}</remark>"
+        f'<export><sanctionEntity logicalId="42"><nameAlias wholeName="Synthetic"/><remark>{addr_text}</remark>'
         f'<identification number="{addr_attr}"/>{addr_tail}</sanctionEntity></export>'
     ).encode()
     async with httpx.AsyncClient(
@@ -388,12 +468,61 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
     assert meta["fetched"] is True and meta["error"] is None
     assert set(addresses) == {addr_text, addr_attr, addr_tail}
 
-    # Malformed XML, wrong-root XML error page, and empty feed XML on HTTP 200 must leave fetched=False
-    for bad_body in (b"<export><broken", b"<error>maintenance</error>", b"<export/>"):
+    # Valid EU/OFAC feeds with zero ETH addresses are still accepted (fetched=True, addresses_found=0)
+    for fetcher, valid_zero_eth in (
+        (
+            sanctions_builder.fetch_ofac_sdn_xml,
+            b"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry></sdnList>",
+        ),
+        (
+            sanctions_builder.fetch_ofac_consolidated_xml,
+            (
+                b'<Sanctions><DistinctParties><DistinctParty FixedRef="9">'
+                b'<Profile ID="9"/></DistinctParty></DistinctParties></Sanctions>'
+            ),
+        ),
+        (
+            sanctions_builder.fetch_eu_sanctions_xml,
+            (
+                b'<export><sanctionEntity euReferenceNumber="EU.1.2">'
+                b'<subjectType code="person"/></sanctionEntity></export>'
+            ),
+        ),
+    ):
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _req, b=valid_zero_eth: httpx.Response(200, content=b))
+        ) as client:
+            zero_addrs, zero_meta = await fetcher(client)
+        assert zero_addrs == [] and zero_meta["fetched"] is True and zero_meta["addresses_found"] == 0
+
+    # Malformed XML, wrong-root error XML, empty stub entries, and misplaced entries all fail closed
+    bad_cases = (
+        (sanctions_builder.fetch_ofac_sdn_xml, b"<error>down</error>"),
+        (sanctions_builder.fetch_ofac_sdn_xml, b"<sdnList><sdnEntry/></sdnList>"),
+        (
+            sanctions_builder.fetch_ofac_sdn_xml,
+            b"<sdnList><wrapper><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry></wrapper></sdnList>",
+        ),
+        (sanctions_builder.fetch_ofac_consolidated_xml, b"<error>down</error>"),
+        (sanctions_builder.fetch_ofac_consolidated_xml, b"<Sanctions><DistinctParty/></Sanctions>"),
+        (
+            sanctions_builder.fetch_ofac_consolidated_xml,
+            b"<Sanctions><DistinctParties><DistinctParty/></DistinctParties></Sanctions>",
+        ),
+        (sanctions_builder.fetch_eu_sanctions_xml, b"<export><broken"),
+        (sanctions_builder.fetch_eu_sanctions_xml, b"<error>maintenance</error>"),
+        (sanctions_builder.fetch_eu_sanctions_xml, b"<export/>"),
+        (sanctions_builder.fetch_eu_sanctions_xml, b"<export><sanctionEntity/></export>"),
+        (
+            sanctions_builder.fetch_eu_sanctions_xml,
+            b'<export><wrapper><sanctionEntity logicalId="1"><nameAlias/></sanctionEntity></wrapper></export>',
+        ),
+    )
+    for fetcher, bad_body in bad_cases:
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _req, b=bad_body: httpx.Response(200, content=b))
         ) as client:
-            bad_addrs, bad_meta = await sanctions_builder.fetch_eu_sanctions_xml(client)
+            bad_addrs, bad_meta = await fetcher(client)
         assert bad_addrs == [] and bad_meta["fetched"] is False and bad_meta["error"]
 
 
