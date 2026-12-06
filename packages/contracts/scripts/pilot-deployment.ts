@@ -251,28 +251,40 @@ function fsyncDir(dirPath: string): void {
   }
 }
 
-/** Creates missing directories and fsyncs every newly created directory entry up to its existing ancestor. */
-function ensureDirDurable(dirPath: string): void {
-  const resolved = path.resolve(dirPath);
-  const missing: string[] = [];
-  let cursor = resolved;
-  while (!fs.existsSync(cursor)) {
-    missing.push(cursor);
+/**
+ * Syncs `dirPath` and every writable ancestor directory up to the filesystem root so
+ * newly created directory entries (including ones left unsynced by a crashed prior run)
+ * and renamed manifest files are durable before broadcast.
+ */
+function fsyncDirChain(dirPath: string): void {
+  const realDir = fs.realpathSync(path.resolve(dirPath));
+  const realParent = path.dirname(realDir);
+  let cursor = realDir;
+  while (true) {
+    try {
+      fsyncDir(cursor);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      // Target directory and its direct parent must always sync; only stop on unowned system ancestors.
+      if (cursor !== realDir && cursor !== realParent && (code === "EACCES" || code === "EPERM" || code === "EROFS")) {
+        break;
+      }
+      throw error;
+    }
     const parent = path.dirname(cursor);
     if (parent === cursor) break;
     cursor = parent;
   }
-  if (missing.length === 0) return;
-  fs.mkdirSync(resolved, { recursive: true });
-  for (const created of missing) {
-    fsyncDir(created);
-  }
-  if (fs.existsSync(cursor)) {
-    fsyncDir(cursor);
-  }
 }
 
-/** Atomically writes JSON to disk via exclusive temp file + fsync + rename + parent/ancestor directory fsync. */
+/** Creates missing directories and durably syncs the full directory chain even if entries already exist. */
+function ensureDirDurable(dirPath: string): void {
+  const resolved = path.resolve(dirPath);
+  fs.mkdirSync(resolved, { recursive: true });
+  fsyncDirChain(resolved);
+}
+
+/** Atomically writes JSON to disk via exclusive temp file + fsync + rename + full ancestor directory chain fsync. */
 export function writeJsonAtomic(filePath: string, payload: unknown): void {
   const parentDir = path.dirname(filePath);
   ensureDirDurable(parentDir);
@@ -287,7 +299,7 @@ export function writeJsonAtomic(filePath: string, payload: unknown): void {
       fs.closeSync(fd);
     }
     fs.renameSync(temporary, filePath);
-    fsyncDir(parentDir);
+    fsyncDirChain(parentDir);
   } catch (error) {
     fs.rmSync(temporary, { force: true });
     throw error;
