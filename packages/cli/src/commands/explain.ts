@@ -3,8 +3,8 @@ import chalk from 'chalk';
 import { getSignal, listSignals } from '@clearproof/content';
 
 export const explainCommand = new Command('explain')
-  .description('Explain a public signal of the legacy 16-signal demo profile (not pilot-transfer-v3)')
-  .argument('<signal>', 'Signal name (e.g. credential_nullifier)')
+  .description('Explain a public signal of the pilot-transfer-v3 profile')
+  .argument('<signal>', 'Signal name (e.g. authorization_nullifier)')
   .action((signalName: string) => {
     const signal = getSignal(signalName);
     if (!signal) {
@@ -20,8 +20,6 @@ export const explainCommand = new Command('explain')
       process.exit(1);
     }
 
-    const outputLabel = signal.isOutput ? 'yes (public output)' : 'no (public input)';
-
     console.log('');
     console.log(
       `  ${chalk.bold.cyan(signal.name)} ${chalk.dim(`(public signal #${signal.index})`)}`,
@@ -31,7 +29,6 @@ export const explainCommand = new Command('explain')
     console.log('');
     console.log(`  ${chalk.bold('Type:')}      ${signal.type}`);
     console.log(`  ${chalk.bold('Index:')}     ${signal.index}`);
-    console.log(`  ${chalk.bold('Output:')}    ${outputLabel}`);
     console.log(`  ${chalk.bold('Source:')}    ${signal.source}`);
     console.log(`  ${chalk.bold('On-chain:')}  ${signal.onChainUsage}`);
     console.log('');

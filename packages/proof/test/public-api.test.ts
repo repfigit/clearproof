@@ -29,9 +29,8 @@ describe('package entry point', () => {
     expect(sdk.walletOwnershipSigningMessage(either, expected, challenge.timestamp)).toBe(vectorV2.message);
   });
 
-  it('exports the legacy functions, the pilot API clients and the shared helpers by name', () => {
+  it('exports the pilot API clients and the shared helpers by name', () => {
     const functions = [
-      'generateProof', 'verifyProof',
       'authorizeCurrentProof', 'inspectCurrentProof', 'createObservation', 'readObservation',
       'listObservations', 'reportObservationCohort', 'requestReport', 'requestPilotApi',
       'resolveReportPath', 'reportEndpoint',
@@ -45,14 +44,15 @@ describe('package entry point', () => {
       'isNativeEvmAsset', 'parseCaip19Asset', 'assetChainId', 'assetContractBigInt',
       'canonicalBytes', 'recordDigest', 'walletOwnershipSigningMessage', 'siweWalletOwnershipMessage',
       'discoverVASP', 'supportsChain', 'clearDiscoveryCache', 'isFieldElementString', 'isFieldElementArray',
-      'getThresholds', 'decodeJurisdiction', 'thresholdsMatchJurisdiction',
       'parsePilotPublicSignals', 'verifyPilotProof', 'pilotVerificationKeySha256', 'wormCheckpointKeyId', 'bilateralKeyId', 'rootKeyId',
       'computeWormEntryHash', 'containsForbiddenSupervisorKeys', 'verifyWormCheckpointOffline',
       'verifySupervisorPackOffline', 'verifyBilateralRequestOffline', 'verifyBilateralResponseOffline',
       'verifyRootQuorumOffline', 'reconcileRootQuorumOffline',
     ] as const;
     for (const name of functions) expect(typeof sdk[name], name).toBe('function');
-    expect(sdk.LEGACY_PUBLIC_SIGNAL_COUNT).toBe(16);
+    expect('LEGACY_PUBLIC_SIGNAL_COUNT' in sdk).toBe(false);
+    expect('verifyProof' in sdk).toBe(false);
+    expect('generateProof' in sdk).toBe(false);
     expect(sdk.PILOT_PUBLIC_SIGNAL_COUNT).toBe(8);
   });
 });

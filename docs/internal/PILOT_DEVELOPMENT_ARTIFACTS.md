@@ -1,5 +1,10 @@
 # Development artifacts and legacy CLI availability
 
+> **Retired (December 2026):** the legacy 16-signal profile this document refers to
+> (`compliance.circom`, `ComplianceRegistry`, `SanctionsOracle`, its relay, routes and
+> SDK/CLI paths) was retired and removed. It was unsound against an untrusted prover.
+> References to it below are historical.
+
 The 0.4.0 source checkout does not bundle compiled circuit WASM or proving keys.
 `@clearproof/circuits` exports legacy artifact locations plus `artifactStatus()`
 to report missing files. Its 16-signal metadata is separate from the current

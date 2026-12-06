@@ -13,7 +13,7 @@ Specifically:
 
 from web3 import Web3
 
-# BN128 scalar field order (same constant used in ComplianceRegistry.sol)
+# BN128 scalar field order (BN254 r)
 BN128_R = 21888242871839275222246405745257275088548364400416034343698204186575808495617
 
 

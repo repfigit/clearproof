@@ -3,9 +3,7 @@
 import json
 
 import pytest
-from pydantic import ValidationError
 
-from src.storage.models import StoredProof
 from src.storage.signals import MAX_SIGNALS, SCALAR_FIELD, decode_legacy_signals, validate_public_signals
 
 
@@ -36,11 +34,9 @@ from src.storage.signals import MAX_SIGNALS, SCALAR_FIELD, decode_legacy_signals
         ["1"] * (MAX_SIGNALS + 1),
     ],
 )
-def test_model_rejects_invalid_signals(sample_compliance_proof, bad):
-    data = sample_compliance_proof.model_dump()
-    data["public_signals"] = bad
-    with pytest.raises(ValidationError, match="public_signals"):
-        StoredProof.model_validate(data)
+def test_validator_rejects_invalid_signals(bad):
+    with pytest.raises(ValueError, match="public_signals"):
+        validate_public_signals(bad)
 
 
 def test_field_boundaries_and_defensive_copy():

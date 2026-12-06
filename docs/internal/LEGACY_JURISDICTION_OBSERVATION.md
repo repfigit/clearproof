@@ -1,5 +1,11 @@
 # Legacy jurisdiction observation
 
+> **Retired (December 2026):** the legacy 16-signal profile described here was
+> retired and removed (circuit, contracts, scripts, routes, SDK/CLI paths and
+> vectors). It was unsound against an untrusted prover: the wallet hash and amount
+> were free private inputs, and the credential circuit had no issuance-tree check.
+> This document is kept as a historical record only; its commands no longer exist.
+
 The legacy 16-signal verifier can report whether its claimed jurisdiction matches
 an independently selected registry record for the caller-requested VASP DID.
 This is an observation, not proof that the VASP is the credential issuer, subject

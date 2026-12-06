@@ -1,7 +1,7 @@
 name: Update Sanctions Tree
 
-# Builds the tree from live feeds and opens a PR for review. It never relays a root on-chain:
-# relaying happens only from merged main, in sanctions-relay.yml.
+# Builds the normalized address list and the pilot tree from live feeds and opens a PR for review.
+# It never publishes a root on-chain: the pilot sanctions head is published by a human per deployment.
 
 on:
   schedule:
@@ -35,7 +35,7 @@ jobs:
       new_count: ${{ steps.diff.outputs.new_count }}
       pilot_prev_count: ${{ steps.diff.outputs.pilot_prev_count }}
       pilot_new_count: ${{ steps.diff.outputs.pilot_new_count }}
-      legacy_changed: ${{ steps.diff.outputs.legacy_changed }}
+      feed_changed: ${{ steps.diff.outputs.feed_changed }}
       pilot_changed: ${{ steps.diff.outputs.pilot_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,11 +57,9 @@ jobs:
       # The tree builder needs only the runtime dependencies (no zk/dev extras).
       - run: uv sync --locked
 
-      - name: Build sanctions Merkle tree
-        # The legacy 16-signal circuit pins sanctions_tree_depth=20 (ComplianceProof(20, 10)
-        # in circuits/compliance.circom). Build explicitly at 20 so the committed artifact's
-        # root and witness paths always match the circuit; auto depth drifts as the list grows.
-        run: uv run python scripts/build_sanctions_tree.py --depth 20
+      - name: Build normalized sanctions address list
+        # Normalized OFAC/EU address list; build_pilot_sanctions_tree.py derives the pilot tree from it.
+        run: uv run python scripts/build_sanctions_tree.py
 
       # Pilot tree is derived from the same normalized feed output and independently re-verified.
       # Publishing the Kind.Sanctions head needs a registrar signature and human confirmation,
@@ -83,7 +81,7 @@ jobs:
 
       # artifacts/ is ignored, so `git diff` never reports a rebuilt tree. Compare tree roots
       # against the copies committed at HEAD instead: a first publication is a change, a new
-      # fetch timestamp alone is not. The same step enforces the 50% leaf-count floor.
+      # fetch timestamp alone is not. The same step enforces the 50% count floor.
       - name: Compare with the reviewed trees on main
         id: diff
         run: uv run python scripts/sanctions_tree_diff.py --ref HEAD --github-output "$GITHUB_OUTPUT"
@@ -111,11 +109,11 @@ jobs:
       - name: Create branch and open PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PREV_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.prev_count }}
-          NEW_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.new_count }}
+          PREV_ADDRESS_COUNT: ${{ needs.update-sanctions-tree.outputs.prev_count }}
+          NEW_ADDRESS_COUNT: ${{ needs.update-sanctions-tree.outputs.new_count }}
           PILOT_PREV_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.pilot_prev_count }}
           PILOT_NEW_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.pilot_new_count }}
-          LEGACY_CHANGED: ${{ needs.update-sanctions-tree.outputs.legacy_changed }}
+          FEED_CHANGED: ${{ needs.update-sanctions-tree.outputs.feed_changed }}
           PILOT_CHANGED: ${{ needs.update-sanctions-tree.outputs.pilot_changed }}
         run: |
           test -s artifacts/sanctions_tree.json && test -s artifacts/pilot_sanctions_tree.json
@@ -127,22 +125,17 @@ jobs:
           git checkout -B "$BRANCH_NAME"
           # Both reviewed trees live on main; -f is required because artifacts/ is ignored.
           git add -f artifacts/sanctions_tree.json artifacts/pilot_sanctions_tree.json
-          git commit -m "chore: update sanctions Merkle trees (automated daily refresh)"
+          git commit -m "chore: update sanctions address list and pilot tree (automated daily refresh)"
           git push --force origin "$BRANCH_NAME"
-          BODY="Automated sanctions tree rebuild from OFAC/EU feeds on $(date +%Y-%m-%d). Please review leaf count changes before merging.
+          BODY="Automated sanctions tree rebuild from OFAC/EU feeds on $(date +%Y-%m-%d). Please review address count changes before merging.
 
-          **Legacy tree (artifacts/sanctions_tree.json):** root changed: $LEGACY_CHANGED; leaves $PREV_LEAF_COUNT -> $NEW_LEAF_COUNT
+          **Feed address list (artifacts/sanctions_tree.json):** changed: $FEED_CHANGED; addresses $PREV_ADDRESS_COUNT -> $NEW_ADDRESS_COUNT
           **Pilot tree (artifacts/pilot_sanctions_tree.json):** root changed: $PILOT_CHANGED; leaves $PILOT_PREV_LEAF_COUNT -> $PILOT_NEW_LEAF_COUNT
 
-          Merging this PR triggers the **Relay Sanctions Root** workflow (sanctions-relay.yml) when the legacy
-          tree changed, which relays the merged root to the configured chains. The pilot tree is committed here
-          as the durable published copy for independent re-verification
-          (\`uv run python scripts/build_pilot_sanctions_tree.py --verify\`). It is not published on-chain by
-          merging: a registrar signs a sanctions-root snapshot for its root/source digest, then run
-          \`make publish-pilot-sanctions-head\` per pilot deployment. To relay the legacy root manually instead:
-          \`\`\`
-          RELAY_NETWORKS=sepolia,base-sepolia,arbitrum-sepolia make relay-sanctions
-          \`\`\`"
+          The pilot tree is committed here as the durable published copy for independent re-verification
+          (\`uv run python scripts/build_pilot_sanctions_tree.py --verify\`). Merging does not publish anything
+          on-chain: a registrar signs a sanctions-root snapshot for its root/source digest, then run
+          \`make publish-pilot-sanctions-head\` (scripts/publish_pilot_sanctions_head.py) per pilot deployment."
           OPEN_PR=$(gh pr list --head "$BRANCH_NAME" --state open --json number --jq '.[0].number // empty')
           # The repository setting "Allow GitHub Actions to create and approve pull requests"
           # (actions/permissions/workflow: can_approve_pull_request_reviews) gates both creating

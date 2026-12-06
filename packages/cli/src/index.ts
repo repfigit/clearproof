@@ -13,11 +13,8 @@ import { investigationCommand } from './commands/investigation.js';
 import { policyCommand } from './commands/policy.js';
 import { quorumCommand } from './commands/quorum.js';
 import { rescreenCommand } from './commands/rescreen.js';
-import { demoCommand } from './commands/demo.js';
-import { proveCommand } from './commands/prove.js';
 import { verifyHistoryCommand } from './commands/verify-history.js';
 import { verifyPackCommand } from './commands/verify-pack.js';
-import { verifyCommand } from './commands/verify.js';
 import { sandboxCommand } from './commands/sandbox.js';
 import { helpCommand } from './commands/help.js';
 import { recipesCommand } from './commands/recipes.js';
@@ -30,7 +27,7 @@ const program = new Command();
 
 program
   .name('clearproof')
-  .description('Clearproof CLI: pilot-transfer-v3 commands that call an operator API or review files offline, plus local proving for the legacy 16-signal demo profile')
+  .description('Clearproof CLI: pilot-transfer-v3 commands that call an operator API or review files offline')
   .version(pkg.version);
 
 program.addCommand(apiKeysCommand);
@@ -46,9 +43,6 @@ program.addCommand(investigationCommand);
 program.addCommand(policyCommand);
 program.addCommand(quorumCommand);
 program.addCommand(rescreenCommand);
-program.addCommand(demoCommand);
-program.addCommand(proveCommand);
-program.addCommand(verifyCommand);
 program.addCommand(verifyHistoryCommand);
 program.addCommand(verifyPackCommand);
 program.addCommand(sandboxCommand);

@@ -8,7 +8,7 @@ import sys
 import types
 from dataclasses import dataclass
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -23,7 +23,6 @@ from src.api.routes import pilot_proof as pilot_proof_route
 from src.api.routes import proof_jobs as proof_jobs_route
 from src.api.routes import transfer_sessions as sessions_route
 from src.api.routes import trust_profiles as profiles_route
-from src.api.routes.health import metrics
 from src.api.target_configuration import load_operator_runtimes
 from src.auth.principal import Principal, TenantPrincipalDependency
 from src.policy.fact_approval import FactAuthority, fact_key_id
@@ -37,7 +36,6 @@ from src.protocol.information_approval import (
 from src.protocol.transfer import Transfer, VerificationContext
 from src.prover.pilot_prover import PilotProver
 from src.prover.pilot_verifier import PilotPairingVerifier
-from src.prover.snarkjs_prover import SnarkJSProver
 from src.registry.pilot_sanctions import PilotSanctionsTree
 from src.sar.pilot_envelope import RecipientAuthority
 from src.services.proof_jobs import ProofJobService
@@ -962,7 +960,7 @@ async def test_proof_job_service_dynamic_runtime_resolution(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Sprint 1 Hygiene: WalletOwnershipConfig.optional_from_env, lifespan, artifacts env, metrics
+# Sprint 1 Hygiene: WalletOwnershipConfig.optional_from_env, lifespan
 # ---------------------------------------------------------------------------
 
 
@@ -981,7 +979,6 @@ def test_wallet_ownership_optional_from_env():
 
 def test_lifespan_starts_without_wallet_config_and_loads_runtime_factory(monkeypatch):
     monkeypatch.setenv("PII_MASTER_KEY", "a" * 64)
-    monkeypatch.setenv("HKDF_SALT", "test-salt-sprint1")
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("PILOT_CHAIN_ID", raising=False)
     monkeypatch.delenv("PILOT_REGISTRY_ADDRESS", raising=False)
@@ -1000,83 +997,3 @@ def test_lifespan_starts_without_wallet_config_and_loads_runtime_factory(monkeyp
     with pytest.raises(RuntimeError, match="Invalid operator runtime factory"):
         with TestClient(create_app()):
             pass
-
-
-def test_snarkjs_prover_artifact_env_precedence(monkeypatch):
-    monkeypatch.delenv("CIRCUIT_ARTIFACTS_DIR", raising=False)
-    monkeypatch.setenv("ZK_ARTIFACTS_DIR", "/tmp/zk-only")
-    assert str(SnarkJSProver().vkey_path) == "/tmp/zk-only/verification_key.json"
-
-    monkeypatch.setenv("CIRCUIT_ARTIFACTS_DIR", "/tmp/circuit-preferred")
-    assert str(SnarkJSProver().vkey_path) == "/tmp/circuit-preferred/verification_key.json"
-
-
-def test_metrics_counters_increment_on_legacy_credential_and_proof_routes(monkeypatch):
-    # Reset counters for deterministic assertion
-    before_issued = metrics.credential_issued_count
-    before_revoked = metrics.credential_revoked_count
-    before_verified = metrics.proof_verified_count
-
-    monkeypatch.setenv("PII_MASTER_KEY", "a" * 64)
-    monkeypatch.setenv("HKDF_SALT", "test-salt-sprint1")
-    monkeypatch.setenv("AUTH_MODE", "api-key")
-    monkeypatch.setenv("API_KEY", "test-key")
-    monkeypatch.setenv("API_KEY_TENANT_ID", "tenant-m")
-    monkeypatch.setenv("API_KEY_ACTOR_ID", "actor-m")
-    monkeypatch.setenv("API_KEY_ROLES", "credential:issue,credential:revoke,proof:inspect,proof:generate")
-    monkeypatch.setenv("API_KEY_ISSUER_DIDS", "did:web:issuer.example.com")
-
-    app = create_app()
-    headers = {"X-API-Key": "test-key"}
-    with TestClient(app) as client:
-        r_issue = client.post(
-            "/credential/issue",
-            headers=headers,
-            json={
-                "issuer_did": "did:web:issuer.example.com",
-                "subject_wallet": "0x" + "1" * 40,
-                "jurisdiction": "US",
-                "kyc_tier": "retail",
-                "sanctions_clear": True,
-            },
-        )
-        assert r_issue.status_code == 200
-        assert metrics.credential_issued_count == before_issued + 1
-
-        cred_id = r_issue.json()["credential_id"]
-        r_revoke = client.post("/credential/revoke", headers=headers, json={"credential_id": cred_id})
-        assert r_revoke.status_code == 200
-        assert metrics.credential_revoked_count == before_revoked + 1
-
-        with patch("src.api.routes.proof._prover.verify", new=AsyncMock(return_value=True)):
-            r_verify = client.post(
-                "/proof/verify",
-                headers=headers,
-                json={
-                    "proof_id": "p-1",
-                    "groth16_proof": {"pi_a": ["1", "2", "1"]},
-                    "public_signals": [
-                        "1",
-                        "0",
-                        "10",
-                        "20",
-                        "1",
-                        "100",
-                        "21843",
-                        "1",
-                        "1000",
-                        "3000",
-                        "10000",
-                        "1",
-                        "1",
-                        "1",
-                        "1",
-                        "9999999999",
-                    ],
-                    "originator_vasp_did": "did:web:orig.example.com",
-                    "expected_amount_tier": 1,
-                    "transfer_timestamp": 1700000000,
-                },
-            )
-            assert r_verify.status_code == 200
-            assert metrics.proof_verified_count == before_verified + 1

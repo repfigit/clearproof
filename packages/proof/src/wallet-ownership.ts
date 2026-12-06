@@ -151,7 +151,7 @@ function validateSharedContext(
 /**
  * Validate the challenge against independently retained enrollment context and
  * return the exact signing text: the EIP-4361 (SIWE) message for v2 challenges,
- * or the legacy canonical v1 text. A 30-second client clock tolerance only
+ * or the canonical v1 text (issued when no SIWE domain is configured). A 30-second client clock tolerance only
  * affects message preparation; the server enforces exact validity. Never pass
  * context copied from the challenge as `expected`. For v2 challenges,
  * `expected.siweDomain` is required and must equal the challenge's `siwe_domain`,

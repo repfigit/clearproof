@@ -1,5 +1,11 @@
 # Supervisor Evidence Checklist
 
+> **Retired (December 2026):** the legacy 16-signal profile this document refers to
+> (`compliance.circom`, `ComplianceRegistry`, `SanctionsOracle`, its relay, routes and
+> SDK/CLI paths) was retired and removed. It was unsound against an untrusted prover.
+> The `HybridPayload` AES-256-GCM v1 envelope was removed too; HPKE v2 is the only
+> PII envelope. References to these below are historical.
+
 **Purpose:** Engineering evidence map mapping FATF Travel Rule Supervision best-practice evidence requests to concrete clearproof artifacts. This is not legal advice; it is an internal engineering reference for examination preparedness.
 
 **Last updated:** 2026-07-27

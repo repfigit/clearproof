@@ -17,10 +17,9 @@ Security defaults:
   subclass overriding ``handle_transfer``) every transfer is answered with a
   TRISA ``UNIMPLEMENTED`` error.
 
-Inner payload: the PII fields come from :meth:`HybridPayload.pii_wire_fields`,
-so HPKE v2 envelopes (``pii_envelope`` with ``enc``/``kid``) travel inside the
-sealed payload bytes. The key is additive (``payload_version`` stays ``"1.0"``);
-its absence is read as legacy v1. No protobuf change is needed.
+Inner payload: pilot-transfer-v3 evidence with HPKE v2 transfer information
+(``payload_version`` ``"3.0"``). The legacy 16-signal ComplianceProof /
+HybridPayload inner payload was removed with the retired legacy profile.
 """
 
 from __future__ import annotations
@@ -39,9 +38,6 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hmac import HMAC
-
-from src.protocol.compliance_proof import ComplianceProof
-from src.protocol.hybrid_payload import HybridPayload
 
 from . import trisa_api_pb2 as pb2
 from . import trisa_api_pb2_grpc as pb2_grpc
@@ -122,32 +118,6 @@ class SecureEnvelopeBuilder:
             else hashlib.sha256(beneficiary_public_key).hexdigest()
         )
 
-    def build_payload(
-        self,
-        compliance_proof: ComplianceProof,
-        hybrid_payload: HybridPayload,
-    ) -> bytes:
-        """
-        Build the inner payload containing ZK proof + encrypted PII.
-
-        The payload is a JSON object containing:
-        - zk_compliance_proof: ComplianceProof model dump
-        - the PII wire fields from HybridPayload.pii_wire_fields():
-          encrypted_pii, encryption_algorithm, pii_nonce (empty for HPKE v2),
-          pii_associated_data, pii_envelope (HPKE v2 envelope or null for v1)
-        - ivms101_version, payload_version: "1.0"
-
-        Returns:
-            JSON bytes of the inner payload
-        """
-        payload = {
-            "zk_compliance_proof": compliance_proof.model_dump(mode="json"),
-            **hybrid_payload.pii_wire_fields(),
-            "ivms101_version": "101.2023",
-            "payload_version": "1.0",
-        }
-        return json.dumps(payload, separators=(",", ":")).encode("utf-8")
-
     def compute_hmac(self, encrypted_payload: bytes, secret: bytes) -> bytes:
         """
         Compute HMAC-SHA256 over the encrypted payload.
@@ -225,17 +195,6 @@ class SecureEnvelopeBuilder:
             public_key_signature=self.public_key_signature,
         )
 
-    def build_envelope(
-        self,
-        transfer_id: str,
-        compliance_proof: ComplianceProof,
-        hybrid_payload: HybridPayload,
-        transfer_state: int = pb2.STARTED,
-    ) -> pb2.SecureEnvelope:
-        """Build a wire-format TRISA SecureEnvelope for a legacy 16-signal ComplianceProof."""
-        inner_payload = self.build_payload(compliance_proof, hybrid_payload)
-        return self._seal_inner_payload(transfer_id, inner_payload, transfer_state=transfer_state)
-
     def build_pilot_envelope(
         self,
         transfer_id: str,
@@ -296,7 +255,7 @@ class SecureEnvelopeBuilder:
                 ),
             )
 
-            # Verify HMAC — HMAC is over nonce || ciphertext (same as build_envelope)
+            # Verify HMAC — HMAC is over nonce || ciphertext (same as _seal_inner_payload)
             # Use constant-time comparison to prevent timing attacks
             computed_hmac = self.compute_hmac(envelope.payload, hmac_secret)
             if not hmac_module.compare_digest(computed_hmac, envelope.hmac):
@@ -315,23 +274,6 @@ class SecureEnvelopeBuilder:
             inner_payload = envelope.payload
 
         return json.loads(inner_payload)
-
-    def parse_hybrid_payload(
-        self,
-        envelope: pb2.SecureEnvelope,
-        beneficiary_private_key: rsa.RSAPrivateKey,
-        *,
-        allow_unsealed: bool = False,
-    ) -> HybridPayload:
-        """
-        Parse a received envelope back into a :class:`HybridPayload`.
-
-        The PII stays encrypted; HPKE v2 envelopes round-trip so the beneficiary
-        can open them with its X25519 key, and legacy v1 payloads still parse.
-        """
-        payload = self.parse_envelope(envelope, beneficiary_private_key, allow_unsealed=allow_unsealed)
-        proof = ComplianceProof.model_validate(payload["zk_compliance_proof"])
-        return HybridPayload.from_pii_wire_fields(proof, payload)
 
     def parse_pilot_payload(
         self,

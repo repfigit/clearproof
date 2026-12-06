@@ -119,19 +119,14 @@ describe('recipe metadata and executable steps', () => {
 });
 
 describe('signal catalogue', () => {
-  it('reads YAML legacy and pilot-transfer-v3 signals, looks up names and handles absent lists', () => {
-    file(
-      'signals:\n - index: 0\n   name: is_compliant\n   isOutput: true\n' +
-      'pilot_signals:\n - index: 0\n   name: projection_commitment\n   isOutput: false\n',
-    );
-    expect(listSignals()).toEqual([{ index: 0, name: 'is_compliant', isOutput: true }]);
-    expect(getSignal('is_compliant')?.index).toBe(0);
-    expect(getSignal('unknown')).toBeNull();
-    expect(listPilotSignals()).toEqual([{ index: 0, name: 'projection_commitment', isOutput: false }]);
-    expect(getPilotSignal('projection_commitment')?.index).toBe(0);
-    expect(getPilotSignal('unknown')).toBeNull();
+  it('reads YAML pilot-transfer-v3 signals, looks up names and handles absent lists', () => {
+    file('signals:\n - index: 0\n   name: projection_commitment\n   isOutput: false\n');
+    expect(listSignals()).toEqual([{ index: 0, name: 'projection_commitment', isOutput: false }]);
+    expect(getSignal('projection_commitment')?.index).toBe(0);
+    expect(getSignal('is_compliant')).toBeNull();
+    expect(listPilotSignals).toBe(listSignals);
+    expect(getPilotSignal).toBe(getSignal);
     file('metadata: empty');
     expect(listSignals()).toEqual([]);
-    expect(listPilotSignals()).toEqual([]);
   });
 });

@@ -20,7 +20,6 @@ from src.api.config import (
     get_siwe_auth,
     get_wallet_ownership_config,
     get_wallet_web3,
-    legacy_api_enabled,
     require_record_cipher,
     wallet_rpc_timeout_seconds,
 )
@@ -274,71 +273,27 @@ async def test_close_wallet_web3_handles_none_non_disconnect_and_disconnect():
     disconnect.assert_awaited_once()
 
 
-def test_legacy_api_enabled_parsing_and_profile_defaults():
-    # Unset flag: disabled by default in every profile (legacy routes are opt-in).
-    assert legacy_api_enabled({}) is False
-    assert legacy_api_enabled({"CLEARPROOF_ENABLE_LEGACY_API": "   "}) is False
-    assert legacy_api_enabled({"CLEARPROOF_PROFILE": "development"}) is False
-    assert legacy_api_enabled({"CLEARPROOF_PROFILE": "pilot"}) is False
-    assert legacy_api_enabled({"CLEARPROOF_PROFILE": "PRODUCTION"}) is False
+async def test_retired_legacy_routes_are_never_mounted(monkeypatch):
+    """The legacy 16-signal profile is retired: /proof/*, /credential/* and /metrics are gone.
 
-    # Explicit flag overrides profile default in both directions.
-    for truthy in ("1", "true", "TRUE", "yes", "on"):
-        assert legacy_api_enabled({"CLEARPROOF_PROFILE": "production", "CLEARPROOF_ENABLE_LEGACY_API": truthy}) is True
-    for falsy in ("0", "false", "FALSE", "no", "off"):
-        assert legacy_api_enabled({"CLEARPROOF_PROFILE": "development", "CLEARPROOF_ENABLE_LEGACY_API": falsy}) is False
-
-    # Invalid flag fails closed.
-    with pytest.raises(ValueError, match="CLEARPROOF_ENABLE_LEGACY_API"):
-        legacy_api_enabled({"CLEARPROOF_ENABLE_LEGACY_API": "maybe"})
-
-
-async def test_legacy_routers_gated_by_clearproof_enable_legacy_api(monkeypatch):
+    The removed CLEARPROOF_ENABLE_LEGACY_API flag no longer has any effect.
+    """
     from src.api.main import create_app
 
     monkeypatch.setenv("AUTH_MODE", "api-key")
-    monkeypatch.setenv("API_KEY", "legacy-gate-key")
-    monkeypatch.delenv("CLEARPROOF_PROFILE", raising=False)
-
-    # Flag=0 disables /proof/*, /credential/*, and /metrics while keeping /health and /pilot/*.
-    monkeypatch.setenv("CLEARPROOF_ENABLE_LEGACY_API", "0")
-    disabled_app = create_app()
-    disabled_app.state.auth_config = AuthConfig(auth_mode="api-key", api_key="legacy-gate-key")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=disabled_app), base_url="http://test") as client:
-        assert (await client.get("/health")).status_code == 200
-        assert (await client.get("/metrics", headers={"X-API-Key": "legacy-gate-key"})).status_code == 404
-        assert (
-            await client.post("/proof/generate", json={}, headers={"X-API-Key": "legacy-gate-key"})
-        ).status_code == 404
-        assert (
-            await client.post("/proof/verify", json={}, headers={"X-API-Key": "legacy-gate-key"})
-        ).status_code == 404
-        assert (
-            await client.post("/credential/issue", json={}, headers={"X-API-Key": "legacy-gate-key"})
-        ).status_code == 404
-        # Pilot proof jobs remain mounted even when legacy API is disabled.
-        assert (await client.get("/pilot/proof/jobs/" + "a" * 64)).status_code == 401
-
-    # Flag=1 mounts legacy routers (/metrics returns 200; /proof/* and /credential/* are reachable).
+    monkeypatch.setenv("API_KEY", "retired-route-key")
     monkeypatch.setenv("CLEARPROOF_ENABLE_LEGACY_API", "1")
-    enabled_app = create_app()
-    enabled_app.state.auth_config = AuthConfig(
-        auth_mode="api-key",
-        api_key="legacy-gate-key",
-        api_key_tenant_id="tenant-a",
-        api_key_actor_id="actor-a",
-        api_key_roles=("credential:issue", "proof:generate"),
-        api_key_issuer_dids=("did:web:issuer.example",),
-    )
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=enabled_app), base_url="http://test") as client:
+    app = create_app()
+    app.state.auth_config = AuthConfig(auth_mode="api-key", api_key="retired-route-key")
+    headers = {"X-API-Key": "retired-route-key"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         assert (await client.get("/health")).status_code == 200
-        assert (await client.get("/metrics", headers={"X-API-Key": "legacy-gate-key"})).status_code == 200
-        assert (
-            await client.post("/proof/generate", json={}, headers={"X-API-Key": "legacy-gate-key"})
-        ).status_code == 422
-        assert (
-            await client.post("/credential/issue", json={}, headers={"X-API-Key": "legacy-gate-key"})
-        ).status_code == 422
+        assert (await client.get("/metrics", headers=headers)).status_code == 404
+        for path in ("/proof/generate", "/proof/verify", "/credential/issue", "/credential/revoke"):
+            assert (await client.post(path, json={}, headers=headers)).status_code == 404
+        assert (await client.get("/credential/abc", headers=headers)).status_code == 404
+        # Pilot routes stay mounted.
+        assert (await client.get("/pilot/proof/jobs/" + "a" * 64)).status_code == 401
 
 
 async def test_security_headers_middleware_defaults_and_preserves_cache_control():

@@ -2,13 +2,7 @@
 /* tslint:disable */
 /* eslint-disable */
 export * as pilotVerifierRouterSol from "./PilotVerifierRouter.sol";
-export * as verifierRouterSol from "./VerifierRouter.sol";
-export * as bench from "./bench";
 export * as test from "./test";
-export { ComplianceRegistry__factory } from "./ComplianceRegistry__factory";
-export { Groth16Verifier__factory } from "./Groth16Verifier__factory";
-export { ISanctionsRootReceiver__factory } from "./ISanctionsRootReceiver__factory";
-export { MockVerifier__factory } from "./MockVerifier__factory";
 export { PairingHarness__factory } from "./PairingHarness__factory";
 export { PilotCurrentRegistry__factory } from "./PilotCurrentRegistry__factory";
 export { PilotGovernedRegistry__factory } from "./PilotGovernedRegistry__factory";
@@ -16,6 +10,3 @@ export { PilotGroth16Verifier__factory } from "./PilotGroth16Verifier__factory";
 export { PilotGroth16VerifierBLS__factory } from "./PilotGroth16VerifierBLS__factory";
 export { PilotQuorumCheckpoint__factory } from "./PilotQuorumCheckpoint__factory";
 export { PilotRootCheckpoint__factory } from "./PilotRootCheckpoint__factory";
-export { SanctionsOracle__factory } from "./SanctionsOracle__factory";
-export { SanctionsRootRelay__factory } from "./SanctionsRootRelay__factory";
-export { VASPRegistry__factory } from "./VASPRegistry__factory";

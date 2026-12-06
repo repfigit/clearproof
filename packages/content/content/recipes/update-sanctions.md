@@ -1,36 +1,55 @@
 ---
-title: Update Sanctions Tree
+title: Update the Pilot Sanctions Tree
 prereqs:
   - contracts-deployed
-estimated-time: 2 min
+estimated-time: 5 min
 ---
 
-# Update Sanctions Tree
+# Update the Pilot Sanctions Tree
 
-> **Legacy demo path.** This recipe updates the legacy 16-signal tree and its `SanctionsOracle`. The current `pilot-transfer-v3` profile uses a separate tree (`scripts/build_pilot_sanctions_tree.py`) and a signed head published with `scripts/publish_pilot_sanctions_head.py`; this recipe does not update it.
+Rebuild the `pilot-transfer-v3` sanctions tree from the normalized feed output and publish its root as the `Kind.Sanctions` head of a `PilotCurrentRegistry` you deployed. Until the head is published, pilot statements keep pinning the old sanctions root. Run the steps from the repository root.
 
-Rebuild the legacy sanctions Merkle tree and submit the new root to a `SanctionsOracle` you deployed. Run the steps from the repository root.
+The legacy `SanctionsOracle` relay (`make update-sanctions-oracle`, `make relay-sanctions`) was retired with the legacy 16-signal profile.
 
-## 1. Build the sanctions tree
+## 1. Build the normalized address list from live feeds
 
 ```bash:run
-python scripts/build_sanctions_tree.py --offline
+python scripts/build_sanctions_tree.py
 ```
 
-Expected: Tree built with leaf count printed, root hash displayed, `artifacts/sanctions_tree.json` written. `--offline` skips the HTTP fetches and uses only the addresses hardcoded in the script; omit it to fetch the OFAC and EU lists.
+Expected: address count and list digest printed, `artifacts/sanctions_tree.json` written from the live OFAC and EU feeds.
 
-## 2. Submit the new root to SanctionsOracle
-
-This step is not run by `clearproof recipes --run`: the script shows the current and proposed roots and waits for you to type a confirmation, and `--run` gives steps no terminal input. Run it yourself. It needs `SEPOLIA_RPC_URL`, `DEPLOYER_PRIVATE_KEY` (the oracle's operator wallet) and the oracle address in `packages/contracts/deployments/sepolia.json`.
+Do not pass `--offline` with the default artifact path when updating a reviewed repository checkout: `--offline` writes only the hardcoded seed addresses and causes Step 2 to abort on the >50% address-drop guard while leaving `artifacts/sanctions_tree.json` out of sync. For an isolated offline smoke test, write directly to a disposable path instead:
 
 ```bash
-make update-sanctions-oracle NETWORK=sepolia
+python scripts/build_pilot_sanctions_tree.py --fetch --offline --output /tmp/pilot_sanctions_tree.json
 ```
 
-Expected: the current on-chain root, leaf count, last update time and `Stale:` state, then the proposed update. After you confirm, a transaction hash and `Sanctions oracle root updated successfully`. The oracle enforces a one-hour cooldown between updates and rejects a tree with fewer than half the current leaves.
+## 2. Derive the pilot tree
 
-To submit the same root to every network that has a deployment file, use `make relay-sanctions`.
+```bash:run
+python scripts/build_pilot_sanctions_tree.py
+```
 
-## 3. Confirm the oracle state
+Expected: `artifacts/pilot_sanctions_tree.json` written with a depth-20 root over the key-sorted raw addresses.
 
-Run the command from step 2 again. It reads the oracle before proposing anything. When the on-chain root equals the tree root it prints `On-chain root already matches tree. Nothing to do.` and exits without sending a transaction. Check that `Stale:` is `false`.
+## 3. Re-verify the pilot tree
+
+```bash:run
+python scripts/build_pilot_sanctions_tree.py --verify
+```
+
+Expected: the rebuilt root matches the artifact. Auditors run the same check, because the circuit checks gap adjacency only and the publisher is trusted for sortedness.
+
+## 4. Publish the sanctions head
+
+This step is not run by `clearproof recipes --run`: it needs a registrar-signed `sanctions-root` approval for this root and source digest, and it waits for a typed confirmation. Run it once per deployment; add `--dry-run` first to print the plan.
+
+```bash
+python scripts/publish_pilot_sanctions_head.py \
+  --approval sanctions-root-approval.json --trust root-authorities.json \
+  --contract 0xyour_registry_address --chain-id 11155111 \
+  --runtime-sha256 RUNTIME_SHA256_FROM_DEPLOYMENT_MANIFEST
+```
+
+Expected: the current and proposed heads, then a transaction hash after you confirm. Use `--target checkpoint` to publish to `PilotRootCheckpoint` instead.

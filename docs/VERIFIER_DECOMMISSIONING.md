@@ -1,5 +1,10 @@
 # Legacy verifier decommissioning
 
+> **Retired (December 2026):** the legacy 16-signal profile this document refers to
+> (`compliance.circom`, `ComplianceRegistry`, `SanctionsOracle`, its relay, routes and
+> SDK/CLI paths) was retired and removed. It was unsound against an untrusted prover.
+> References to it below are historical.
+
 This runbook applies to the 16-signal legacy router and registry. It does not
 change the current eight-signal pilot, approve keys, or authorize a production
 migration. Execute transactions only for a reviewed deployment and its authorized

@@ -1,5 +1,13 @@
 /** Browser-safe WebCrypto offline verifiers for `pilot-transfer-v3` 8-signal statements and FATF supervisor packs. */
-import { BN254_SCALAR_MODULUS, isFieldElementString } from './playground-verifier';
+
+export const BN254_SCALAR_MODULUS = BigInt(
+  '21888242871839275222246405745257275088548364400416034343698204186575808495617',
+);
+
+/** Canonical decimal BN254 scalar: no sign, no leading zeros, below the modulus. */
+export function isFieldElementString(value: unknown): value is string {
+  return typeof value === 'string' && /^(0|[1-9][0-9]{0,77})$/.test(value) && BigInt(value) < BN254_SCALAR_MODULUS;
+}
 
 export const PILOT_V3_SIGNAL_COUNT = 8;
 export const PILOT_PROOF_LIFETIME_SECONDS = 300;
@@ -687,4 +695,3 @@ export async function reconcileRootQuorumInBrowser(
   return done(true, minSigners, parsedPolicy.threshold, [...roots][0], [], []);
 }
 
-export { BN254_SCALAR_MODULUS };
