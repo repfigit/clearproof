@@ -424,6 +424,68 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
                 **common,
             )
 
+    # Final persistence-boundary check runs AFTER idempotency write and reauthenticates fact authority
+    # (observation age / compromise) — rolling back all writes including idempotency on failure.
+    short_obs_key = Ed25519PrivateKey.generate()
+    short_obs_auth = FactAuthority(
+        public_key=short_obs_key.public_key().public_bytes_raw().hex(),
+        tenant_id=env["principal"].tenant_id,
+        chain_id=env["configuration"].root_pins.chain_id,
+        registry_address=env["configuration"].root_pins.registry_address,
+        source_ids=("business",),
+        predicates=("applicability_resolved", "counterparty_trusted", "required_information_complete"),
+        not_before=now,
+        not_after=env["credential"].expires_at,
+        max_lifetime_seconds=86400,
+        max_observation_age_seconds=12,
+    )
+    short_fact_trust = FactTrustStore([short_obs_auth])
+    short_approvals = tuple(
+        sign_fact(
+            FactApproval(
+                tenant_id=env["principal"].tenant_id,
+                transfer_digest=env["configuration"].transfer.digest,
+                context_digest=env["configuration"].context.digest,
+                source_id="business",
+                signed_at=now,
+                key_id=short_obs_auth.key_id,
+                fact=PolicyFact(
+                    predicate=predicate,
+                    value=True,
+                    observed_at=now,
+                    expires_at=now + 60,
+                    evidence_digest="cd" * 32,
+                ),
+            ),
+            short_obs_key,
+        )
+        for predicate in ("applicability_resolved", "counterparty_trusted", "required_information_complete")
+    )
+    short_fact_ids = await FactEvidenceService(pg_db, env["ciph"], env["principal"], short_fact_trust).retain(
+        short_approvals,
+        transfer=env["configuration"].transfer,
+        context=env["configuration"].context,
+        now=now,
+    )
+    it_obs_age = iter([now + 5, now + 15])
+    with pytest.raises(ValueError, match="Fact has no trusted authority in scope"):
+        await authorizer.authorize(
+            env["credential"].credential_nonce,
+            env["proof_bytes"],
+            env["signals"],
+            short_fact_ids,
+            idempotency_key="w1-7-final-fact-age",
+            commit_clock=lambda: next(it_obs_age),
+            **{**common, "fact_trust": short_fact_trust},
+        )
+    # Confirm idempotency row was rolled back too
+    assert (
+        await PilotStore(pg_db, env["ciph"], env["principal"]).lookup_idempotent(
+            "consume-proof", "w1-7-final-fact-age", {"unused": True}
+        )
+        is None
+    )
+
     # 5. Valid advance both before and during persist(tx) commits using commit_now across receipt, envelope, and WORM
     commit_now = now + 10
     it_ok = iter([commit_now, commit_now + 2])

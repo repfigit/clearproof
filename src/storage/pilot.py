@@ -157,6 +157,8 @@ class PilotStore:
         key: str,
         request: dict,
         callback: Callable[["PilotTransaction"], Awaitable[dict]],
+        *,
+        after_idempotency: Callable[["PilotTransaction"], Awaitable[None]] | None = None,
     ) -> dict:
         record_id, request_digest = self._idempotency_binding(operation, key, request)
         async with self.transaction() as tx:
@@ -170,6 +172,8 @@ class PilotStore:
             if type(result) is not dict:
                 raise ValueError("Idempotent operation result must be an object")
             await tx._put("idempotency", record_id, {"request_digest": request_digest, "result": result}, None)
+            if after_idempotency is not None:
+                await after_idempotency(tx)
             return result
 
 

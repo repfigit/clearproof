@@ -147,11 +147,30 @@ CALLER_EXPORT_METADATA_KEYS = frozenset(
 ALLOWED_EXPORT_METADATA_KEYS = SYSTEM_EXPORT_METADATA_KEYS
 
 SAFE_TRANSFER_REF_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
+SYSTEM_QUORUM_SCOPE_REF_RE = re.compile(r"^(issuance-root|issuer-root|sanctions-root):[1-9][0-9]{0,18}$")
 HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
 OPAQUE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SCALAR_RE = re.compile(r"^(0|[1-9][0-9]{0,77})$")
 ALLOWED_OUTCOME_VALUES = frozenset(
     {"ALLOW", "DENY", "INDETERMINATE", "accepted", "rejected", "information-requested", "pending", "timeout"}
+)
+ALLOWED_REVOCATION_REASON_CODES = frozenset(
+    {
+        "administrative",
+        "customer-request",
+        "customer_request",
+        "issuer-revoked",
+        "issuer_revoked",
+        "key-compromise",
+        "key_compromise",
+        "kyc-expired",
+        "kyc_expired",
+        "kyc-failed",
+        "kyc_failed",
+        "sanctions-hit",
+        "sanctions_hit",
+        "superseded",
+    }
 )
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
@@ -184,6 +203,8 @@ def _is_safe_caller_metadata_value(key: str, value: Any) -> bool:
 def _is_safe_system_metadata_value(key: str, value: Any) -> bool:
     if key == "conflicting_roots":
         return isinstance(value, list) and all(_is_bn254_scalar(item) for item in value)
+    if key == "reason_code":
+        return isinstance(value, str) and value in ALLOWED_REVOCATION_REASON_CODES
     if isinstance(value, (dict, list)):
         return False
     return True
@@ -340,9 +361,9 @@ class SupervisorExportService:
                     strict_caller_schema=True,
                 )
             raw_ref = entry["transfer_ref"]
-            if is_system and isinstance(raw_ref, str) and SAFE_TRANSFER_REF_RE.fullmatch(raw_ref):
-                exported_ref = raw_ref
-            elif not is_system and isinstance(raw_ref, str) and HEX32_RE.fullmatch(raw_ref):
+            if isinstance(raw_ref, str) and (
+                HEX32_RE.fullmatch(raw_ref) or (is_system and SYSTEM_QUORUM_SCOPE_REF_RE.fullmatch(raw_ref))
+            ):
                 exported_ref = raw_ref
             else:
                 exported_ref = f"ref:{entry['entry_id'][:16]}"

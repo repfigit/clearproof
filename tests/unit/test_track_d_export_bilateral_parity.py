@@ -131,11 +131,20 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     )
     assert sys_clean == {"kind": "sanctions-root"} and sys_removed == 2
     sys_ok, sys_ok_removed = redact_sar_metadata(
-        {"kind": "sanctions-root", "conflicting_roots": ["123", "456"]},
+        {"kind": "sanctions-root", "conflicting_roots": ["123", "456"], "reason_code": "sanctions_hit"},
         allowed_keys=SYSTEM_EXPORT_METADATA_KEYS,
         system_schema=True,
     )
-    assert sys_ok == {"kind": "sanctions-root", "conflicting_roots": ["123", "456"]} and sys_ok_removed == 0
+    assert (
+        sys_ok == {"kind": "sanctions-root", "conflicting_roots": ["123", "456"], "reason_code": "sanctions_hit"}
+        and sys_ok_removed == 0
+    )
+    sys_bad_reason, sys_bad_reason_removed = redact_sar_metadata(
+        {"reason_code": "alice-smith-custom-code"},
+        allowed_keys=SYSTEM_EXPORT_METADATA_KEYS,
+        system_schema=True,
+    )
+    assert sys_bad_reason == {} and sys_bad_reason_removed == 1
 
     # W1-#6: _csv_safe_cell neutralizes all OWASP formula prefixes including after leading whitespace
     assert _csv_safe_cell("") == ""
@@ -178,6 +187,18 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
             ),
             origin="system",
         )
+        e1b = await append_worm_entry_on_conn(
+            conn,
+            ciph,
+            principal,
+            WormAuditAppendRequest(
+                event_type="transfer_event_ingested",
+                transfer_ref="ext-sensitive-transfer-id-99",
+                occurred_at=1005,
+                metadata={"dimension": "counterparty", "state": "accepted", "provenance": "bilateral"},
+            ),
+            origin="system",
+        )
 
     e2 = await ledger.append(
         WormAuditAppendRequest(
@@ -198,7 +219,7 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     legacy_actor = '=HYPERLINK("https://evil.example")'
     legacy_hash = compute_worm_entry_hash(
         tenant_id=principal.tenant_id,
-        sequence=4,
+        sequence=5,
         prev_hash=e2["entry_hash"],
         event_type="legacy_note",
         actor_id=legacy_actor,
@@ -208,12 +229,12 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     )
     legacy_entry_id = record_digest(
         "clearproof/worm-audit-id/v1",
-        {"tenant_id": principal.tenant_id, "sequence": 4, "entry_hash": legacy_hash},
+        {"tenant_id": principal.tenant_id, "sequence": 5, "entry_hash": legacy_hash},
     )
     legacy_body = {
         "schema_version": "clearproof-worm-entry-v1",
         "tenant_id": principal.tenant_id,
-        "sequence": 4,
+        "sequence": 5,
         "entry_id": legacy_entry_id,
         "prev_hash": e2["entry_hash"],
         "entry_hash": legacy_hash,
@@ -224,11 +245,11 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         "occurred_at": 1020,
         "metadata": legacy_meta,
     }
-    sealed = ciph.seal(principal.tenant_id, "worm-audit", legacy_entry_id, 4, legacy_body)
+    sealed = ciph.seal(principal.tenant_id, "worm-audit", legacy_entry_id, 5, legacy_body)
     db.rows.append(
         {
             "tenant_id": principal.tenant_id,
-            "sequence": 4,
+            "sequence": 5,
             "entry_id": legacy_entry_id,
             "prev_hash": e2["entry_hash"],
             "entry_hash": legacy_hash,
@@ -250,18 +271,23 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     assert pack["entries"][1]["metadata"] == {"kind": "sanctions-root"}
     assert pack["entries"][1]["metadata_redacted"] is True
 
-    assert pack["entries"][2]["transfer_ref"] == f"ref:{e2['entry_id'][:16]}"
-    assert pack["entries"][2]["metadata"] == {"outcome": "ALLOW"}
+    # Externally supplied transfer_id on system transfer_event_ingested is pseudonymized
+    assert pack["entries"][2]["transfer_ref"] == f"ref:{e1b['entry_id'][:16]}"
     assert pack["entries"][2]["metadata_redacted"] is True
 
-    assert pack["entries"][3]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert pack["entries"][3]["transfer_ref"] == f"ref:{e2['entry_id'][:16]}"
     assert pack["entries"][3]["metadata"] == {"outcome": "ALLOW"}
     assert pack["entries"][3]["metadata_redacted"] is True
-    assert pack["supervision_summary"]["redacted_field_count"] == 7
+
+    assert pack["entries"][4]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert pack["entries"][4]["metadata"] == {"outcome": "ALLOW"}
+    assert pack["entries"][4]["metadata_redacted"] is True
+    assert pack["supervision_summary"]["redacted_field_count"] == 8
 
     dumped = json.dumps(pack)
     for secret in (
         "caller-supplied-free-text-secret",
+        "ext-sensitive-transfer-id-99",
         "alice-smith-wire-42",
         "SAR-SECRET-99",
         "must-strip-on-caller",
@@ -271,8 +297,8 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         assert secret not in dumped
 
     parsed_csv = list(csv.DictReader(io.StringIO(pack["csv"])))
-    assert parsed_csv[3]["actor_id"] == "'" + legacy_actor
-    assert parsed_csv[3]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
+    assert parsed_csv[4]["actor_id"] == "'" + legacy_actor
+    assert parsed_csv[4]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
 
     # Direct _render_csv also neutralizes formula-prefixed transfer_ref as defense in depth
     direct_csv = _render_csv(
@@ -413,9 +439,16 @@ def test_w1_10_bilateral_receivers_and_taip10_validate_public_signals():
     )
     sender_pub = b["sender_key"].public_key()
     assert taip10.verify_verifiable_presentation(vp, sender_pub) is True
-    assert taip10.verify_verifiable_presentation(vp, sender_pub, receipt=b["receipt"], context=b["context"]) is True
+    assert (
+        taip10.verify_verifiable_presentation(
+            vp, sender_pub, receipt=b["receipt"], context=b["context"], authorization_request=b["record"]
+        )
+        is True
+    )
+    # Partial binding inputs fail closed
     assert taip10.verify_verifiable_presentation(vp, sender_pub, receipt=b["receipt"]) is False
     assert taip10.verify_verifiable_presentation(vp, sender_pub, context=b["context"]) is False
+    assert taip10.verify_verifiable_presentation(vp, sender_pub, receipt=b["receipt"], context=b["context"]) is False
     bad_vp_mutations = [
         lambda p: p.__setitem__("verifiableCredential", []),
         lambda p: p["verifiableCredential"][0].__setitem__("credentialSubject", "not-dict"),
@@ -431,11 +464,35 @@ def test_w1_10_bilateral_receivers_and_taip10_validate_public_signals():
         resigned = taip10.sign_verifiable_presentation(mutated, b["sender_key"])
         assert taip10.verify_verifiable_presentation(resigned, sender_pub) is False
 
+    # Substituting a projection/root signal or proof_digest in a validly signed VP is rejected against retained auth
+    for sub_mutate in (
+        lambda p: p["verifiableCredential"][0]["credentialSubject"].__setitem__(
+            "public_signals", ["999", *valid_signals[1:]]
+        ),
+        lambda p: p["verifiableCredential"][0]["credentialSubject"].__setitem__("proof_digest", "0" * 64),
+    ):
+        sub_vp = copy.deepcopy(vp)
+        sub_mutate(sub_vp)
+        resigned_sub = taip10.sign_verifiable_presentation(sub_vp, b["sender_key"])
+        assert (
+            taip10.verify_verifiable_presentation(
+                resigned_sub, sender_pub, receipt=b["receipt"], context=b["context"], authorization_request=b["record"]
+            )
+            is False
+        )
+
     wrong_receipt = {**b["receipt"], "receipt_id": "0" * 64}
-    assert taip10.verify_verifiable_presentation(vp, sender_pub, receipt=wrong_receipt, context=b["context"]) is False
+    assert (
+        taip10.verify_verifiable_presentation(
+            vp, sender_pub, receipt=wrong_receipt, context=b["context"], authorization_request=b["record"]
+        )
+        is False
+    )
     wrong_nullifier_receipt = {**b["receipt"], "nullifier": "0" * 64}
     assert (
-        taip10.verify_verifiable_presentation(vp, sender_pub, receipt=wrong_nullifier_receipt, context=b["context"])
+        taip10.verify_verifiable_presentation(
+            vp, sender_pub, receipt=wrong_nullifier_receipt, context=b["context"], authorization_request=b["record"]
+        )
         is False
     )
 
@@ -443,7 +500,13 @@ def test_w1_10_bilateral_receivers_and_taip10_validate_public_signals():
 
     adapter = UnifiedBilateralAdapter()
     assert (
-        adapter.verify_taip10_presentation(vp, public_key=sender_pub, receipt=b["receipt"], context=b["context"])
+        adapter.verify_taip10_presentation(
+            vp,
+            public_key=sender_pub,
+            receipt=b["receipt"],
+            context=b["context"],
+            authorization_request=b["record"],
+        )
         is True
     )
 
@@ -737,6 +800,25 @@ async def test_w2_4_post_http_response_clock_and_bounded_clock_skew():
     assert skew_call.args[0].occurred_at == now + 1
     assert skew_call.kwargs["now"] == now + 1
     assert skew_call.kwargs["evidence"][0]["response"]["responded_at"] == now + 4
+
+    # 2b. Responder clock slightly behind sender `now` (e.g. right after source activation valid_from == now):
+    #     local SourceEvent.occurred_at clamps to `now` while preserving exact signed responded_at in evidence.
+    svc_behind, events_behind = _make_sender_harness(b, _transport_at(now - 3))
+    res_behind = await svc_behind.send(
+        BilateralSendRequest(
+            receipt_id=b["receipt_id"],
+            delivery_id="deliv-behind-1",
+            source_sequence=1,
+            recipient_did=b["recipient_did"],
+        ),
+        now=now,
+        response_clock=lambda: now + 1,
+    )
+    assert res_behind["outcome"] == "accepted"
+    behind_call = events_behind._prepare_ingestion.call_args
+    assert behind_call.args[0].occurred_at == now
+    assert behind_call.kwargs["now"] == now + 1
+    assert behind_call.kwargs["evidence"][0]["response"]["responded_at"] == now - 3
 
     # 3. Excessive forward peer skew (+20s) is still rejected fail-closed
     svc_far, _ = _make_sender_harness(b, _transport_at(now + 20))

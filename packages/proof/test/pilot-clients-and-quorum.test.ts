@@ -568,5 +568,18 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
     const omittedBundle = { ...fullBundle, snapshot: omittedSnap };
     expect(verifyRootQuorumOffline(omittedBundle, policy, 2100).valid).toBe(true);
     expect(reconcileRootQuorumOffline([fullBundle, omittedBundle], policy, 2100).valid).toBe(true);
+
+    // Extra keys on bundle/policy/authority and explicit issuer_dids: null rejected; omitted bundle schema_version defaults
+    expect(verifyRootQuorumOffline({ ...fullBundle, extra: 1 }, policy, 2100).reasons).toEqual(['malformed_bundle']);
+    expect(verifyRootQuorumOffline(fullBundle, { ...policy, extra: 1 }, 2100).reasons).toEqual(['invalid_policy']);
+    expect(verifyRootQuorumOffline(fullBundle, makePolicy({
+      authorities: policy.authorities.map(a => ({ ...a, extra: 1 })),
+    }), 2100).reasons).toEqual(['invalid_policy']);
+    expect(verifyRootQuorumOffline(fullBundle, makePolicy({
+      authorities: policy.authorities.map(a => ({ ...a, issuer_dids: null })),
+    }), 2100).reasons).toEqual(['invalid_policy']);
+    const omittedBundleSchema = { ...fullBundle } as Record<string, unknown>;
+    delete omittedBundleSchema.schema_version;
+    expect(verifyRootQuorumOffline(omittedBundleSchema, policy, 2100).valid).toBe(true);
   });
 });

@@ -329,9 +329,10 @@ class BilateralTransportService:
             "response": signed_resp.model_dump(mode="json"),
         }
         evidence_digest = record_digest("clearproof/provider-evidence/v1", evidence)
-        # Preserve peer-signed responded_at inside evidence while clamping local SourceEvent
-        # occurred_at to received_at when bounded forward peer clock skew is tolerated.
-        observed_occurred_at = min(signed_resp.responded_at, received_at)
+        # Preserve the peer's exact signed responded_at inside evidence while clamping
+        # local SourceEvent.occurred_at into our local delivery window [now, received_at]
+        # so neither minor backward nor forward peer skew triggers EventAuthorityError.
+        observed_occurred_at = max(now, min(signed_resp.responded_at, received_at))
         source_event = SourceEvent(
             scope=scope,
             source_id=self.config.source_id,

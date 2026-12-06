@@ -104,16 +104,19 @@ class ProofAuthorizationService(ProofInspectionService):
         if not inspection.cryptographic_valid or pre_decision is None or pre_decision.outcome != "ALLOW":
             raise AuthorizationRejected("Current proof and policy must yield ALLOW")
 
+        commit_state: dict[str, int] = {}
+
         async def persist(tx):
             # ``now`` was captured before pairing and the tenant-lock wait. Re-read the
-            # live clock at commit (and again at the final persistence boundary) so proof,
-            # approval, root, valuation, fact, policy, recipient, and decision-authority
-            # validity are enforced through transaction commit.
+            # live clock at commit (and again after all writes, including the idempotency
+            # insert) so proof, approval, root, valuation, fact, policy, recipient, and
+            # decision-authority validity are enforced through transaction commit.
             commit_now = effective_commit_clock()
             if type(commit_now) is not int or not now <= commit_now < 2**53:
                 raise ValueError("Invalid authorization commit clock")
             if commit_now >= int(signals[5]):
                 raise AuthorizationRejected("Proof expired before the authorization committed")
+            commit_state["commit_now"] = commit_now
             if await tx.is_consumed(nullifier):
                 raise ReplayConflict("Authorization is already consumed")
             if await tx.is_transfer_authorized(self._context.transfer_digest):
@@ -213,8 +216,13 @@ class ProofAuthorizationService(ProofInspectionService):
                     "recipient_key_id": recipient_key_id,
                 },
             )
-            # Final persistence-boundary deadline check right before PostgreSQL commits
-            # the transaction so slow DB writes cannot commit past proof/trust expiry.
+            return {"receipt_id": receipt_id, **receipt}
+
+        async def verify_final_deadline(tx):
+            # Final persistence-boundary check executed AFTER the idempotency insert
+            # and immediately before PostgreSQL commits, including full fact-authority
+            # observation-age and compromise reauthentication at ``final_now``.
+            commit_now = commit_state["commit_now"]
             final_now = effective_commit_clock()
             if type(final_now) is not int or not commit_now <= final_now < 2**53:
                 raise ValueError("Invalid authorization commit clock")
@@ -229,21 +237,29 @@ class ProofAuthorizationService(ProofInspectionService):
                     credential_id=credential_id,
                     now=final_now,
                 )
+                final_external, final_credential = await self._revalidate_evaluation_state(
+                    tx, credential_id, fact_ids, fact_trust=fact_trust, now=final_now
+                )
                 expected_final = expected_current_signals(
                     artifacts=self._verifier.artifacts,
-                    credential=credential,
+                    credential=final_credential,
                     signals=signals,
                     now=final_now,
                     **self._inputs,
                 )
                 if expected_final != signals:
                     raise AuthorizationRejected("Current proof statement is no longer valid at commit")
-                _, final_decision = self._finish_evaluation(external, inspection, proof, signals, now=final_now)
+                _, final_decision = self._finish_evaluation(final_external, inspection, proof, signals, now=final_now)
                 if final_decision is None or final_decision.outcome != "ALLOW":
                     raise AuthorizationRejected("Current proof and policy must yield ALLOW")
                 recipient_trust.select(recipient_key_id, self._inputs["transfer"], self._context, now=final_now)
-            return {"receipt_id": receipt_id, **receipt}
 
         # Payload fingerprints stay inside the encrypted idempotency request digest;
         # public identifiers bind randomized ciphertext, never a guessable PII hash.
-        return await self._store.run_idempotent("consume-proof", idempotency_key, idempotent_request, persist)
+        return await self._store.run_idempotent(
+            "consume-proof",
+            idempotency_key,
+            idempotent_request,
+            persist,
+            after_idempotency=verify_final_deadline,
+        )

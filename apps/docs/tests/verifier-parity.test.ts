@@ -156,6 +156,21 @@ describe('cross-language verifier parity (Browser WebCrypto)', () => {
     const omittedBundle = { ...q.bundle_a, snapshot: omittedSnap };
     expect((await verifyRootQuorumInBrowser(JSON.stringify(omittedBundle), policyJson, q.valid_now)).valid).toBe(true);
     expect((await reconcileRootQuorumInBrowser(JSON.stringify([q.bundle_a, omittedBundle]), policyJson, q.valid_now)).valid).toBe(true);
+
+    // Extra keys on bundle/policy/authority and explicit issuer_dids: null rejected; omitted bundle schema_version defaults
+    expect((await verifyRootQuorumInBrowser(JSON.stringify({ ...q.bundle_a, extra: 1 }), policyJson, q.valid_now)).reasons)
+      .toEqual(['malformed_bundle']);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), JSON.stringify({ ...q.policy, extra: 1 }), q.valid_now)).reasons)
+      .toEqual(['invalid_policy']);
+    const nullIssuerPolicy = {
+      ...q.policy,
+      authorities: q.policy.authorities.map((a: Record<string, unknown>) => ({ ...a, issuer_dids: null })),
+    };
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), JSON.stringify(nullIssuerPolicy), q.valid_now)).reasons)
+      .toEqual(['invalid_policy']);
+    const omittedBundleSchema = { ...q.bundle_a } as Record<string, unknown>;
+    delete omittedBundleSchema.schema_version;
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(omittedBundleSchema), policyJson, q.valid_now)).valid).toBe(true);
   });
 
   it('matches Python and Node supervisor pack verification', async () => {

@@ -46,6 +46,27 @@ const ROOT_SNAPSHOT_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const ATTESTATION_KEYS: ReadonlySet<string> = new Set(['key_id', 'signature', 'signed_at']);
+const QUORUM_BUNDLE_KEYS: ReadonlySet<string> = new Set(['schema_version', 'snapshot', 'attestations']);
+const QUORUM_POLICY_KEYS: ReadonlySet<string> = new Set([
+  'tenant_id',
+  'chain_id',
+  'registry_address',
+  'kind',
+  'threshold',
+  'max_staleness_seconds',
+  'authorities',
+]);
+const ROOT_AUTHORITY_KEYS: ReadonlySet<string> = new Set([
+  'public_key',
+  'tenant_id',
+  'chain_id',
+  'registry_address',
+  'kinds',
+  'issuer_dids',
+  'not_before',
+  'not_after',
+  'compromised_at',
+]);
 
 function normalizeBrowserRootSnapshot(raw: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -134,7 +155,7 @@ interface ParsedBrowserQuorumPolicy {
 }
 
 async function parseBrowserQuorumPolicy(policy: unknown): Promise<ParsedBrowserQuorumPolicy | null> {
-  if (!isPlainObject(policy)) return null;
+  if (!isPlainObject(policy) || !Object.keys(policy).every(key => QUORUM_POLICY_KEYS.has(key))) return null;
   const {
     tenant_id: tenantId,
     chain_id: chainId,
@@ -169,6 +190,7 @@ async function parseBrowserQuorumPolicy(policy: unknown): Promise<ParsedBrowserQ
   for (const raw of authorities) {
     if (
       !isPlainObject(raw) ||
+      !Object.keys(raw).every(key => ROOT_AUTHORITY_KEYS.has(key)) ||
       typeof raw.public_key !== 'string' ||
       !HEX32_RE.test(raw.public_key) ||
       raw.tenant_id !== tenantId ||
@@ -186,9 +208,9 @@ async function parseBrowserQuorumPolicy(policy: unknown): Promise<ParsedBrowserQ
     ) {
       return null;
     }
-    const compromisedAt = raw.compromised_at ?? null;
+    const compromisedAt = Object.prototype.hasOwnProperty.call(raw, 'compromised_at') ? raw.compromised_at : null;
     if (compromisedAt !== null && !isSafeNonNegativeInt(compromisedAt)) return null;
-    const issuerDids = raw.issuer_dids ?? [];
+    const issuerDids = Object.prototype.hasOwnProperty.call(raw, 'issuer_dids') ? raw.issuer_dids : [];
     if (
       !Array.isArray(issuerDids) ||
       issuerDids.length > 256 ||
@@ -227,7 +249,10 @@ async function verifyParsedQuorumBundle(
 ): Promise<{ valid: boolean; validSigners: number; root: string | null; snapshotDigest: string | null; reasons: string[] }> {
   if (
     !isPlainObject(bundle) ||
-    bundle.schema_version !== 'clearproof-root-quorum-v1' ||
+    !Object.keys(bundle).every(key => QUORUM_BUNDLE_KEYS.has(key)) ||
+    (Object.prototype.hasOwnProperty.call(bundle, 'schema_version')
+      ? bundle.schema_version !== 'clearproof-root-quorum-v1'
+      : false) ||
     !isPlainObject(bundle.snapshot) ||
     !Array.isArray(bundle.attestations) ||
     bundle.attestations.length === 0 ||

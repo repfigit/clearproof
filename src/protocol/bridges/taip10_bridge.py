@@ -16,8 +16,8 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from src.protocol.bridges.pilot_bilateral import validate_bilateral_authorization_signals
-from src.protocol.canonical import canonical_bytes
+from src.protocol.bridges.pilot_bilateral import REQUEST_FIELDS, validate_bilateral_authorization_signals
+from src.protocol.canonical import canonical_bytes, record_digest
 from src.prover.generated_signals import (
     AUTHORIZATION_NULLIFIER_INDEX,
     EVALUATED_AT_INDEX,
@@ -31,7 +31,13 @@ __all__ = ["TAIP10Bridge"]
 _VP_SIGNING_DOMAIN = b"clearproof/taip10-vp/v1\0"
 
 
-def _validate_taip10_subject_signals(subject: dict[str, Any], *, receipt: dict[str, Any] | None, context: Any) -> bool:
+def _validate_taip10_subject_signals(
+    subject: dict[str, Any],
+    *,
+    receipt: dict[str, Any] | None,
+    context: Any,
+    authorization_request: dict[str, Any] | None,
+) -> bool:
     if subject.get("proof_profile") != "pilot-transfer-v3":
         return False
     raw_signals = subject.get("public_signals")
@@ -45,18 +51,37 @@ def _validate_taip10_subject_signals(subject: dict[str, Any], *, receipt: dict[s
         evaluated_at + PROOF_LIFETIME_SECONDS
     ):
         return False
-    if receipt is not None or context is not None:
-        if receipt is None or context is None:
+    if receipt is not None or context is not None or authorization_request is not None:
+        if (
+            not isinstance(receipt, dict)
+            or context is None
+            or not isinstance(authorization_request, dict)
+            or not set(REQUEST_FIELDS).issubset(authorization_request)
+        ):
             return False
+        auth_fields = {field: authorization_request[field] for field in REQUEST_FIELDS}
+        receipt_body = {k: v for k, v in receipt.items() if k != "receipt_id"}
         try:
+            expected_receipt_id = record_digest("clearproof/local-authorization/v1", receipt_body)
+            expected_proof_id = record_digest(
+                "clearproof/authorized-proof/v1",
+                {**auth_fields, "envelope_digest": receipt["envelope_digest"]},
+            )
             validate_bilateral_authorization_signals(signals, receipt=receipt, context=context)
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError):
             return False
         if (
-            subject.get("receipt_id") != receipt.get("receipt_id")
+            receipt.get("receipt_id") != expected_receipt_id
+            or receipt.get("proof_id") != expected_proof_id
+            or subject.get("receipt_id") != expected_receipt_id
+            or subject.get("transfer_digest") != auth_fields["transfer_digest"]
             or subject.get("transfer_digest") != receipt.get("transfer_digest")
+            or subject.get("context_digest") != auth_fields["context_digest"]
             or subject.get("context_digest") != context.digest
+            or subject.get("proof_digest") != auth_fields["proof_digest"]
+            or subject.get("recipient_key_id") != auth_fields["recipient_key_id"]
             or subject.get("recipient_key_id") != receipt.get("recipient_key_id")
+            or list(signals) != list(auth_fields["signals"])
         ):
             return False
     return True
@@ -94,6 +119,7 @@ class TAIP10Bridge:
         *,
         receipt: dict[str, Any] | None = None,
         context: Any = None,
+        authorization_request: dict[str, Any] | None = None,
     ) -> bool:
         """Verify an Ed25519-signed TAIP-10 Verifiable Presentation and its pilot-transfer-v3 signals."""
         proof = presentation.get("proof") if isinstance(presentation, dict) else None
@@ -105,7 +131,7 @@ class TAIP10Bridge:
             return False
         subject = credentials[0].get("credentialSubject")
         if not isinstance(subject, dict) or not _validate_taip10_subject_signals(
-            subject, receipt=receipt, context=context
+            subject, receipt=receipt, context=context, authorization_request=authorization_request
         ):
             return False
         try:
