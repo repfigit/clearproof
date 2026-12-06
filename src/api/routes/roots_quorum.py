@@ -158,29 +158,6 @@ async def quorum_publish_root(
         raise HTTPException(status_code=422, detail="Root quorum threshold, scope, or freshness check failed") from None
 
 
-async def _build_head_entry(tx, policy: RootQuorumPolicy, record_id: str, row, snap: dict) -> dict:
-    head_entry = {
-        "record_id": record_id,
-        "revision": row.revision,
-        "root": snap.get("root"),
-        "issued_at": snap.get("issued_at"),
-        "expires_at": snap.get("expires_at"),
-    }
-    if policy.kind == "issuance-root":
-        issuer_halt = await tx.read(
-            QUORUM_HALT_KIND,
-            quorum_halt_record_id(
-                policy.kind,
-                policy.chain_id,
-                policy.registry_address,
-                issuer_did=snap.get("issuer_did"),
-            ),
-        )
-        head_entry["issuer_did"] = snap.get("issuer_did")
-        head_entry["halted"] = bool(issuer_halt is not None and issuer_halt.value.get("halted"))
-    return head_entry
-
-
 @router.post(
     "/quorum-clear-halt",
     summary="Clear a durable root quorum disagreement halt after operator investigation",
