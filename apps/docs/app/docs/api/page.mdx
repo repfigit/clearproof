@@ -57,6 +57,7 @@ Protected routes require the configured authentication (`api-key`, `jwt`, or `si
 | `POST /pilot/proof/jobs/{job_id}/cancel`, `/retry` | Cancel owned work or retry within its original deadline and three-claim limit |
 | `POST /pilot/proof/evaluate` | Explained policy evaluation of a current proof |
 | `POST /pilot/proof/authorize` | Consume one authorization after an `ALLOW`, sealing information to the recipient |
+| `POST /pilot/proof/backfill-consumptions` | Admin validates and indexes one page of pre-upgrade transfer consumptions |
 | `POST /pilot/proof/observe` | Record a non-authorizing observation |
 | `POST /pilot/proof/observations/read`, `/list`, `/report` | Read observations and cohort reports |
 | `POST /pilot/events/ingest` | Ingest signed custody, counterparty or chain events |

@@ -60,6 +60,7 @@ from src.api.target_configuration import (
     load_operator_runtimes,
 )
 from src.auth.siwe_auth import SIWEAuth
+from src.chain.wallet_account import WalletAccountRPCError, assert_rpc_chain_id
 from src.services.event_ingestion import validate_provider_authority_bindings
 from src.services.proving_configuration import load_proving_targets
 from src.storage.api_state import PostgresRateLimitStore
@@ -153,13 +154,22 @@ async def lifespan(app: FastAPI):
     except (KeyError, ValueError, TypeError, RuntimeError, OSError, RecursionError) as exc:
         raise RuntimeError("Invalid declarative runtime configuration") from exc
     try:
-        wallet_web3 = build_wallet_web3()
-    except (ValueError, TypeError, RuntimeError) as exc:
-        raise RuntimeError("Invalid wallet ownership RPC configuration") from exc
-    try:
         wallet_ownership_config = WalletOwnershipConfig.optional_from_env()
     except (KeyError, ValueError, TypeError) as exc:
         raise RuntimeError("Invalid wallet ownership configuration") from exc
+    try:
+        wallet_web3 = build_wallet_web3()
+    except (ValueError, TypeError, RuntimeError) as exc:
+        raise RuntimeError("Invalid wallet ownership RPC configuration") from exc
+    if wallet_web3 is not None:
+        if wallet_ownership_config is None:
+            await close_wallet_web3(wallet_web3)
+            raise RuntimeError("Invalid wallet ownership RPC configuration: PILOT_CHAIN_ID is required")
+        try:
+            await assert_rpc_chain_id(wallet_web3, wallet_ownership_config.chain_id)
+        except (WalletAccountRPCError, ValueError) as exc:
+            await close_wallet_web3(wallet_web3)
+            raise RuntimeError("Invalid wallet ownership RPC configuration") from exc
 
     db = None
     app.state.db = None

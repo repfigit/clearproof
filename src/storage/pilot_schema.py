@@ -185,8 +185,10 @@ CHECK (kind IN ('credential','proof','transfer','receipt','event','policy','revo
 # One authorization per transfer per tenant. The nullifier is unique per holder
 # secret and transfer scope, so a subject with two enrolled credentials (two holder
 # secrets) would otherwise obtain two distinct nullifiers -- and two ALLOW receipts --
-# for the same transfer. Existing consumptions predate this table and are not backfilled
-# (their transfer digests live only inside encrypted records).
+# for the same transfer. Because transfer digests live inside encrypted proof records,
+# SQL migration creates the empty table and new authorizations fail closed until
+# TransferConsumptionBackfillService.backfill_page() validates and indexes every
+# pre-upgrade pilot_consumptions row.
 PILOT_TRANSFER_CONSUMPTIONS_MIGRATION = """
 CREATE TABLE IF NOT EXISTS pilot_transfer_consumptions (
     tenant_id TEXT NOT NULL,

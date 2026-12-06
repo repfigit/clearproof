@@ -7,7 +7,7 @@ import time
 from typing import Awaitable, Callable
 
 from src.auth.principal import Principal
-from src.chain.wallet_account import WalletAccountRPCError, is_erc6492_signature
+from src.chain.wallet_account import WalletAccountChainIdError, WalletAccountRPCError, is_erc6492_signature
 from src.protocol.wallet_ownership import (
     ATTESTATION_TTL,
     CHALLENGE_TTL,
@@ -36,6 +36,10 @@ class WalletChallengeLimit(WalletOwnershipError):
 class WalletDelegationReview(WalletOwnershipError):
     """Delegated or malformed-indicator wallet: evidence stays, eligibility pauses."""
 
+    def __init__(self, message: str, *, delegation: dict | None = None):
+        super().__init__(message)
+        self.delegation = dict(delegation) if isinstance(delegation, dict) else None
+
 
 class WalletOwnershipService:
     # Hard, per-tenant daily bound, enforced under the same transaction lock as
@@ -53,6 +57,7 @@ class WalletOwnershipService:
         clock: Callable[[], int] | None = None,
         account_probe: Callable[[str], Awaitable[dict]] | None = None,
         chain_verifier: Callable[..., Awaitable[tuple[bool, str]]] | None = None,
+        chain_id_check: Callable[[], Awaitable[int]] | None = None,
         delegation_recheck_seconds: int = 3600,
     ):
         self.principal = Principal.model_validate(principal)
@@ -71,6 +76,12 @@ class WalletOwnershipService:
         # Optional async callable (address, message, signature) -> (valid, method)
         # for ERC-1271/ERC-6492 smart-account verification.
         self.chain_verifier = chain_verifier
+        probe_chain_check = getattr(account_probe, "check_chain_id", None)
+        self.chain_id_check = (
+            chain_id_check
+            if chain_id_check is not None
+            else (probe_chain_check if callable(probe_chain_check) else None)
+        )
         if type(delegation_recheck_seconds) is not int or delegation_recheck_seconds <= 0:
             raise WalletOwnershipError("Invalid delegation re-check interval")
         self.delegation_recheck_seconds = delegation_recheck_seconds
@@ -161,6 +172,8 @@ class WalletOwnershipService:
             return _delegation_record(False, None, None, checked_at, "delegation check not configured")
         try:
             result = await self.account_probe(address)
+        except WalletAccountChainIdError as exc:
+            raise WalletOwnershipError(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - any probe failure is recorded, never swallowed as "not delegated"
             return _delegation_record(False, None, None, checked_at, f"delegation check failed: {exc}")
         if not isinstance(result, dict) or not isinstance(result.get("delegated"), bool):
@@ -201,13 +214,32 @@ class WalletOwnershipService:
             return "delegation indicator is malformed"
         return None
 
-    async def _recheck_delegation(self, attestation, now: int) -> dict:
-        """Re-run the delegation probe, when stale, outside the tenant advisory lock.
+    @staticmethod
+    def _effective_delegation(attestation, entries: list) -> dict | None:
+        """Recover the authoritative delegation status from log history and initial attestation.
+
+        If a pre-upgrade log appended ``checked=False`` after an earlier checked
+        observation (for example a delegation hold), the most recent ``checked=True``
+        entry remains authoritative until a subsequent checked clean probe succeeds.
+        """
+        for entry in reversed(entries):
+            if isinstance(entry, dict) and entry.get("checked") is True:
+                return dict(entry)
+        initial = getattr(attestation, "delegation", None)
+        if isinstance(initial, dict):
+            if initial.get("checked") is True:
+                return dict(initial)
+            return dict(entries[-1]) if entries else dict(initial)
+        return dict(entries[-1]) if entries else None
+
+    async def _recheck_delegation(self, attestation, now: int, *, force: bool = False) -> dict:
+        """Re-run the delegation probe, when stale or forced, outside the tenant advisory lock.
 
         Reads the current delegation log snapshot in a short transaction, runs
         the RPC probe without holding any database lock, then persists the new
         entry in a short commit transaction with expected_revision CAS.
         """
+        fresh_cached: dict | None = None
         async with self.store.transaction() as tx:
             delegation = getattr(attestation, "delegation", None)
             current = dict(delegation) if isinstance(delegation, dict) else None
@@ -217,9 +249,26 @@ class WalletOwnershipService:
                 current = entries[-1]
             if current is None:
                 return {"delegation": None, "history": entries}
-            if current.get("checked") and now - current.get("checked_at", 0) < self.delegation_recheck_seconds:
-                return {"delegation": current, "history": entries}
+            if (
+                not force
+                and current.get("checked")
+                and now - current.get("checked_at", 0) < self.delegation_recheck_seconds
+            ):
+                fresh_cached = {"delegation": current, "history": entries}
             expected_revision = log_record.revision if log_record else None
+
+        if fresh_cached is not None:
+            if self.chain_id_check is not None:
+                try:
+                    await self.chain_id_check()
+                except WalletAccountChainIdError as exc:
+                    raise WalletOwnershipError(str(exc)) from exc
+                async with self.store.transaction() as tx:
+                    log_record = await tx.read("wallet-delegation-log", attestation.attestation_id)
+                    entries = self._delegation_log_entries(log_record.value if log_record else None)
+                    latest = self._effective_delegation(attestation, entries)
+                    return {"delegation": latest, "history": entries}
+            return fresh_cached
 
         fresh = await self._probe_delegation(attestation.challenge.credential.subject_wallet, now=now)
         fresh_status = self._delegation_status(fresh)
@@ -228,9 +277,23 @@ class WalletOwnershipService:
             log_record = await tx.read("wallet-delegation-log", attestation.attestation_id)
             current_rev = log_record.revision if log_record else None
             entries = self._delegation_log_entries(log_record.value if log_record else None)
+            existing_head = self._effective_delegation(attestation, entries)
+            existing_needs_review = existing_head is not None and self._delegation_review(existing_head) is not None
+            fresh_needs_review = self._delegation_review(fresh_status) is not None
+            # A failed/unchecked probe can never clear an existing delegation review hold.
+            if existing_needs_review and not fresh_status.get("checked"):
+                return {"delegation": existing_head, "history": entries}
             if current_rev != expected_revision and entries:
-                latest = entries[-1]
-                if latest.get("checked") and now - latest.get("checked_at", 0) < self.delegation_recheck_seconds:
+                latest = self._effective_delegation(attestation, entries)
+                latest_needs_review = latest is not None and self._delegation_review(latest) is not None
+                # An overlapping clean observation can never clear a concurrent delegation hold, regardless of TTL.
+                if latest_needs_review and not fresh_needs_review:
+                    return {"delegation": latest, "history": entries}
+                if (
+                    latest.get("checked")
+                    and now - latest.get("checked_at", 0) < self.delegation_recheck_seconds
+                    and (latest_needs_review or not fresh_needs_review)
+                ):
                     return {"delegation": latest, "history": entries}
             entries.append(fresh_status)
             await tx.put(
@@ -248,7 +311,7 @@ class WalletOwnershipService:
             checked_now = self._time(now)
             if not attestation.issued_at <= checked_now < attestation.expires_at:
                 raise WalletOwnershipError("Wallet attestation is outside its validity interval")
-        result = await self._recheck_delegation(attestation, checked_now)
+        result = await self._recheck_delegation(attestation, checked_now, force=True)
         if result["delegation"] is None:
             raise WalletOwnershipError("Delegation check is not configured for this attestation")
         review = self._delegation_review(result["delegation"])
@@ -387,6 +450,14 @@ class WalletOwnershipService:
             raise WalletOwnershipError("Wallet attestation credential changed")
         return attestation, checked_now
 
+    async def _check_delegation_on_tx(self, tx, attestation) -> dict | None:
+        delegation = await self._latest_delegation(tx, attestation)
+        if delegation is not None:
+            review = self._delegation_review(delegation)
+            if review:
+                raise WalletDelegationReview(f"Wallet delegation review required: {review}", delegation=delegation)
+        return delegation
+
     async def _active_outside_lock(self, attestation_id, now):
         async with self.store.transaction() as tx:
             attestation, checked_now = await self._check_active_state(tx, attestation_id, now)
@@ -397,19 +468,23 @@ class WalletOwnershipService:
             if result["delegation"] is not None:
                 review = self._delegation_review(result["delegation"])
                 if review:
-                    raise WalletDelegationReview(f"Wallet delegation review required: {review}")
-            # Re-verify revocation/credential/expiry after releasing the lock.
+                    raise WalletDelegationReview(
+                        f"Wallet delegation review required: {review}",
+                        delegation=self._delegation_status(result["delegation"]),
+                    )
+            # Re-verify revocation/credential/expiry/delegation under the tenant lock.
             async with self.store.transaction() as tx:
                 attestation, _ = await self._check_active_state(tx, attestation_id, now)
+                await self._check_delegation_on_tx(tx, attestation)
         return attestation
 
     async def _latest_delegation(self, tx, attestation) -> dict | None:
-        """Return the most recent delegation status (re-check log if present, else initial)."""
+        """Return the authoritative delegation status (most recent checked entry if any)."""
         if not isinstance(attestation, WalletAttestationV2):
             return None
         log = await tx.get("wallet-delegation-log", attestation.attestation_id)
         entries = self._delegation_log_entries(log)
-        return dict(entries[-1]) if entries else dict(attestation.delegation)
+        return self._effective_delegation(attestation, entries)
 
     async def status(self, attestation_id: str, *, now: int | None = None) -> dict:
         async with self.store.transaction() as tx:
@@ -417,11 +492,17 @@ class WalletOwnershipService:
         # Eligibility errors do not become a successful verification flag.
         try:
             await self._active_outside_lock(attestation_id, now)
+            async with self.store.transaction() as tx:
+                attestation, _ = await self._check_active_state(tx, attestation_id, now)
+                delegation = await self._check_delegation_on_tx(tx, attestation)
             active, reason = True, None
+        except WalletDelegationReview as exc:
+            active, reason = False, str(exc)
+            delegation = exc.delegation
         except (WalletOwnershipError, EnrollmentIneligible) as exc:
             active, reason = False, str(exc)
-        async with self.store.transaction() as tx:
-            delegation = await self._latest_delegation(tx, attestation)
+            async with self.store.transaction() as tx:
+                delegation = await self._latest_delegation(tx, attestation)
         return {
             "attestation_id": attestation_id,
             "wallet_ownership_verified": active,
@@ -475,6 +556,7 @@ class WalletOwnershipService:
         attestation = await self._active_outside_lock(attestation_id, now)
         async with self.store.transaction() as tx:
             attestation, _ = await self._check_active_state(tx, attestation_id, now)
+            await self._check_delegation_on_tx(tx, attestation)
             extension = WalletCredentialExtension(
                 credential_commitment=attestation.challenge.credential.commitment,
                 attestation_digest=attestation.digest_scalar,

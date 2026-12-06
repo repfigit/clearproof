@@ -78,7 +78,9 @@ def reconstruct_history_statement(bundle, verifier, trust: HistoryStatementTrust
             raise ValueError("Expected exact captured source record")
         rec_kind, value = found[0]
         raw_json = json.dumps(value)
-        if rec_kind == "root-quorum":
+        if rec_kind == "root-quorum" or (
+            isinstance(value, dict) and value.get("schema_version") == "clearproof-root-quorum-v1"
+        ):
             return QuorumAttestedRoot.model_validate_json(raw_json)
         return SignedRootSnapshot.model_validate_json(raw_json)
 

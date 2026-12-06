@@ -14,11 +14,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
-from psycopg.errors import UniqueViolation
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from psycopg.rows import dict_row
 
 from src.auth.principal import Principal
-from src.protocol.canonical import record_digest
+from src.protocol.canonical import canonical_bytes, record_digest
+from src.protocol.root_quorum import QuorumAttestedRoot
+from src.protocol.root_snapshot import root_scope_id
 from src.storage.database import Database
 from src.storage.pilot_cipher import RecordCipher
 from src.storage.pilot_kinds import MUTABLE_PILOT_RECORD_KINDS, WRITE_ROLES
@@ -46,6 +48,10 @@ class RecordConflict(Exception):
 
 class ReplayConflict(Exception):
     """Authorization nullifier is already consumed in this tenant."""
+
+
+class TransferConsumptionIndexIncomplete(ValueError):
+    """Pre-upgrade consumptions lack transfer-digest backfill; new authorizations fail closed."""
 
 
 @dataclass(frozen=True)
@@ -277,6 +283,77 @@ class PilotTransaction:
         )
         return revision
 
+    async def adopt_quorum_head(
+        self,
+        record_id: str,
+        value: dict,
+        *,
+        legacy_kind: str,
+        legacy_record_id: str,
+        revision: int,
+    ) -> int:
+        """Create the first canonical ``root-quorum`` head as the direct successor of a legacy quorum head."""
+        self._check_open()
+        self._principal.require(_WRITE_ROLES["root-quorum"])
+        _identifier(record_id)
+        if legacy_kind not in ("sanctions-root", "issuer-root", "issuance-root"):
+            raise ValueError("Invalid legacy quorum root kind")
+        _identifier(legacy_record_id)
+        expected_id = record_digest("clearproof/root-quorum-head/v1", {"kind": legacy_kind, "scope": legacy_record_id})
+        if record_id != expected_id:
+            raise ValueError("Canonical quorum head ID does not match legacy scope")
+        if type(revision) is not int or not 2 <= revision <= 2**53 - 1:
+            raise ValueError("Adopted quorum head revision must be at least two")
+        if await self._row("root-quorum", record_id) is not None:
+            raise RecordConflict("Canonical quorum head already exists")
+        legacy = await self._row(legacy_kind, legacy_record_id)
+        if legacy is None or revision != legacy["revision"] + 1:
+            raise RecordConflict("Adopted quorum head must extend the retained legacy revision")
+        legacy_value = self._cipher.open(self._principal.tenant_id, legacy_kind, legacy_record_id, legacy)
+        if not isinstance(legacy_value, dict) or legacy_value.get("schema_version") != "clearproof-root-quorum-v1":
+            raise RecordConflict("Legacy record is not a quorum-attested root")
+        try:
+            legacy_bundle = QuorumAttestedRoot.model_validate_json(canonical_bytes(legacy_value))
+            new_bundle = QuorumAttestedRoot.model_validate_json(canonical_bytes(value))
+        except (ValueError, TypeError):
+            raise RecordConflict("Adopted or legacy quorum root payload is invalid") from None
+        legacy_snap = legacy_bundle.snapshot
+        new_snap = new_bundle.snapshot
+        if (
+            legacy_snap.tenant_id != self._principal.tenant_id
+            or legacy_snap.kind != legacy_kind
+            or legacy_snap.revision != legacy["revision"]
+            or root_scope_id(legacy_snap) != legacy_record_id
+            or new_snap.tenant_id != self._principal.tenant_id
+            or new_snap.kind != legacy_kind
+            or root_scope_id(new_snap) != legacy_record_id
+            or new_snap.revision != revision
+            or new_snap.previous_digest != legacy_snap.digest
+            or new_snap.issued_at < legacy_snap.issued_at
+            or new_snap.chain_id != legacy_snap.chain_id
+            or new_snap.registry_address != legacy_snap.registry_address
+            or new_snap.tree_depth != legacy_snap.tree_depth
+            or new_snap.issuer_did != legacy_snap.issuer_did
+        ):
+            raise RecordConflict("Adopted quorum head payload does not extend legacy root")
+        sealed = self._cipher.seal(self._principal.tenant_id, "root-quorum", record_id, revision, value)
+        await self._conn.execute(
+            """INSERT INTO pilot_records
+            (tenant_id,kind,record_id,revision,key_id,content_tag,nonce,ciphertext)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                self._principal.tenant_id,
+                "root-quorum",
+                record_id,
+                revision,
+                sealed["key_id"],
+                sealed["content_tag"],
+                sealed["nonce"],
+                sealed["ciphertext"],
+            ),
+        )
+        return revision
+
     async def index_enrollment(self, record_id: str, scope_digest: str) -> None:
         self._check_open()
         self._principal.require("credential:issue")
@@ -437,6 +514,76 @@ class PilotTransaction:
         except UniqueViolation:
             raise RecordConflict("Event identity or source sequence already exists") from None
 
+    async def _has_unindexed_consumptions(self) -> bool:
+        row = await (
+            await self._conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM pilot_consumptions c WHERE c.tenant_id=%s "
+                "AND NOT EXISTS (SELECT 1 FROM pilot_transfer_consumptions t "
+                "WHERE t.tenant_id=c.tenant_id AND t.nullifier=c.nullifier))",
+                (self._principal.tenant_id,),
+            )
+        ).fetchone()
+        return row != (False,)
+
+    async def check_transfer_consumption_index(self) -> None:
+        self._check_open()
+        self._principal.require("proof:inspect")
+        if await self._has_unindexed_consumptions():
+            raise TransferConsumptionIndexIncomplete(
+                "Transfer consumption replay index is incomplete; validated backfill is required"
+            )
+
+    async def unindexed_consumptions(self, *, after: str | None = None, limit: int = 64) -> list[tuple[str, str]]:
+        self._check_open()
+        self._principal.require("tenant:admin")
+        self._principal.require("evidence:decrypt")
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 65
+            or (after is not None and (type(after) is not str or not re.fullmatch(r"[0-9a-f]{64}", after)))
+        ):
+            raise ValueError("Invalid transfer consumption backfill page")
+        rows = await (
+            await self._conn.execute(
+                "SELECT c.nullifier, c.proof_id FROM pilot_consumptions c "
+                'WHERE c.tenant_id=%s AND c.nullifier COLLATE "C" > %s COLLATE "C" '
+                "AND NOT EXISTS (SELECT 1 FROM pilot_transfer_consumptions t "
+                "WHERE t.tenant_id=c.tenant_id AND t.nullifier=c.nullifier) "
+                'ORDER BY c.nullifier COLLATE "C" LIMIT %s',
+                (self._principal.tenant_id, after or "", limit),
+            )
+        ).fetchall()
+        return [(row[0], row[1]) for row in rows]
+
+    async def index_transfer_consumption(self, nullifier: str, transfer_digest: str) -> bool:
+        self._check_open()
+        self._principal.require("tenant:admin")
+        self._principal.require("evidence:decrypt")
+        if type(nullifier) is not str or not re.fullmatch(r"[0-9a-f]{64}", nullifier):
+            raise ValueError("Expected canonical 32-byte nullifier")
+        _check_transfer_digest(transfer_digest)
+        existing = await (
+            await self._conn.execute(
+                "SELECT transfer_digest FROM pilot_transfer_consumptions WHERE tenant_id=%s AND nullifier=%s",
+                (self._principal.tenant_id, nullifier),
+            )
+        ).fetchone()
+        if existing is not None:
+            if existing[0] != transfer_digest:
+                raise RecordConflict("Transfer consumption index mismatch for nullifier")
+            return False
+        try:
+            result = await self._conn.execute(
+                """INSERT INTO pilot_transfer_consumptions (tenant_id,transfer_digest,nullifier)
+                VALUES (%s,%s,%s) ON CONFLICT (tenant_id,transfer_digest) DO NOTHING RETURNING transfer_digest""",
+                (self._principal.tenant_id, transfer_digest, nullifier),
+            )
+        except ForeignKeyViolation:
+            raise RecordConflict("Consumption record does not exist for nullifier") from None
+        if await result.fetchone() is None:
+            raise ReplayConflict("Pre-upgrade duplicate transfer authorization detected during backfill")
+        return True
+
     async def consume(self, nullifier: str, proof_id: str, *, transfer_digest: str) -> None:
         """Spend ``nullifier`` and claim ``transfer_digest``; each may be used once per tenant."""
         self._check_open()
@@ -445,26 +592,31 @@ class PilotTransaction:
         if type(nullifier) is not str or not re.fullmatch(r"[0-9a-f]{64}", nullifier):
             raise ValueError("Expected canonical 32-byte nullifier")
         _check_transfer_digest(transfer_digest)
-        result = await self._conn.execute(
-            """INSERT INTO pilot_consumptions (tenant_id,nullifier,proof_id)
-            VALUES (%s,%s,%s) ON CONFLICT (tenant_id,nullifier) DO NOTHING RETURNING nullifier""",
-            (self._principal.tenant_id, nullifier, proof_id),
-        )
-        if await result.fetchone() is None:
-            raise ReplayConflict("Authorization is already consumed")
-        result = await self._conn.execute(
-            """INSERT INTO pilot_transfer_consumptions (tenant_id,transfer_digest,nullifier)
-            VALUES (%s,%s,%s) ON CONFLICT (tenant_id,transfer_digest) DO NOTHING RETURNING transfer_digest""",
-            (self._principal.tenant_id, transfer_digest, nullifier),
-        )
-        if await result.fetchone() is None:
-            # Raising aborts the enclosing transaction, so the nullifier insert above is rolled back.
-            raise ReplayConflict("Transfer is already authorized")
+        if await self._has_unindexed_consumptions():
+            raise TransferConsumptionIndexIncomplete(
+                "Transfer consumption replay index is incomplete; validated backfill is required"
+            )
+        async with self._conn.transaction():
+            result = await self._conn.execute(
+                """INSERT INTO pilot_consumptions (tenant_id,nullifier,proof_id)
+                VALUES (%s,%s,%s) ON CONFLICT (tenant_id,nullifier) DO NOTHING RETURNING nullifier""",
+                (self._principal.tenant_id, nullifier, proof_id),
+            )
+            if await result.fetchone() is None:
+                raise ReplayConflict("Authorization is already consumed")
+            result = await self._conn.execute(
+                """INSERT INTO pilot_transfer_consumptions (tenant_id,transfer_digest,nullifier)
+                VALUES (%s,%s,%s) ON CONFLICT (tenant_id,transfer_digest) DO NOTHING RETURNING transfer_digest""",
+                (self._principal.tenant_id, transfer_digest, nullifier),
+            )
+            if await result.fetchone() is None:
+                raise ReplayConflict("Transfer is already authorized")
 
     async def is_transfer_authorized(self, transfer_digest: str) -> bool:
         self._check_open()
         self._principal.require("proof:inspect")
         _check_transfer_digest(transfer_digest)
+        await self.check_transfer_consumption_index()
         result = await self._conn.execute(
             "SELECT 1 FROM pilot_transfer_consumptions WHERE tenant_id=%s AND transfer_digest=%s",
             (self._principal.tenant_id, transfer_digest),

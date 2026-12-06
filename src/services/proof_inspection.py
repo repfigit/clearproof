@@ -18,7 +18,7 @@ from src.prover.pilot_verifier import PairingInspection, PilotPairingVerifier, p
 from src.services.enrollment import load_unrevoked_enrollment
 from src.services.fact_evidence import load_current_facts
 from src.services.policy_activation import activation_scope, load_active_policy
-from src.services.quorum_roots import QUORUM_HALT_KIND, quorum_halt_record_id, root_record_locator
+from src.services.quorum_roots import QUORUM_HALT_KIND, quorum_halt_record_id, resolve_root_head
 from src.storage.database import Database
 from src.storage.pilot import PilotStore, PilotTransaction
 from src.storage.pilot_cipher import RecordCipher
@@ -118,8 +118,7 @@ class ProofInspectionService:
                 halt = await tx.read(QUORUM_HALT_KIND, hid)
                 if halt is not None and halt.value.get("halted"):
                     raise RootTrustError("Root quorum is halted after operator disagreement")
-            record_kind, record_id = root_record_locator(approval)
-            head = await tx.read(record_kind, record_id)
+            _record_kind, _record_id, head = await resolve_root_head(tx, approval)
             if head is None:
                 raise RootTrustError("Current root is not retained in this tenant")
             if isinstance(approval, QuorumAttestedRoot):

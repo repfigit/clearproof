@@ -51,29 +51,34 @@ def wallet_chain(w3_module):
     return build_wallet_web3(w3_module=w3_module)
 
 
-def account_probe(request: Optional[Request] = None):
+def account_probe(request: Optional[Request] = None, *, expected_chain_id: Optional[int] = None):
     """Delegation probe using the managed ``app.state.wallet_web3`` client, or None.
 
     The probe runs eth_getCode per address and classifies the EIP-7702
     delegation indicator. Unconfigured is a supported deployment posture:
     attestation records record the check as not performed instead of guessing.
     """
-    from src.chain.wallet_account import account_code, delegation_indicator
+    from src.chain.wallet_account import account_code, assert_rpc_chain_id, delegation_indicator
 
     w3 = get_wallet_web3(request)
     if w3 is None:
         return None
+    chain_id = get_wallet_ownership_config(request).chain_id if expected_chain_id is None else expected_chain_id
 
     async def probe(address: str) -> dict:
-        code = await account_code(w3, address)
+        code = await account_code(w3, address, expected_chain_id=chain_id)
         result = delegation_indicator(code)
         result["has_code"] = len(code) > 2
         return result
 
+    async def check_chain_id() -> int:
+        return await assert_rpc_chain_id(w3, chain_id)
+
+    probe.check_chain_id = check_chain_id
     return probe
 
 
-def chain_verifier(request: Optional[Request] = None):
+def chain_verifier(request: Optional[Request] = None, *, expected_chain_id: Optional[int] = None):
     """ERC-1271/ERC-6492 verifier using the managed ``app.state.wallet_web3`` client, or None."""
     from eth_account.messages import defunct_hash_message
 
@@ -82,12 +87,13 @@ def chain_verifier(request: Optional[Request] = None):
     w3 = get_wallet_web3(request)
     if w3 is None:
         return None
+    chain_id = get_wallet_ownership_config(request).chain_id if expected_chain_id is None else expected_chain_id
 
     async def verify(address: str, message: str, signature: str) -> tuple[bool, str]:
         # Smart wallets sign the SIWE message as personal_sign; ERC-1271
         # validators therefore receive the EIP-191 prehash of that message.
         digest = defunct_hash_message(text=message)
-        return await verify_on_chain(w3, address, digest, signature)
+        return await verify_on_chain(w3, address, digest, signature, expected_chain_id=chain_id)
 
     return verify
 
@@ -104,8 +110,8 @@ def wallet_service(request: Request, principal: Principal = Depends(TenantPrinci
             principal,
             chain_id=config.chain_id,
             registry_address=config.registry_address,
-            account_probe=account_probe(request),
-            chain_verifier=chain_verifier(request),
+            account_probe=account_probe(request, expected_chain_id=config.chain_id),
+            chain_verifier=chain_verifier(request, expected_chain_id=config.chain_id),
             delegation_recheck_seconds=config.delegation_recheck_seconds,
         )
     except (KeyError, ValueError, RuntimeError) as exc:

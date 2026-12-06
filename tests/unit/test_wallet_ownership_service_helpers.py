@@ -332,12 +332,15 @@ async def test_active_delegation_review_and_public_helpers(wallet_enrollment, ch
     with pytest.raises(WalletDelegationReview, match="delegation review required"):
         await service._active_outside_lock(attestation.attestation_id, 1250)
 
+    attestation_clean = _v2_attestation(challenge_v2)
+    storage[("wallet-attestation", attestation_clean.attestation_id)] = attestation_clean.model_dump(mode="json")
+    storage.pop(("wallet-delegation-log", attestation_clean.attestation_id), None)
     with patch.object(
         service,
         "_recheck_delegation",
         AsyncMock(return_value={"delegation": None, "history": []}),
     ):
-        assert await service._active_outside_lock(attestation.attestation_id, 1250) == attestation
+        assert await service._active_outside_lock(attestation_clean.attestation_id, 1250) == attestation_clean
 
     attestation_safe = _v2_attestation(challenge_v2, method="erc-1271", signature="0x" + "ab" * 120)
     storage[("wallet-attestation", attestation_safe.attestation_id)] = attestation_safe.model_dump(mode="json")
