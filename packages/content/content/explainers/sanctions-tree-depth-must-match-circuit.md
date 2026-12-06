@@ -32,7 +32,7 @@ depth so the pipeline cannot drift again.
 ## The circuit fixes the path length at compile time
 
 The legacy 16-signal circuit is
-[`circuits/compliance.circom`](https://github.com/repfigit/clearproof/blob/main/circuits/compliance.circom),
+[`circuits/compliance.circom`](https://github.com/repfigit/clearproof/blob/765fa7a/circuits/compliance.circom),
 whose main declaration instantiates `ComplianceProof(20, 10)` — a 20-level
 sanctions tree and a 10-level issuer tree. Those depths are Circom template
 parameters: they are baked into the compiled circuit, the proving key, and the
@@ -88,7 +88,7 @@ legacy tree at circuit depth 20", merged as commit `46ebfe3`) passed `--depth
   list grows.
 
 The script's companion module
-[`src/registry/merkle_depth.py`](https://github.com/repfigit/clearproof/blob/main/src/registry/merkle_depth.py)
+[`src/registry/merkle_depth.py`](https://github.com/repfigit/clearproof/blob/765fa7a/src/registry/merkle_depth.py)
 does the actual work: `extend_depth()` re-extends a naturally sized tree to the
 target depth by appending zero leaves and hashing them up through the missing
 levels (exactly how a padded tree is built), and a natural depth that already

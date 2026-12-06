@@ -16,12 +16,14 @@ canonical: /explainers/bls-verifier-edge-cases
 templateVersion: explainer-v1
 ---
 
+> **Update (December 2026):** the legacy 16-signal profile has since been retired and removed, and the BLS12-381 benchmark verifier from ADR 0002 (`packages/contracts/contracts/bench/Groth16VerifierBLS.sol`), its generator `scripts/generate_verifier_bls.mjs` and its bench test were removed with it. The links below point at their last `main` revision. The equivalent edge-case checks — public signals strictly below the scalar-field order (`PublicSignalExceedsScalarField`), points at infinity (`ProofPointAtInfinity`) and non-canonical point encodings (`ProofPointNotCanonical`) — are carried by the current pilot BLS12-381 verifier [`PilotGroth16VerifierBLS.sol`](https://github.com/repfigit/clearproof/blob/main/packages/contracts/contracts/PilotGroth16VerifierBLS.sol), routed through `PilotVerifierRouter`. The text below is kept as written for its source commit.
+
 An on-chain Groth16 verifier does one thing: it calls the pairing precompile and
 checks that the proof's elliptic-curve equation holds. If the equation holds,
 the verifier returns true. That sounds like the whole story, but it is not.
 The equation can hold for inputs that are not valid encodings of a proof at
 all — and when that happens, the verifier accepts something it should reject.
-The [BLS12-381 benchmark verifier](https://github.com/repfigit/clearproof/blob/main/scripts/generate_verifier_bls.mjs)
+The [BLS12-381 benchmark verifier](https://github.com/repfigit/clearproof/blob/765fa7a/scripts/generate_verifier_bls.mjs)
 shipped with [ADR 0002](https://github.com/repfigit/clearproof/blob/main/docs/adr/0002-bls12381-migration.md)
 had exactly three such gaps, and PR #113 closed all of them in October 2026.
 
@@ -42,7 +44,7 @@ what those bindings claim. The generated verifier now reverts with
 the MSM is called:
 
 - every signal is checked against the scalar-field constant in the contract,
-- and the [benchmark test](https://github.com/repfigit/clearproof/blob/main/packages/contracts/test/Groth16VerifierBLS.bench.ts)
+- and the [benchmark test](https://github.com/repfigit/clearproof/blob/765fa7a/packages/contracts/test/Groth16VerifierBLS.bench.ts)
   covers the s + r alias directly, not just an arbitrary out-of-field value.
 
 ## Infinity: a point that is "valid" and proves nothing
@@ -72,7 +74,7 @@ A, and a tampered proof.
 ## What this fix is — and is not
 
 Honest scope matters more than a tidy story. This hardening applies to the
-[ADR 0002 BLS12-381 benchmark verifier](https://github.com/repfigit/clearproof/blob/main/packages/contracts/contracts/bench/Groth16VerifierBLS.sol)
+[ADR 0002 BLS12-381 benchmark verifier](https://github.com/repfigit/clearproof/blob/765fa7a/packages/contracts/contracts/bench/Groth16VerifierBLS.sol)
 under `packages/contracts/contracts/bench/`, which runs on the EIP-2537
 precompiles and is used for gas measurement against the production BN254
 verifier. The [CHANGELOG](https://github.com/repfigit/clearproof/blob/main/CHANGELOG.md)

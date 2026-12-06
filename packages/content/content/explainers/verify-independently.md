@@ -59,7 +59,7 @@ review flag.
 Clearproof's verifier handles this explicitly rather than leaving it to the
 caller: `verifyProof` returns `valid = proofValid && thresholdsBound`, where
 `thresholdsBound` checks the submitted thresholds against the jurisdiction
-table in [`packages/proof/src/thresholds.ts`](https://github.com/repfigit/clearproof/blob/main/packages/proof/src/thresholds.ts).
+table in [`packages/proof/src/thresholds.ts`](https://github.com/repfigit/clearproof/blob/765fa7a/packages/proof/src/thresholds.ts).
 That module's own comment is the design rationale: these thresholds are a
 *consensus parameter*, not a local preference — if the table disagrees with the
 Python SDK or the on-chain `ComplianceRegistry`, proofs will verify in one
