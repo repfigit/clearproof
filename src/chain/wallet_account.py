@@ -85,7 +85,6 @@ magic value or revert — maps to a boolean result. ``eth_call`` reverts
 *invalidity*, not RPC failure.
 """
 
-from collections.abc import Callable
 from typing import Any
 
 from eth_abi import decode as abi_decode
@@ -153,6 +152,84 @@ _ERC6492_DEPLOYLESS_BYTECODE = bytes.fromhex(
     "815260406020820152600082518060408401526103c081606085016020870161024f565b60"
     "1f01601f1916919091016060019392505050565b805160208083015191908110156103f657"
     "6000198160200360031b1b821691505b5091905056fe"
+)
+
+# Apache-2.0 deployless chain-bound probes (Solidity 0.8.24, optimizer runs=200,
+# evmVersion=paris, metadata.bytecodeHash=none). Each executes block.chainid
+# inside the SAME EVM eth_call frame as target.code / isValidSignature / factory
+# deploy so no RPC gateway or load balancer can split chain identity from state.
+#
+# ChainBoundCodeProbe(address target) -> abi.encode(uint256 chainId, bytes code)
+_CHAIN_BOUND_CODE_PROBE_BYTECODE = bytes.fromhex(
+    "608060405234801561001057600080fd5b5060405161010a38038061010a83398101604081"
+    "905261002f91610082565b600046826001600160a01b0316803b8060200160405190810160"
+    "40528181526000908060200190933c6040516020016100699291906100b2565b6040516020"
+    "818303038152906040529050805160208201f35b60006020828403121561009457600080fd"
+    "5b81516001600160a01b03811681146100ab57600080fd5b9392505050565b828152600060"
+    "2060406020840152835180604085015260005b818110156100e75785810183015185820160"
+    "60015282016100cb565b506000606082860101526060601f19601f83011685010192505050"
+    "939250505056fe"
+)
+
+# ChainBoundERC1271Probe(address signer, bytes32 hash, bytes signature)
+#   -> abi.encode(uint256 chainId, bool hasCode, bool valid)
+_CHAIN_BOUND_ERC1271_PROBE_BYTECODE = bytes.fromhex(
+    "608060405234801561001057600080fd5b5060405161030c38038061030c83398101604081"
+    "905261002f916101b7565b60006001600160a01b0384161580159061005357506000846001"
+    "600160a01b03163b115b90506000818015610065575060008351115b156101425760008086"
+    "6001600160a01b0316631626ba7e60e01b878760405160240161009292919061028e565b60"
+    "408051601f198184030181529181526020820180516001600160e01b03166001600160e01b"
+    "03199094169390931790925290516100d091906102c8565b600060405180830381855afa91"
+    "50503d806000811461010b576040519150601f19603f3d011682016040523d82523d600060"
+    "2084013e610110565b606091505b5091509150818015610123575080516020145b80156101"
+    "3d5750630b135d3f60e11b61013b826102e4565b145b925050505b60408051466020820152"
+    "83151591810191909152811515606082015260009060800160405160208183030381529060"
+    "40529050805160208201f35b634e487b7160e01b600052604160045260246000fd5b60005b"
+    "838110156101ae578181015183820152602001610196565b50506000910152565b60008060"
+    "00606084860312156101cc57600080fd5b83516001600160a01b03811681146101e3576000"
+    "80fd5b6020850151604086015191945092506001600160401b038082111561020757600080"
+    "fd5b818601915086601f83011261021b57600080fd5b81518181111561022d5761022d6101"
+    "7d565b604051601f8201601f19908116603f01168101908382118183101715610255576102"
+    "5561017d565b8160405282815289602084870101111561026e57600080fd5b61027f836020"
+    "830160208801610193565b80955050505050509250925092565b8281526040602082015260"
+    "0082518060408401526102b3816060850160208701610193565b601f01601f191691909101"
+    "6060019392505050565b600082516102da818460208701610193565b919091019291505056"
+    "5b80516020808301519190811015610305576000198160200360031b1b821691505b509190"
+    "5056fe"
+)
+
+# ChainBoundERC6492Probe(address signer, bytes32 hash, address factory, bytes factoryCalldata, bytes innerSignature)
+#   -> abi.encode(uint256 chainId, bool valid)
+_CHAIN_BOUND_ERC6492_PROBE_BYTECODE = bytes.fromhex(
+    "608060405234801561001057600080fd5b5060405161042c38038061042c83398101604081"
+    "905261002f9161031f565b60006001600160a01b0386161580159061004a57506000825111"
+    "5b1561013457856001600160a01b03163b600003610126576001600160a01b038416158015"
+    "9061008357506000846001600160a01b03163b115b8015610090575060008351115b156101"
+    "21576000846001600160a01b0316846040516100af91906103ae565b600060405180830381"
+    "6000865af19150503d80600081146100ec576040519150601f19603f3d011682016040523d"
+    "82523d6000602084013e6100f1565b606091505b5050905080801561010c57506000876001"
+    "600160a01b03163b115b1561011f5761011c87878561016d565b91505b505b610134565b61"
+    "013186868461016d565b90505b600046826040516020016101549291909182521515602082"
+    "015260400190565b6040516020818303038152906040529050805160208201f35b60008060"
+    "00856001600160a01b0316631626ba7e60e01b86866040516024016101979291906103ca56"
+    "5b60408051601f198184030181529181526020820180516001600160e01b03166001600160"
+    "e01b03199094169390931790925290516101d591906103ae565b600060405180830381855a"
+    "fa9150503d8060008114610210576040519150601f19603f3d011682016040523d82523d60"
+    "00602084013e610215565b606091505b5091509150818015610228575080516020145b8015"
+    "6102425750630b135d3f60e11b61024082610404565b145b9695505050505050565b805160"
+    "01600160a01b038116811461026357600080fd5b919050565b634e487b7160e01b60005260"
+    "4160045260246000fd5b60005b83811015610299578181015183820152602001610281565b"
+    "50506000910152565b600082601f8301126102b357600080fd5b81516001600160401b0380"
+    "8211156102cd576102cd610268565b604051601f8301601f19908116603f01168101908282"
+    "1181831017156102f5576102f5610268565b8160405283815286602085880101111561030e"
+    "57600080fd5b61024284602083016020890161027e565b600080600080600060a086880312"
+    "1561033757600080fd5b6103408661024c565b945060208601519350610355604087016102"
+    "4c565b60608701519093506001600160401b038082111561037257600080fd5b61037e8983"
+    "8a016102a2565b9350608088015191508082111561039457600080fd5b506103a188828901"
+    "6102a2565b9150509295509295909350565b600082516103c081846020870161027e565b91"
+    "90910192915050565b82815260406020820152600082518060408401526103ef8160608501"
+    "6020870161027e565b601f01601f1916919091016060019392505050565b80516020808301"
+    "519190811015610425576000198160200360031b1b821691505b5091905056fe"
 )
 
 
@@ -233,68 +310,48 @@ async def assert_rpc_chain_id(w3: Any, expected_chain_id: int) -> int:
     return _check_chain_id_value(actual, expected_chain_id)
 
 
-async def _run_chain_bound_rpc(
+async def _call_chain_bound_probe(
     w3: Any,
+    initcode: bytes,
     expected_chain_id: int,
+    output_types: list[str],
     *,
-    build_op: Callable[[Any], Any],
-    call_error_label: str,
-    revert_is_none: bool = False,
-) -> Any:
-    """Bind ``eth_getCode`` / ``eth_call`` to ``expected_chain_id`` against mid-call chain switches.
+    label: str,
+) -> tuple[Any, ...]:
+    """Execute one deployless ``eth_call`` returning ``(block.chainid, ...)`` atomically.
 
-    Uses a single JSON-RPC batch ``[eth_chainId, op]`` when ``w3`` supports
-    ``batch_requests()`` so both RPC methods share one upstream HTTP request;
-    otherwise brackets ``op`` with pre- and post-call ``eth_chainId`` checks.
+    Because ``CHAINID`` and state inspection execute in the same EVM frame, an
+    RPC gateway cannot split chain identity from account code or signature checks.
+    Any call or decoding failure raises :class:`WalletAccountChainIdError` (never
+    falling back to an EOA path); a wrong chain raises :class:`WalletAccountChainMismatchError`.
     """
     _validate_expected_chain_id(expected_chain_id)
-    if callable(getattr(w3, "batch_requests", None)):
-        try:
-            async with w3.batch_requests() as batch:
-                batch.add(w3.eth.chain_id)
-                batch.add(build_op(w3))
-                responses = await batch.async_execute()
-        except (ContractLogicError, Web3RPCError) as exc:
-            await assert_rpc_chain_id(w3, expected_chain_id)
-            if revert_is_none:
-                return None
-            raise WalletAccountRPCError(f"{call_error_label}: {exc}") from exc
-        except Exception as exc:  # transport/RPC failure — fail closed
-            raise WalletAccountChainIdError(f"Chain-bound RPC batch failed ({call_error_label}): {exc}") from exc
-        if not isinstance(responses, list) or len(responses) != 2:
-            raise WalletAccountChainIdError(f"Malformed chain-bound RPC batch response ({call_error_label})")
-        _check_chain_id_value(responses[0], expected_chain_id)
-        return responses[1]
-
-    await assert_rpc_chain_id(w3, expected_chain_id)
+    tx: dict = {"data": "0x" + initcode.hex()}
     try:
-        raw = await build_op(w3)
-    except (ContractLogicError, Web3RPCError) as exc:
-        if revert_is_none:
-            await assert_rpc_chain_id(w3, expected_chain_id)
-            return None
-        raise WalletAccountRPCError(f"{call_error_label}: {exc}") from exc
-    except Exception as exc:  # transport/RPC failure — fail closed
-        raise WalletAccountRPCError(f"{call_error_label}: {exc}") from exc
-    await assert_rpc_chain_id(w3, expected_chain_id)
-    return raw
+        raw = await w3.eth.call(tx)
+    except Exception as exc:  # transport/RPC/revert failure — chain identity unverified
+        raise WalletAccountChainIdError(f"Chain-bound {label} eth_call failed: {exc}") from exc
+    try:
+        decoded = abi_decode(output_types, bytes(raw))
+    except (DecodingError, ValueError) as exc:
+        raise WalletAccountChainIdError(f"Malformed chain-bound {label} response: {exc}") from exc
+    _check_chain_id_value(decoded[0], expected_chain_id)
+    return decoded[1:]
 
 
 async def account_code(w3: Any, address: str, *, expected_chain_id: int | None = None) -> str:
-    """Return the account's code via ``eth_getCode`` as lowercase hex.
+    """Return the account's code as lowercase hex, atomically bound to ``expected_chain_id`` when set.
 
     ``"0x"`` is returned for an EOA or any account with empty code.
     Raises :class:`WalletAccountRPCError` on RPC/transport failure or chain mismatch.
     """
     normalized = _normalize_address(address)
     if expected_chain_id is not None:
-        raw = await _run_chain_bound_rpc(
-            w3,
-            expected_chain_id,
-            build_op=lambda client: client.eth.get_code(normalized),
-            call_error_label=f"eth_getCode failed for {normalized}",
+        initcode = _CHAIN_BOUND_CODE_PROBE_BYTECODE + abi_encode(["address"], [normalized])
+        (code_bytes,) = await _call_chain_bound_probe(
+            w3, initcode, expected_chain_id, ["uint256", "bytes"], label=f"code probe for {normalized}"
         )
-        return "0x" + bytes(raw).hex()
+        return "0x" + bytes(code_bytes).hex()
     try:
         raw = await w3.eth.get_code(normalized)
     except Exception as exc:  # transport/RPC failure — fail closed
@@ -407,20 +464,9 @@ def _is_magic_value(raw: bytes) -> bool:
     return raw == _MAGIC_VALUE_BYTES
 
 
-async def _call_is_valid_signature(
-    w3: Any, target: str, call_data: str, *, expected_chain_id: int | None = None
-) -> bool:
+async def _call_is_valid_signature(w3: Any, target: str, call_data: str) -> bool:
     """Run the ERC-1271 call; map reverts to invalid, transport errors to raise."""
     tx: dict = {"to": target, "data": "0x" + call_data}
-    if expected_chain_id is not None:
-        raw = await _run_chain_bound_rpc(
-            w3,
-            expected_chain_id,
-            build_op=lambda client: client.eth.call(tx),
-            call_error_label=f"eth_call isValidSignature failed for {target}",
-            revert_is_none=True,
-        )
-        return False if raw is None else _is_magic_value(bytes(raw))
     try:
         raw = await w3.eth.call(tx)
     except (ContractLogicError, Web3RPCError):
@@ -442,16 +488,16 @@ async def _call_erc6492_validator(
     expected_chain_id: int | None = None,
 ) -> bool:
     """Run the deployless ERC-6492 eth_call without state_override."""
-    tx: dict = {"data": _encode_erc6492_deployless_call(signer, digest, factory, factory_calldata, inner_signature)}
     if expected_chain_id is not None:
-        raw = await _run_chain_bound_rpc(
-            w3,
-            expected_chain_id,
-            build_op=lambda client: client.eth.call(tx),
-            call_error_label=f"eth_call ERC-6492 validation failed for {signer}",
-            revert_is_none=True,
+        initcode = _CHAIN_BOUND_ERC6492_PROBE_BYTECODE + abi_encode(
+            ["address", "bytes32", "address", "bytes", "bytes"],
+            [signer, digest, factory, factory_calldata, inner_signature],
         )
-        return False if raw is None else bytes(raw) == _ERC6492_VALID_RETURN
+        (valid,) = await _call_chain_bound_probe(
+            w3, initcode, expected_chain_id, ["uint256", "bool"], label=f"ERC-6492 probe for {signer}"
+        )
+        return bool(valid)
+    tx: dict = {"data": _encode_erc6492_deployless_call(signer, digest, factory, factory_calldata, inner_signature)}
     try:
         raw = await w3.eth.call(tx)
     except (ContractLogicError, Web3RPCError):
@@ -504,9 +550,22 @@ async def verify_signature(
         )
         return valid, "erc-6492"
 
-    code = await account_code(w3, normalized, expected_chain_id=expected_chain_id)
+    if expected_chain_id is not None:
+        initcode = _CHAIN_BOUND_ERC1271_PROBE_BYTECODE + abi_encode(
+            ["address", "bytes32", "bytes"], [normalized, digest_bytes, signature_bytes]
+        )
+        has_code, valid = await _call_chain_bound_probe(
+            w3, initcode, expected_chain_id, ["uint256", "bool", "bool"], label=f"ERC-1271 probe for {normalized}"
+        )
+        if not has_code:
+            raise EoaVerificationRequired(
+                f"{normalized} has no account code; caller must verify via ecrecover (EOA path)"
+            )
+        return bool(valid), "erc-1271"
+
+    code = await account_code(w3, normalized)
     if code == "0x":
         raise EoaVerificationRequired(f"{normalized} has no account code; caller must verify via ecrecover (EOA path)")
     call_data = _encode_is_valid_signature_call(digest_bytes, signature_bytes)
-    valid = await _call_is_valid_signature(w3, normalized, call_data, expected_chain_id=expected_chain_id)
+    valid = await _call_is_valid_signature(w3, normalized, call_data)
     return valid, "erc-1271"

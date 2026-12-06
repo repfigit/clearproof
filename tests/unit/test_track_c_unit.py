@@ -22,7 +22,11 @@ from src.api.routes import roots_quorum as quorum_route
 from src.api.routes import wallet_ownership as wallet_route
 from src.auth.principal import Principal
 from src.chain.wallet_account import (
+    _CHAIN_BOUND_CODE_PROBE_BYTECODE,
+    _CHAIN_BOUND_ERC1271_PROBE_BYTECODE,
+    _CHAIN_BOUND_ERC6492_PROBE_BYTECODE,
     ERC_6492_MAGIC_SUFFIX,
+    EoaVerificationRequired,
     WalletAccountChainIdError,
     WalletAccountChainMismatchError,
     account_code,
@@ -50,7 +54,7 @@ from src.storage.pilot import RecordConflict, RecordSnapshot, ReplayConflict, Tr
 from src.storage.pilot_cipher import RecordCipher
 
 
-def _fake_w3(*, chain_id=31337, chain_exc=None, code=b"\x60\x00", call_ret=None):
+def _fake_w3(*, chain_id=31337, chain_exc=None, code=b"\x60\x00", valid=True, call_exc=None, raw_call_ret=None):
     async def _get_chain_id():
         if chain_exc is not None:
             raise chain_exc
@@ -59,8 +63,25 @@ def _fake_w3(*, chain_id=31337, chain_exc=None, code=b"\x60\x00", call_ret=None)
     async def _get_code(_addr):
         return code
 
-    async def _call(_tx):
-        return call_ret if call_ret is not None else bytes.fromhex("1626ba7e" + "00" * 28)
+    async def _call(tx):
+        if call_exc is not None:
+            raise call_exc
+        if raw_call_ret is not None:
+            return raw_call_ret
+        data = bytes.fromhex(tx["data"][2:])
+        if data.startswith(_CHAIN_BOUND_CODE_PROBE_BYTECODE):
+            if chain_exc is not None:
+                raise chain_exc
+            return abi_encode(["uint256", "bytes"], [chain_id, code])
+        if data.startswith(_CHAIN_BOUND_ERC1271_PROBE_BYTECODE):
+            if chain_exc is not None:
+                raise chain_exc
+            return abi_encode(["uint256", "bool", "bool"], [chain_id, len(code) > 0, valid])
+        if data.startswith(_CHAIN_BOUND_ERC6492_PROBE_BYTECODE):
+            if chain_exc is not None:
+                raise chain_exc
+            return abi_encode(["uint256", "bool"], [chain_id, valid])
+        return bytes.fromhex("1626ba7e" + "00" * 28)
 
     class _Eth:
         @property
@@ -94,172 +115,46 @@ async def test_assert_rpc_chain_id_and_wallet_account_chain_guard():
     with pytest.raises(WalletAccountChainIdError, match="eth_chainId failed"):
         await assert_rpc_chain_id(w3_err, 31337)
 
-    # account_code enforces expected_chain_id when supplied
+    # Single-eth_call chain-bound account_code probe
     assert await account_code(w3_ok, "0x" + "11" * 20, expected_chain_id=31337) == "0x6000"
     with pytest.raises(WalletAccountChainMismatchError):
         await account_code(w3_wrong, "0x" + "11" * 20, expected_chain_id=31337)
+    with pytest.raises(WalletAccountChainIdError, match="eth_call failed"):
+        await account_code(_fake_w3(call_exc=ConnectionError("rpc drop")), "0x" + "11" * 20, expected_chain_id=31337)
+    with pytest.raises(WalletAccountChainIdError, match="Malformed chain-bound"):
+        await account_code(_fake_w3(raw_call_ret=b"\x01\x02"), "0x" + "11" * 20, expected_chain_id=31337)
 
-    # verify_signature enforces expected_chain_id on both ERC-1271 and ERC-6492 paths
+    # Single-eth_call chain-bound ERC-1271 probe (valid, EOA sentinel, wrong chain)
     assert await verify_signature(w3_ok, "0x" + "11" * 20, b"\x01" * 32, "0x" + "ab" * 64, expected_chain_id=31337) == (
         True,
         "erc-1271",
     )
+    with pytest.raises(EoaVerificationRequired):
+        await verify_signature(
+            _fake_w3(chain_id=31337, code=b""),
+            "0x" + "11" * 20,
+            b"\x01" * 32,
+            "0x" + "ab" * 64,
+            expected_chain_id=31337,
+        )
     with pytest.raises(WalletAccountChainMismatchError):
         await verify_signature(w3_wrong, "0x" + "11" * 20, b"\x01" * 32, "0x" + "ab" * 64, expected_chain_id=31337)
 
+    # Single-eth_call chain-bound ERC-6492 probe (valid, invalid, wrong chain)
     erc6492_sig = (
         "0x"
         + abi_encode(["address", "bytes", "bytes"], ["0x" + "22" * 20, b"\xaa", b"\xbb"]).hex()
         + ERC_6492_MAGIC_SUFFIX[2:]
     )
-    w3_6492 = _fake_w3(chain_id=31337, call_ret=(1).to_bytes(32, "big"))
-    assert await verify_signature(w3_6492, "0x" + "11" * 20, b"\x01" * 32, erc6492_sig, expected_chain_id=31337) == (
+    assert await verify_signature(w3_ok, "0x" + "11" * 20, b"\x01" * 32, erc6492_sig, expected_chain_id=31337) == (
         True,
         "erc-6492",
     )
+    assert await verify_signature(
+        _fake_w3(chain_id=31337, valid=False), "0x" + "11" * 20, b"\x01" * 32, erc6492_sig, expected_chain_id=31337
+    ) == (False, "erc-6492")
     with pytest.raises(WalletAccountChainMismatchError):
         await verify_signature(w3_wrong, "0x" + "11" * 20, b"\x01" * 32, erc6492_sig, expected_chain_id=31337)
-
-    # Non-batching client mid-call network switch (chain changes between pre-check and post-check) fails closed!
-    chain_seq = iter([31337, 1])
-
-    class _SwitchEth:
-        @property
-        def chain_id(self):
-            async def _next():
-                return next(chain_seq)
-
-            return _next()
-
-        @staticmethod
-        async def get_code(_addr):
-            return b""
-
-    with pytest.raises(WalletAccountChainMismatchError):
-        await account_code(SimpleNamespace(eth=_SwitchEth()), "0x" + "11" * 20, expected_chain_id=31337)
-
-    # Non-batching client revert & error handling with expected_chain_id
-    from web3 import AsyncHTTPProvider, AsyncWeb3
-    from web3.exceptions import ContractLogicError, Web3RPCError
-
-    class _ErrEth:
-        def __init__(self, exc):
-            self._exc = exc
-
-        @property
-        def chain_id(self):
-            async def _cid():
-                return 31337
-
-            return _cid()
-
-        async def get_code(self, _addr):
-            raise self._exc
-
-        async def call(self, _tx):
-            raise self._exc
-
-    assert await verify_signature(
-        SimpleNamespace(eth=_ErrEth(ContractLogicError("reverted"))),
-        "0x" + "11" * 20,
-        b"\x01" * 32,
-        erc6492_sig,
-        expected_chain_id=31337,
-    ) == (False, "erc-6492")
-    with pytest.raises(WalletAccountChainIdError.__mro__[1], match="eth_getCode failed"):
-        await account_code(
-            SimpleNamespace(eth=_ErrEth(Web3RPCError({"code": -32000, "message": "err"}))),
-            "0x" + "11" * 20,
-            expected_chain_id=31337,
-        )
-    with pytest.raises(WalletAccountChainIdError.__mro__[1], match="eth_getCode failed"):
-        await account_code(
-            SimpleNamespace(eth=_ErrEth(RuntimeError("socket reset"))),
-            "0x" + "11" * 20,
-            expected_chain_id=31337,
-        )
-
-    # Real AsyncWeb3 JSON-RPC batch mode: [eth_chainId, eth_getCode / eth_call] in one single HTTP batch!
-    real_w3 = AsyncWeb3(AsyncHTTPProvider("http://127.0.0.1:8545"))
-    seen_batches = []
-
-    async def _batch_ok(reqs):
-        seen_batches.append(reqs)
-        method = reqs[1][0]
-        res = "0x6000" if method == "eth_getCode" else "0x1626ba7e" + "00" * 28
-        return [{"jsonrpc": "2.0", "id": 1, "result": "0x7a69"}, {"jsonrpc": "2.0", "id": 2, "result": res}]
-
-    batch_handler = [_batch_ok]
-
-    async def _dispatch_batch(reqs):
-        return await batch_handler[0](reqs)
-
-    async def _single_chain(_method, _params):
-        return {"jsonrpc": "2.0", "id": 1, "result": "0x7a69"}
-
-    real_w3.provider.make_batch_request = _dispatch_batch
-    real_w3.provider.make_request = _single_chain
-    assert await account_code(real_w3, "0x" + "11" * 20, expected_chain_id=31337) == "0x6000"
-    assert await verify_signature(
-        real_w3, "0x" + "11" * 20, b"\x01" * 32, "0x" + "ab" * 64, expected_chain_id=31337
-    ) == (
-        True,
-        "erc-1271",
-    )
-    assert seen_batches[0][0][0] == "eth_chainId" and seen_batches[0][1][0] == "eth_getCode"
-
-    # Batch wrong chain_id fails closed with WalletAccountChainMismatchError
-    async def _batch_wrong_chain(_reqs):
-        return [{"jsonrpc": "2.0", "id": 1, "result": "0x1"}, {"jsonrpc": "2.0", "id": 2, "result": "0x"}]
-
-    batch_handler[0] = _batch_wrong_chain
-    with pytest.raises(WalletAccountChainMismatchError):
-        await account_code(real_w3, "0x" + "11" * 20, expected_chain_id=31337)
-
-    # Batch revert verifies eth_chainId and maps to False for eth_call / RPC error for eth_getCode
-    async def _batch_revert(_reqs):
-        return [
-            {"jsonrpc": "2.0", "id": 1, "result": "0x7a69"},
-            {"jsonrpc": "2.0", "id": 2, "error": {"code": 3, "message": "execution reverted"}},
-        ]
-
-    batch_handler[0] = _batch_revert
-    assert await verify_signature(real_w3, "0x" + "11" * 20, b"\x01" * 32, erc6492_sig, expected_chain_id=31337) == (
-        False,
-        "erc-6492",
-    )
-    with pytest.raises(WalletAccountChainIdError.__mro__[1], match="eth_getCode failed"):
-        await account_code(real_w3, "0x" + "11" * 20, expected_chain_id=31337)
-
-    # Batch transport error and malformed response fail closed with WalletAccountChainIdError
-    async def _batch_transport_err(_reqs):
-        raise ConnectionError("network drop")
-
-    batch_handler[0] = _batch_transport_err
-    with pytest.raises(WalletAccountChainIdError, match="Chain-bound RPC batch failed"):
-        await account_code(real_w3, "0x" + "11" * 20, expected_chain_id=31337)
-
-    class _ShortBatchW3:
-        def batch_requests(self):
-            class _B:
-                async def __aenter__(self):
-                    return self
-
-                async def __aexit__(self, *a):
-                    return False
-
-                def add(self, _x):
-                    pass
-
-                async def async_execute(self):
-                    return [31337]
-
-            return _B()
-
-        eth = SimpleNamespace(chain_id=None, get_code=lambda _a: None)
-
-    with pytest.raises(WalletAccountChainIdError, match="Malformed chain-bound RPC batch response"):
-        await account_code(_ShortBatchW3(), "0x" + "11" * 20, expected_chain_id=31337)
 
 
 @pytest.mark.asyncio
@@ -311,7 +206,7 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
         registry_address="0x" + "1" * 40,
         account_probe=probe_err,
     )
-    with pytest.raises(WalletOwnershipError, match="eth_chainId failed"):
+    with pytest.raises(WalletOwnershipError, match="eth_call failed"):
         await svc_err._probe_delegation("0x" + "11" * 20, now=100)
 
     # Fresh cached delegation result still validates RPC chain_id, and force=True bypasses the cache.
@@ -321,16 +216,16 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
     async def _dyn_chain_id():
         return current_chain[0]
 
-    async def _dyn_code(_addr):
-        probe_calls.append(_addr)
-        return b""
+    async def _dyn_call(tx):
+        probe_calls.append(tx["data"])
+        return abi_encode(["uint256", "bytes"], [current_chain[0], b""])
 
     class _DynEth:
         @property
         def chain_id(self):
             return _dyn_chain_id()
 
-        get_code = staticmethod(_dyn_code)
+        call = staticmethod(_dyn_call)
 
     req_dyn = SimpleNamespace(
         app=SimpleNamespace(
