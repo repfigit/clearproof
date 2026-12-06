@@ -115,6 +115,10 @@ async def test_sprint2_pg_quorum_and_sanctions_rescreening(pg_db):
     q_svc = QuorumRootService(pg_db, cipher, principal, policy)
     with pytest.raises(QuorumDisagreementError):
         await q_svc.publish(QuorumPublishRequest(candidates=(cand_a, cand_b), idempotency_key="pg-q-halt"), now=now)
+    # Durable halt persists across requests until explicitly cleared by an admin.
+    with pytest.raises(QuorumDisagreementError, match="halted"):
+        await q_svc.publish(QuorumPublishRequest(candidates=(cand_a,), idempotency_key="pg-q-while-halted"), now=now)
+    await q_svc.clear_halt(now=now)
     pub = await q_svc.publish(QuorumPublishRequest(candidates=(cand_a,), idempotency_key="pg-q-1"), now=now)
     assert pub["status"] == "published" and pub["revision"] == 1
 
@@ -160,13 +164,14 @@ async def test_sprint2_pg_quorum_and_sanctions_rescreening(pg_db):
     assert report["hit_credential_ids"] == ["1" * 64]
     assert report["revoked_credential_ids"] == ["1" * 64]
 
-    # Verify full contiguous WORM chain records halt + publish + 2 enrollments + rescreen
+    # Verify full contiguous WORM chain records halt + halt clear + publish + 2 enrollments + rescreen
     ledger = WormAuditLedger(pg_db, cipher, principal)
     ver = await ledger.verify_chain()
-    assert ver["valid"] is True and ver["entry_count"] == 5
+    assert ver["valid"] is True and ver["entry_count"] == 6
     entries = await ledger.list_entries()
     assert [e["event_type"] for e in entries] == [
         "root_quorum_disagreement_halt",
+        "root_quorum_halt_cleared",
         "root_quorum_published",
         "credential_enrolled",
         "credential_enrolled",
