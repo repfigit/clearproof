@@ -67,8 +67,17 @@ async def test_cycle2_sprint1_pg_durable_bilateral_replay_and_kms_proof_jobs(pg_
     resp = await worker1.receive(req, now=b["now"])
     assert resp.outcome == "accepted"
 
-    # Worker 2 (fresh instance, zero shared memory) rejects replay via PostgreSQL!
+    # Worker 2 (fresh instance, zero shared memory) recovers exact signed ack on authenticated retry!
     worker2 = BilateralReceiverService(cfg)
+    resp2 = await worker2.receive(req, now=b["now"])
+    assert resp2 == resp
+
+    # Legacy/mismatched replay row (e.g. response_json cleared) still rejects duplicate replay!
+    async with pg_db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE pilot_bilateral_replay SET response_json = NULL WHERE recipient_did = %s AND request_id = %s",
+            (b["recipient_did"], req.request_id),
+        )
     with pytest.raises(BilateralProtocolError, match="Duplicate bilateral request_id replay rejected"):
         await worker2.receive(req, now=b["now"])
 

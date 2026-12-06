@@ -381,11 +381,41 @@ def test_verify_and_open_bilateral_request_happy_and_tamper_paths():
 
 
 def _make_fake_events(principal: Principal, store_records: dict):
-    store = SimpleNamespace(get=AsyncMock(side_effect=lambda k, rid: store_records.get((k, rid))))
+    from contextlib import asynccontextmanager
+
+    from src.storage.pilot import RecordSnapshot
+
+    revs: dict[tuple[str, str], tuple[int, dict]] = {k: (1, v) for k, v in store_records.items()}
+
+    class _FakeTx:
+        _conn = SimpleNamespace()
+
+        async def read(self, kind: str, record_id: str):
+            item = revs.get((kind, record_id))
+            return RecordSnapshot(item[0], item[1]) if item is not None else None
+
+        async def put(self, kind: str, record_id: str, value: dict, *, expected_revision: int | None = None):
+            cur = revs.get((kind, record_id))
+            rev = (cur[0] if cur else 0) + 1
+            revs[(kind, record_id)] = (rev, value)
+            store_records[(kind, record_id)] = value
+            return rev
+
+    @asynccontextmanager
+    async def _tx():
+        yield _FakeTx()
+
+    store = SimpleNamespace(
+        get=AsyncMock(side_effect=lambda k, rid: store_records.get((k, rid))),
+        transaction=_tx,
+    )
+    ingest_tx = AsyncMock(return_value={"event_id": "1" * 64})
     events = SimpleNamespace(
         principal=principal,
         store=store,
         require_authority=MagicMock(),
+        _prepare_ingestion=MagicMock(return_value=("ev", ["e1"])),
+        _ingest_transaction=ingest_tx,
         _ingest_with_evidence=AsyncMock(return_value={"event_id": "1" * 64}),
     )
     return events
@@ -460,8 +490,8 @@ async def test_two_vasp_networked_http_transport_and_routes(monkeypatch):
     )
     assert result["outcome"] == "accepted"
     assert result["source_authenticity"] == "signed-bilateral-trp-v3"
-    assert a_events._ingest_with_evidence.await_count == 1
-    assert b_events._ingest_with_evidence.await_count == 1
+    assert a_events._ingest_transaction.await_count == 1
+    assert b_events._ingest_transaction.await_count == 1
 
     # Custom disposition policy on receiver ("information-requested", no events store)
     req_payload = build_trp_pilot_payload(b["record"], b["receipt"])
@@ -794,3 +824,137 @@ def test_taip10_bridge_ed25519_signing_and_pilot_vp():
     assert TAIP10Bridge.verify_verifiable_presentation(bad_hex, signing_key.public_key()) is False
     with pytest.raises(ValueError, match="missing proof block"):
         TAIP10Bridge._signing_bytes({"holder": b["sender_did"]})
+
+
+@pytest.mark.asyncio
+async def test_bilateral_intent_recovery_concurrent_commit_and_atomic_inbound_race():
+    from src.protocol.canonical import record_digest
+    from src.storage.bilateral_replay import BilateralReplayStore
+    from src.storage.pilot import RecordSnapshot
+
+    b = _make_bilateral_bundle()
+    now = b["now"]
+    a_principal = Principal(
+        tenant_id=b["transfer"].tenant_id,
+        actor_id="a-sender",
+        roles=("events:ingest", "evidence:decrypt"),
+    )
+    b_principal = Principal(
+        tenant_id="vasp-b-tenant",
+        actor_id="b-recv",
+        roles=("events:ingest", "evidence:decrypt"),
+    )
+    a_records = {
+        ("receipt", b["receipt_id"]): {k: v for k, v in b["receipt"].items() if k != "receipt_id"},
+        ("proof", b["receipt"]["proof_id"]): b["record"],
+    }
+    a_events = _make_fake_events(a_principal, a_records)
+    b_events = _make_fake_events(b_principal, {})
+
+    # Receiver atomic claim_on_conn race: first gets (True, None), second hits (False, cached) inside tx
+    payload = build_trp_pilot_payload(b["record"], b["receipt"])
+    signed_req = sign_bilateral_request(
+        payload,
+        sender_did=b["sender_did"],
+        recipient_did=b["recipient_did"],
+        sent_at=now,
+        signing_key=b["sender_key"],
+    )
+    retry_binding = record_digest(
+        "clearproof/bilateral-retry-binding/v3",
+        {
+            "sender_did": b["sender_did"],
+            "recipient_did": b["recipient_did"],
+            "request_id": signed_req.request_id,
+            "receipt_id": b["receipt_id"],
+        },
+    )
+    replay_store = MagicMock(spec=BilateralReplayStore)
+    replay_store.get_cached_response = AsyncMock(return_value=None)
+    replay_store.claim_on_conn = AsyncMock(return_value=(True, None))
+    recv_cfg = BilateralReceiverConfig(
+        recipient_did=b["recipient_did"],
+        signing_key=b["recipient_sign_key"],
+        peer_trust=b["receiver_trust"],
+        transfer=b["transfer"],
+        context=b["context"],
+        decision_trust=b["decision_trust"],
+        information_trust=b["information_trust"],
+        recipient_trust=b["recipient_trust"],
+        private_keys={b["recipient_key_id"]: b["recipient_hpke_priv"]},
+        source_id="bilat-in",
+        events=b_events,
+        replay_store=replay_store,
+    )
+    recv_svc = BilateralReceiverService(recv_cfg)
+    resp1 = await recv_svc.receive(signed_req, now=now)
+    assert b_events._ingest_transaction.await_count == 1
+
+    # Concurrent race inside tx: claim_on_conn returns (False, existing) -> returns cached resp without re-ingesting
+    replay_store.claim_on_conn = AsyncMock(
+        return_value=(
+            False,
+            {
+                "sender_did": b["sender_did"],
+                "request_digest": retry_binding,
+                "response_json": resp1.canonical_bytes().decode("utf-8"),
+            },
+        )
+    )
+    resp2 = await recv_svc.receive(signed_req, now=now)
+    assert resp2 == resp1 and b_events._ingest_transaction.await_count == 1
+
+    # Sender concurrent commit: intent turns completed between pre-transport read and commit tx
+    scope = TransferScope(
+        tenant_id=b["transfer"].tenant_id,
+        transfer_id=b["transfer"].transfer_id,
+        chain_id=b["context"].deployment_chain_id,
+        registry_address=b["context"].deployment_address,
+    )
+    binding = {
+        "delivery_id": "deliv-race",
+        "request_id": signed_req.request_id,
+        "receipt_id": b["receipt_id"],
+        "recipient_did": b["recipient_did"],
+        "source_sequence": 1,
+    }
+    cached_result = {"outcome": "accepted", "request_id": signed_req.request_id}
+    tx_reads = [
+        None,
+        RecordSnapshot(2, {"status": "completed", "binding": binding, "result": cached_result}),
+    ]
+    from contextlib import asynccontextmanager
+
+    class _RaceTx:
+        async def read(self, _kind, _rid):
+            return tx_reads.pop(0)
+
+        async def put(self, _kind, _rid, _val, *, expected_revision=None):
+            return 1
+
+    @asynccontextmanager
+    async def _race_tx():
+        yield _RaceTx()
+
+    a_events.store = SimpleNamespace(
+        get=AsyncMock(side_effect=lambda k, rid: a_records.get((k, rid))),
+        transaction=_race_tx,
+    )
+    sender_cfg = BilateralSenderConfig(
+        sender_did=b["sender_did"],
+        signing_key=b["sender_key"],
+        peer_trust=b["sender_trust"],
+        source_id="bilat-out",
+        scope=scope,
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, content=resp1.canonical_bytes())),
+    )
+    res = await BilateralTransportService(a_events, sender_cfg).send(
+        BilateralSendRequest(
+            receipt_id=b["receipt_id"],
+            delivery_id="deliv-race",
+            source_sequence=1,
+            recipient_did=b["recipient_did"],
+        ),
+        now=now,
+    )
+    assert res == cached_result

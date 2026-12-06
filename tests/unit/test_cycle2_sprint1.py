@@ -114,11 +114,34 @@ def _cipher() -> RecordCipher:
 
 
 async def test_bilateral_replay_store_validation_and_queries():
-    db, _ = _fake_db(fetchone_seq=[(1,), None, ("a" * 64,), None])
+    db, _ = _fake_db(
+        fetchone_seq=[
+            (1,),
+            None,
+            ("did:web:a.example", "c" * 64, '{"ok":true}'),
+            None,
+            ("a" * 64,),
+            None,
+            ("did:web:a.example", "c" * 64, '{"ok":true}'),
+        ]
+    )
     store = BilateralReplayStore(db)
     assert await store.is_seen("did:web:b.example", "a" * 64) is True
     assert await store.is_seen("did:web:b.example", "b" * 64) is False
-    assert await store.claim("did:web:b.example", "a" * 64, sender_did="did:web:a.example", received_at=100) is True
+    cached = await store.get_cached_response("did:web:b.example", "a" * 64)
+    assert cached == {"sender_did": "did:web:a.example", "request_digest": "c" * 64, "response_json": '{"ok":true}'}
+    assert await store.get_cached_response("did:web:b.example", "b" * 64) is None
+    assert (
+        await store.claim(
+            "did:web:b.example",
+            "a" * 64,
+            sender_did="did:web:a.example",
+            received_at=100,
+            request_digest="c" * 64,
+            response_json='{"ok":true}',
+        )
+        is True
+    )
     assert await store.claim("did:web:b.example", "a" * 64, sender_did="did:web:a.example", received_at=101) is False
 
     with pytest.raises(ValueError, match="recipient_did"):
@@ -129,9 +152,19 @@ async def test_bilateral_replay_store_validation_and_queries():
         await store.claim("did:web:b.example", "a" * 64, sender_did="", received_at=100)
     with pytest.raises(ValueError, match="received_at"):
         await store.claim("did:web:b.example", "a" * 64, sender_did="did:web:a.example", received_at=-1)
+    with pytest.raises(ValueError, match="request_digest"):
+        await store.claim(
+            "did:web:b.example", "a" * 64, sender_did="did:web:a.example", received_at=100, request_digest="not-hex"
+        )
+    with pytest.raises(ValueError, match="response_json"):
+        await store.claim(
+            "did:web:b.example", "a" * 64, sender_did="did:web:a.example", received_at=100, response_json=""
+        )
 
 
 async def test_bilateral_receiver_uses_durable_replay_store():
+    from src.protocol.canonical import record_digest
+
     b = _make_bilateral_bundle()
     payload = build_trp_pilot_payload(b["record"], b["receipt"])
     req = sign_bilateral_request(
@@ -141,11 +174,20 @@ async def test_bilateral_receiver_uses_durable_replay_store():
         sent_at=b["now"],
         signing_key=b["sender_key"],
     )
+    retry_binding = record_digest(
+        "clearproof/bilateral-retry-binding/v3",
+        {
+            "sender_did": b["sender_did"],
+            "recipient_did": b["recipient_did"],
+            "request_id": req.request_id,
+            "receipt_id": b["receipt_id"],
+        },
+    )
 
-    # First call: not seen -> claim returns True -> succeeds
+    # First call: cache miss -> claim_or_get returns (True, None) -> succeeds
     replay_store = MagicMock(spec=BilateralReplayStore)
-    replay_store.is_seen = AsyncMock(side_effect=[False, True, False])
-    replay_store.claim = AsyncMock(side_effect=[True, False])
+    replay_store.get_cached_response = AsyncMock(return_value=None)
+    replay_store.claim_or_get = AsyncMock(return_value=(True, None))
     cfg = BilateralReceiverConfig(
         recipient_did=b["recipient_did"],
         signing_key=b["recipient_sign_key"],
@@ -161,14 +203,68 @@ async def test_bilateral_receiver_uses_durable_replay_store():
     svc = BilateralReceiverService(cfg)
     resp = await svc.receive(req, now=b["now"])
     assert resp.outcome == "accepted"
+    resp_json = resp.canonical_bytes().decode("utf-8")
 
-    # Second call: pre-check is_seen returns True -> rejected
+    # Second call: exact authenticated retry recovers the exact persisted signed response from cache
+    # — even AFTER receipt["expires_at"] has passed!
+    replay_store.get_cached_response = AsyncMock(
+        return_value={"sender_did": b["sender_did"], "request_digest": retry_binding, "response_json": resp_json}
+    )
+    expired_retry_now = b["receipt"]["expires_at"] + 60
+    expired_retry_req = sign_bilateral_request(
+        payload,
+        sender_did=b["sender_did"],
+        recipient_did=b["recipient_did"],
+        sent_at=expired_retry_now,
+        signing_key=b["sender_key"],
+    )
+    recovered = await svc.receive(expired_retry_req, now=expired_retry_now)
+    assert recovered == resp
+
+    # Cached row hit when payload lacks string receipt_id (early_binding is None) -> rejected
+    no_rid_req = sign_bilateral_request(
+        {"profile": "clearproof-trp-pilot-v3"},
+        sender_did=b["sender_did"],
+        recipient_did=b["recipient_did"],
+        sent_at=b["now"],
+        signing_key=b["sender_key"],
+    )
+    with pytest.raises(BilateralProtocolError, match="Duplicate bilateral request_id replay rejected"):
+        await svc.receive(no_rid_req, now=b["now"])
+
+    # Third call: mismatched or legacy (response_json=None) or corrupted cached row rejects replay
+    for bad_cached in (
+        {"sender_did": b["sender_did"], "request_digest": "0" * 64, "response_json": resp_json},
+        {"sender_did": b["sender_did"], "request_digest": retry_binding, "response_json": None},
+        {"sender_did": b["sender_did"], "request_digest": retry_binding, "response_json": "{bad-json"},
+    ):
+        replay_store.get_cached_response = AsyncMock(return_value=bad_cached)
+        with pytest.raises(BilateralProtocolError, match="Duplicate bilateral request_id replay rejected"):
+            await svc.receive(req, now=b["now"])
+
+    # Fourth call: concurrent race where get_cached_response is None but claim_or_get hits conflict
+    replay_store.get_cached_response = AsyncMock(return_value=None)
+    replay_store.claim_or_get = AsyncMock(
+        return_value=(
+            False,
+            {"sender_did": b["sender_did"], "request_digest": retry_binding, "response_json": resp_json},
+        )
+    )
+    assert await svc.receive(req, now=b["now"]) == resp
+    replay_store.claim_or_get = AsyncMock(return_value=(False, None))
     with pytest.raises(BilateralProtocolError, match="Duplicate bilateral request_id replay rejected"):
         await svc.receive(req, now=b["now"])
 
-    # Third call: concurrent race where is_seen is False but atomic claim returns False -> rejected
-    with pytest.raises(BilateralProtocolError, match="Duplicate bilateral request_id replay rejected"):
-        await svc.receive(req, now=b["now"])
+    # Recipient DID mismatch is rejected BEFORE resolver or replay cache access
+    wrong_recipient_req = sign_bilateral_request(
+        payload,
+        sender_did=b["sender_did"],
+        recipient_did="did:web:other.example",
+        sent_at=b["now"],
+        signing_key=b["sender_key"],
+    )
+    with pytest.raises(BilateralProtocolError, match="recipient DID mismatch"):
+        await svc.receive(wrong_recipient_req, now=b["now"])
 
 
 # ---------------------------------------------------------------------------
@@ -227,18 +323,22 @@ async def test_declarative_bilateral_receivers_senders_and_evidence_recipients()
     assert isinstance(receivers[b["recipient_did"]].replay_store, BilateralReplayStore)
     assert receivers[b["recipient_did"]].seen_request_ids is None
 
-    # Without db or with use_durable_replay=False falls back to seen_request_ids set
-    receivers_mem = load_declarative_bilateral_receivers(None, recv_env)
-    assert receivers_mem[b["recipient_did"]].replay_store is None
-    assert receivers_mem[b["recipient_did"]].seen_request_ids == set()
+    # Without db or with use_durable_replay=False fails closed (durable ack recovery required)
+    with pytest.raises(ValueError, match="durable PostgreSQL replay storage"):
+        load_declarative_bilateral_receivers(None, recv_env)
 
-    # No transfers -> transfers_by_digest is None
-    no_tx_spec = {**receiver_spec, "transfers": [], "use_durable_replay": False}
+    # No transfers -> transfers_by_digest is None; use_durable_replay=False rejected
+    no_tx_spec = {**receiver_spec, "transfers": [], "use_durable_replay": True}
     receivers_no_tx = load_declarative_bilateral_receivers(
         db, {"PILOT_BILATERAL_RECEIVERS": json.dumps({"receivers": [no_tx_spec]})}
     )
     assert receivers_no_tx[b["recipient_did"]].transfers_by_digest is None
-    assert receivers_no_tx[b["recipient_did"]].replay_store is None
+    assert isinstance(receivers_no_tx[b["recipient_did"]].replay_store, BilateralReplayStore)
+    with pytest.raises(ValueError, match="use_durable_replay=true"):
+        load_declarative_bilateral_receivers(
+            db,
+            {"PILOT_BILATERAL_RECEIVERS": json.dumps({"receivers": [{**receiver_spec, "use_durable_replay": False}]})},
+        )
 
     # Duplicate receiver DID rejected
     with pytest.raises(ValueError, match="Duplicate bilateral receiver DID"):

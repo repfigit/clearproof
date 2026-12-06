@@ -948,9 +948,20 @@ def _bilateral_factory_ok(db, cipher):
             tenant_id="tenant-f", transfer_id="tx-f", chain_id="11155111", registry_address="0x" + "1" * 40
         ),
     )
-    # Build real BilateralReceiverConfig instance (type check is exact)
+    # Build real BilateralReceiverConfig instance with durable replay_store (type check is exact)
+    from src.storage.bilateral_replay import BilateralReplayStore
+
     real_recv = object.__new__(BilateralReceiverConfig)
+    object.__setattr__(real_recv, "replay_store", BilateralReplayStore(db))
+    object.__setattr__(real_recv, "seen_request_ids", None)
     return {"tenant-f": sender}, {"did:web:recv.example": real_recv}
+
+
+def _bilateral_factory_no_durable_replay(db, cipher):
+    real_recv = object.__new__(BilateralReceiverConfig)
+    object.__setattr__(real_recv, "replay_store", None)
+    object.__setattr__(real_recv, "seen_request_ids", set())
+    return {}, {"did:web:recv.example": real_recv}
 
 
 async def _bilateral_factory_async(db, cipher):
@@ -1079,6 +1090,7 @@ async def test_declarative_bootstrap_loaders(tmp_path: Path):
         "_bilateral_factory_bad_dicts",
         "_bilateral_factory_bad_sender",
         "_bilateral_factory_bad_recv",
+        "_bilateral_factory_no_durable_replay",
     ):
         with pytest.raises(RuntimeError, match="could not be loaded"):
             await load_bilateral_endpoints(object(), None, {"PILOT_BILATERAL_FACTORY": f"{__name__}:{bad_fn}"})

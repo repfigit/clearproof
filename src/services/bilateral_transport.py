@@ -33,6 +33,7 @@ from src.sar.hpke_envelope import derive_key_id
 from src.sar.pilot_envelope import RecipientTrustStore
 from src.services.event_ingestion import EventIngestionService
 from src.storage.bilateral_replay import BilateralReplayStore
+from src.storage.pilot import RecordConflict
 
 
 class BilateralTransportError(RuntimeError):
@@ -162,7 +163,7 @@ class BilateralTransportService:
         if record is None:
             raise BilateralProtocolError("Authorized proof evidence is unavailable for bilateral delivery")
 
-        # Resolve scope and verify outbound source authority BEFORE discovery, signing, or network disclosure.
+        # Resolve scope and verify outbound source authority BEFORE intent retention, discovery, or network disclosure.
         scope = self._resolve_scope(record)
         self.events.require_authority(
             scope,
@@ -173,15 +174,6 @@ class BilateralTransportService:
             method="bilateral",
         )
 
-        # Optional live .well-known/clearproof.json HPKE key continuity check before transmission.
-        if self.config.discovery_client is not None:
-            try:
-                discovered_key = await self.config.discovery_client.resolve_hpke_public_key(request.recipient_did)
-            except DiscoveryError as exc:
-                raise BilateralTransportError("Counterparty HPKE discovery failed") from exc
-            if derive_key_id(discovered_key) != receipt["recipient_key_id"]:
-                raise BilateralProtocolError("Discovered counterparty HPKE key does not match authorized envelope")
-
         payload = build_trp_pilot_payload(record, {**receipt, "receipt_id": request.receipt_id})
         signed_req = sign_bilateral_request(
             payload,
@@ -190,6 +182,46 @@ class BilateralTransportService:
             sent_at=now,
             signing_key=self.config.signing_key,
         )
+
+        key = record_digest(
+            "clearproof/bilateral-trp-delivery/v3",
+            {"source_id": self.config.source_id, "delivery_id": request.delivery_id},
+        )
+        intent_binding = {
+            "delivery_id": request.delivery_id,
+            "request_id": signed_req.request_id,
+            "receipt_id": request.receipt_id,
+            "recipient_did": request.recipient_did,
+            "source_sequence": request.source_sequence,
+        }
+        async with self.events.store.transaction() as tx:
+            existing_intent = await tx.read("bilateral-intent", key)
+            if existing_intent is not None:
+                if existing_intent.value.get("binding") != intent_binding:
+                    raise RecordConflict("Bilateral delivery_id belongs to a different request")
+                if existing_intent.value.get("status") == "completed":
+                    return dict(existing_intent.value["result"])
+                intent_revision = existing_intent.revision
+            else:
+                intent_revision = await tx.put(
+                    "bilateral-intent",
+                    key,
+                    {
+                        "schema_version": "clearproof-bilateral-intent-v3",
+                        "status": "pending",
+                        "binding": intent_binding,
+                        "created_at": now,
+                    },
+                )
+
+        # Optional live .well-known/clearproof.json HPKE key continuity check before transmission.
+        if self.config.discovery_client is not None:
+            try:
+                discovered_key = await self.config.discovery_client.resolve_hpke_public_key(request.recipient_did)
+            except DiscoveryError as exc:
+                raise BilateralTransportError("Counterparty HPKE discovery failed") from exc
+            if derive_key_id(discovered_key) != receipt["recipient_key_id"]:
+                raise BilateralProtocolError("Discovered counterparty HPKE key does not match authorized envelope")
 
         try:
             async with httpx.AsyncClient(
@@ -224,10 +256,6 @@ class BilateralTransportService:
             now=now,
         )
 
-        key = record_digest(
-            "clearproof/bilateral-trp-delivery/v3",
-            {"source_id": self.config.source_id, "delivery_id": request.delivery_id},
-        )
         evidence = {
             "schema_version": "clearproof-bilateral-trp-evidence-v3",
             "request_id": signed_req.request_id,
@@ -246,21 +274,45 @@ class BilateralTransportService:
             occurred_at=signed_resp.responded_at,
             evidence_digest=evidence_digest,
         )
-        retained = await self.events._ingest_with_evidence(
+        event, evidence_ids = self.events._prepare_ingestion(
             source_event, now=now, evidence=(evidence,), method="bilateral"
         )
-        return {
-            "schema_version": "clearproof-bilateral-delivery-v3",
-            "request_id": signed_req.request_id,
-            "receipt_id": request.receipt_id,
-            "event_id": retained["event_id"],
-            "outcome": signed_resp.outcome,
-            "reason": signed_resp.reason,
-            "responder_did": signed_resp.responder_did,
-            "source_authenticity": "signed-bilateral-trp-v3",
-            "authorization": "not-created",
-            "execution": "not-requested",
-        }
+        async with self.events.store.transaction() as tx:
+            latest_intent = await tx.read("bilateral-intent", key)
+            if (
+                latest_intent is not None
+                and latest_intent.value.get("binding") == intent_binding
+                and latest_intent.value.get("status") == "completed"
+            ):
+                return dict(latest_intent.value["result"])
+            retained = await self.events._ingest_transaction(
+                tx, event, evidence=(evidence,), evidence_ids=evidence_ids, method="bilateral"
+            )
+            result = {
+                "schema_version": "clearproof-bilateral-delivery-v3",
+                "request_id": signed_req.request_id,
+                "receipt_id": request.receipt_id,
+                "event_id": retained["event_id"],
+                "outcome": signed_resp.outcome,
+                "reason": signed_resp.reason,
+                "responder_did": signed_resp.responder_did,
+                "source_authenticity": "signed-bilateral-trp-v3",
+                "authorization": "not-created",
+                "execution": "not-requested",
+            }
+            await tx.put(
+                "bilateral-intent",
+                key,
+                {
+                    "schema_version": "clearproof-bilateral-intent-v3",
+                    "status": "completed",
+                    "binding": intent_binding,
+                    "completed_at": now,
+                    "result": result,
+                },
+                expected_revision=intent_revision,
+            )
+            return result
 
 
 class BilateralReceiverService:
@@ -290,6 +342,26 @@ class BilateralReceiverService:
             return self.config.transfer, self.config.context
         raise BilateralProtocolError("Bilateral receiver lacks transfer/context resolver configuration")
 
+    @staticmethod
+    def _recover_cached_response(
+        cached: dict | None,
+        *,
+        expected_sender_did: str,
+        expected_request_digest: str,
+    ) -> SignedBilateralResponse:
+        if (
+            cached is not None
+            and cached.get("sender_did") == expected_sender_did
+            and cached.get("request_digest") == expected_request_digest
+            and isinstance(cached.get("response_json"), str)
+            and cached["response_json"]
+        ):
+            try:
+                return SignedBilateralResponse.model_validate_json(cached["response_json"])
+            except (ValueError, TypeError):
+                pass
+        raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
+
     async def receive(
         self,
         signed_request: SignedBilateralRequest,
@@ -297,12 +369,41 @@ class BilateralReceiverService:
         now: int,
         source_sequence: int = 1,
     ) -> SignedBilateralResponse:
-        if self.config.seen_request_ids is not None and signed_request.request_id in self.config.seen_request_ids:
-            raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
-        if self.config.replay_store is not None and await self.config.replay_store.is_seen(
-            self.config.recipient_did, signed_request.request_id
-        ):
-            raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
+        # Authenticate recipient and sender signature BEFORE replay-cache access or resolver work.
+        signed_request = SignedBilateralRequest.model_validate(signed_request)
+        if signed_request.recipient_did != self.config.recipient_did:
+            raise BilateralProtocolError("Bilateral request recipient DID mismatch")
+        self.config.peer_trust.verify_request(signed_request, now=now)
+
+        # Recover persisted signed acknowledgment on authenticated exact retry BEFORE receipt-expiry
+        # enforcement so a lost ack can still be recovered after receipt["expires_at"] passes.
+        raw_receipt_id = signed_request.payload.get("receipt_id") if isinstance(signed_request.payload, dict) else None
+        early_binding = (
+            record_digest(
+                "clearproof/bilateral-retry-binding/v3",
+                {
+                    "sender_did": signed_request.sender_did,
+                    "recipient_did": self.config.recipient_did,
+                    "request_id": signed_request.request_id,
+                    "receipt_id": raw_receipt_id,
+                },
+            )
+            if isinstance(raw_receipt_id, str)
+            else None
+        )
+        if self.config.replay_store is not None:
+            cached = await self.config.replay_store.get_cached_response(
+                self.config.recipient_did, signed_request.request_id
+            )
+            if cached is not None:
+                if early_binding is None:
+                    raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
+                return self._recover_cached_response(
+                    cached,
+                    expected_sender_did=signed_request.sender_did,
+                    expected_request_digest=early_binding,
+                )
+
         transfer, context = await self._resolve_transfer_and_context(signed_request)
         verified = verify_and_open_bilateral_request(
             signed_request,
@@ -316,6 +417,18 @@ class BilateralReceiverService:
             expected_recipient_did=self.config.recipient_did,
             now=now,
         )
+        retry_binding = record_digest(
+            "clearproof/bilateral-retry-binding/v3",
+            {
+                "sender_did": verified["sender_did"],
+                "recipient_did": self.config.recipient_did,
+                "request_id": verified["request_id"],
+                "receipt_id": verified["receipt_id"],
+            },
+        )
+        if self.config.seen_request_ids is not None and verified["request_id"] in self.config.seen_request_ids:
+            raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
+
         if self.config.disposition_policy is not None:
             outcome, reason = self.config.disposition_policy(verified)
         else:
@@ -331,6 +444,7 @@ class BilateralReceiverService:
             reason=reason,
             signing_key=self.config.signing_key,
         )
+        response_json = response.canonical_bytes().decode("utf-8")
 
         if self.config.events is not None:
             scope = TransferScope(
@@ -354,18 +468,44 @@ class BilateralReceiverService:
                 occurred_at=now,
                 evidence_digest=record_digest("clearproof/provider-evidence/v1", evidence),
             )
-            await self.config.events._ingest_with_evidence(
+            event, evidence_ids = self.config.events._prepare_ingestion(
                 source_event, now=now, evidence=(evidence,), method="bilateral"
             )
-        if self.config.replay_store is not None:
-            claimed = await self.config.replay_store.claim(
+            async with self.config.events.store.transaction() as tx:
+                if self.config.replay_store is not None:
+                    claimed, existing = await self.config.replay_store.claim_on_conn(
+                        tx._conn,
+                        self.config.recipient_did,
+                        verified["request_id"],
+                        sender_did=verified["sender_did"],
+                        received_at=now,
+                        request_digest=retry_binding,
+                        response_json=response_json,
+                    )
+                    if not claimed:
+                        return self._recover_cached_response(
+                            existing,
+                            expected_sender_did=verified["sender_did"],
+                            expected_request_digest=retry_binding,
+                        )
+                await self.config.events._ingest_transaction(
+                    tx, event, evidence=(evidence,), evidence_ids=evidence_ids, method="bilateral"
+                )
+        elif self.config.replay_store is not None:
+            claimed, existing = await self.config.replay_store.claim_or_get(
                 self.config.recipient_did,
                 verified["request_id"],
                 sender_did=verified["sender_did"],
                 received_at=now,
+                request_digest=retry_binding,
+                response_json=response_json,
             )
             if not claimed:
-                raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
+                return self._recover_cached_response(
+                    existing,
+                    expected_sender_did=verified["sender_did"],
+                    expected_request_digest=retry_binding,
+                )
         if self.config.seen_request_ids is not None:
             self.config.seen_request_ids.add(verified["request_id"])
 
