@@ -35,10 +35,16 @@ class Principal(Record):
     actor_id: OpaqueId
     roles: tuple[Role, ...] = Field(min_length=1, max_length=16)
     issuer_dids: tuple[str, ...] = Field(default=(), max_length=16)
+    delegable_actors: tuple[OpaqueId, ...] = Field(default=(), max_length=64)
+    delegated_by: OpaqueId | None = None
 
     @model_validator(mode="after")
     def canonical_scopes(self):
-        if len(set(self.roles)) != len(self.roles) or len(set(self.issuer_dids)) != len(self.issuer_dids):
+        if (
+            len(set(self.roles)) != len(self.roles)
+            or len(set(self.issuer_dids)) != len(self.issuer_dids)
+            or len(set(self.delegable_actors)) != len(self.delegable_actors)
+        ):
             raise ValueError("Duplicate authorization scope")
         for did in self.issuer_dids:
             if parse_target(did).did != did:
@@ -65,7 +71,14 @@ def principal_from_claims(claims: dict) -> Principal:
     tenant selectors. Roles authorize operations, not factual credential validity.
     """
     roles, issuers = claims.get("roles"), claims.get("issuer_dids", [])
-    if type(roles) is not list or type(issuers) is not list:
+    delegable_actors = claims.get("delegable_actors", [])
+    delegated_by = claims.get("delegated_by")
+    if (
+        type(roles) is not list
+        or type(issuers) is not list
+        or type(delegable_actors) is not list
+        or (delegated_by is not None and type(delegated_by) is not str)
+    ):
         raise HTTPException(status_code=403, detail="Tenant-scoped authorization is required")
     try:
         return Principal(
@@ -73,6 +86,8 @@ def principal_from_claims(claims: dict) -> Principal:
             actor_id=claims.get("actor_id"),
             roles=tuple(roles),
             issuer_dids=tuple(issuers),
+            delegable_actors=tuple(delegable_actors),
+            delegated_by=delegated_by,
         )
     except (ValidationError, ValueError, DiscoveryError) as exc:
         raise HTTPException(status_code=403, detail="Invalid tenant-scoped authorization") from exc

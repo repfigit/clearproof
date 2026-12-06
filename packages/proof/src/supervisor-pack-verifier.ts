@@ -27,6 +27,28 @@ export const FORBIDDEN_SUPERVISOR_KEYS: ReadonlySet<string> = new Set([
   'beneficiary_address',
 ]);
 
+/** Privileged system WORM event types reserved for internal service transactions (never caller-authored). */
+export const SYSTEM_WORM_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'api_key_created',
+  'api_key_revoked',
+  'api_key_rotated',
+  'authorization_consumed',
+  'credential_enrolled',
+  'credential_revoked',
+  'policy_activated',
+  'root_quorum_disagreement_halt',
+  'root_quorum_halt_cleared',
+  'root_quorum_published',
+  'sanctions_rescreen_completed',
+  'transfer_event_ingested',
+  'wallet_ownership_revoked',
+  'wallet_ownership_verified',
+]);
+
+export function isReservedSystemEventType(eventType: string): boolean {
+  return SYSTEM_WORM_EVENT_TYPES.has(eventType.replace(/-/g, '_'));
+}
+
 export interface WormAuditEntryHashInput {
   tenant_id: string;
   sequence: number;
@@ -196,6 +218,14 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
       typeof rawEntry.entry_hash !== 'string'
     ) {
       reasons.push('broken_hash_chain');
+      break;
+    }
+    if (
+      rawEntry.entry_origin === 'caller' &&
+      typeof rawEntry.event_type === 'string' &&
+      isReservedSystemEventType(rawEntry.event_type)
+    ) {
+      reasons.push('spoofed_system_event_type');
       break;
     }
     if (!rawEntry.metadata_redacted) {

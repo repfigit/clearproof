@@ -376,18 +376,24 @@ def test_audit_routes_http_end_to_end_and_error_mappings(monkeypatch):
 
     client = TestClient(app)
     entry_body = {
-        "event_type": "policy-activated",
+        "event_type": "external_review_note",
         "transfer_ref": "tx-route-1",
         "occurred_at": 1990,
         "metadata": {"sar_review_flag": False, "policy_rev": 2},
     }
 
+    # Reserved system event types (exact and hyphenated) are rejected on caller append (W1-#4)
+    for spoofed in ("authorization_consumed", "root_quorum_published", "policy-activated"):
+        assert client.post("/pilot/audit/append", json={**entry_body, "event_type": spoofed}).status_code == 422
+
     # Append, verify, export (both empty body and explicit max_entries)
-    assert client.post("/pilot/audit/append", json=entry_body).status_code == 201
+    r_app = client.post("/pilot/audit/append", json=entry_body)
+    assert r_app.status_code == 201 and r_app.json()["entry_origin"] == "caller"
     r_ver = client.post("/pilot/audit/verify")
     assert r_ver.status_code == 200 and r_ver.json()["valid"] is True
     r_exp1 = client.post("/pilot/audit/export")
     assert r_exp1.status_code == 200 and r_exp1.json()["supervision_summary"]["redacted_field_count"] == 1
+    assert r_exp1.json()["entries"][0]["entry_origin"] == "caller"
     r_exp2 = client.post("/pilot/audit/export", json={"max_entries": 10})
     assert r_exp2.status_code == 200
 

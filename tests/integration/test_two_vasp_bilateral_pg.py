@@ -68,6 +68,7 @@ async def test_two_vasp_live_bilateral_exchange_over_pg_and_http(pg_db, monkeypa
         source_id="trp-v3-out",
         actors=(principal_a.actor_id,),
         dimensions=("counterparty",),
+        methods=("bilateral",),
         valid_from=now - 100,
         valid_until=now + 3600,
     )
@@ -78,6 +79,7 @@ async def test_two_vasp_live_bilateral_exchange_over_pg_and_http(pg_db, monkeypa
         source_id="trp-v3-in",
         actors=(principal_b.actor_id,),
         dimensions=("counterparty",),
+        methods=("bilateral",),
         valid_from=now - 100,
         valid_until=now + 3600,
     )

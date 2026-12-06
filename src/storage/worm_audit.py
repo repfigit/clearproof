@@ -19,6 +19,30 @@ from src.storage.pilot_cipher import RecordCipher
 
 GENESIS_HASH = "0" * 64
 
+SYSTEM_WORM_EVENT_TYPES = frozenset(
+    {
+        "api_key_created",
+        "api_key_revoked",
+        "api_key_rotated",
+        "authorization_consumed",
+        "credential_enrolled",
+        "credential_revoked",
+        "policy_activated",
+        "root_quorum_disagreement_halt",
+        "root_quorum_halt_cleared",
+        "root_quorum_published",
+        "sanctions_rescreen_completed",
+        "transfer_event_ingested",
+        "wallet_ownership_revoked",
+        "wallet_ownership_verified",
+    }
+)
+
+
+def is_reserved_system_event_type(event_type: str) -> bool:
+    """Return True when an event_type matches a privileged system WORM event name."""
+    return event_type.replace("-", "_") in SYSTEM_WORM_EVENT_TYPES
+
 
 def checkpoint_key_id(public_key: bytes) -> str:
     return hashlib.sha256(b"clearproof/worm-checkpoint-key/v1\0" + public_key).hexdigest()
@@ -120,10 +144,19 @@ async def append_worm_entry_on_conn(
     cipher: RecordCipher,
     principal: Principal,
     request: WormAuditAppendRequest,
+    *,
+    origin: Literal["system", "caller"] = "system",
 ) -> dict[str, Any]:
     """Append one hash-chained encrypted WORM entry inside the caller's active transaction."""
     request = WormAuditAppendRequest.model_validate(request)
-    canonical_bytes(request.metadata)
+    if origin == "caller" and is_reserved_system_event_type(request.event_type):
+        raise ValueError("Reserved system audit event_type cannot be appended by callers")
+    metadata = dict(request.metadata)
+    if origin == "caller" and "delegated_by" in metadata:
+        raise ValueError("Caller metadata cannot set reserved delegated_by field")
+    if principal.delegated_by is not None:
+        metadata["delegated_by"] = principal.delegated_by
+    canonical_bytes(metadata)
     tenant_id = principal.tenant_id
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute("SELECT pg_advisory_xact_lock(%s)", (worm_lock_key(tenant_id),))
@@ -142,7 +175,7 @@ async def append_worm_entry_on_conn(
             actor_id=principal.actor_id,
             transfer_ref=request.transfer_ref,
             occurred_at=request.occurred_at,
-            metadata=request.metadata,
+            metadata=metadata,
         )
         entry_id = record_digest(
             "clearproof/worm-audit-id/v1",
@@ -155,11 +188,12 @@ async def append_worm_entry_on_conn(
             "entry_id": entry_id,
             "prev_hash": prev_hash,
             "entry_hash": entry_hash,
+            "entry_origin": origin,
             "event_type": request.event_type,
             "actor_id": principal.actor_id,
             "transfer_ref": request.transfer_ref,
             "occurred_at": request.occurred_at,
-            "metadata": request.metadata,
+            "metadata": metadata,
         }
         sealed = cipher.seal(tenant_id, "worm-audit", entry_id, next_seq, record_body)
         await cur.execute(
@@ -188,6 +222,7 @@ async def append_worm_entry_on_conn(
         "entry_id": entry_id,
         "prev_hash": prev_hash,
         "entry_hash": entry_hash,
+        "entry_origin": origin,
         "event_type": request.event_type,
         "occurred_at": request.occurred_at,
     }
@@ -208,9 +243,12 @@ class WormAuditLedger:
     async def append(self, request: WormAuditAppendRequest) -> dict[str, Any]:
         self._principal.require("events:ingest")
         self._principal.require("evidence:decrypt")
+        request = WormAuditAppendRequest.model_validate(request)
+        if is_reserved_system_event_type(request.event_type):
+            raise ValueError("Reserved system audit event_type cannot be appended by callers")
         async with asyncio.timeout(30):
             async with self._db.connection() as conn, conn.transaction():
-                return await append_worm_entry_on_conn(conn, self._cipher, self._principal, request)
+                return await append_worm_entry_on_conn(conn, self._cipher, self._principal, request, origin="caller")
 
     async def list_entries(self, *, after_sequence: int = 0, limit: int = 1000) -> list[dict[str, Any]]:
         self._principal.require("evidence:read")
@@ -245,52 +283,108 @@ class WormAuditLedger:
             entries.append(opened)
         return entries
 
-    async def verify_chain(self) -> dict[str, Any]:
-        """Decrypt and verify full contiguous hash chain for the authenticated tenant."""
+    async def verify_chain(self, *, page_size: int = 5000) -> dict[str, Any]:
+        """Decrypt and verify full contiguous hash chain through the captured ledger head."""
         self._principal.require("evidence:read")
         self._principal.require("evidence:decrypt")
-        entries = await self.list_entries(after_sequence=0, limit=5000)
+        if type(page_size) is not int or not 1 <= page_size <= 5000:
+            raise ValueError("Invalid audit verification page_size")
         expected_prev = GENESIS_HASH
         expected_seq = 1
         head_hash = GENESIS_HASH
-        for entry in entries:
-            seq = entry.get("sequence")
-            if seq != expected_seq or entry.get("prev_hash") != expected_prev:
-                return {
-                    "schema_version": "clearproof-worm-verification-v1",
-                    "tenant_id": self.tenant_id,
-                    "valid": False,
-                    "entry_count": len(entries),
-                    "head_hash": head_hash,
-                    "first_broken_sequence": expected_seq,
-                }
-            recomputed = compute_worm_entry_hash(
-                tenant_id=entry["tenant_id"],
-                sequence=seq,
-                prev_hash=entry["prev_hash"],
-                event_type=entry["event_type"],
-                actor_id=entry["actor_id"],
-                transfer_ref=entry["transfer_ref"],
-                occurred_at=entry["occurred_at"],
-                metadata=entry["metadata"],
-            )
-            if recomputed != entry.get("entry_hash"):
-                return {
-                    "schema_version": "clearproof-worm-verification-v1",
-                    "tenant_id": self.tenant_id,
-                    "valid": False,
-                    "entry_count": len(entries),
-                    "head_hash": head_hash,
-                    "first_broken_sequence": seq,
-                }
-            expected_prev = recomputed
-            head_hash = recomputed
-            expected_seq += 1
+        verified_count = 0
+        async with self._db.connection() as conn, conn.transaction():
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    "SELECT sequence, entry_hash FROM pilot_worm_audit WHERE tenant_id = %s "
+                    "ORDER BY sequence DESC LIMIT 1",
+                    (self.tenant_id,),
+                )
+                head_row = await cur.fetchone()
+                if head_row is None:
+                    return {
+                        "schema_version": "clearproof-worm-verification-v1",
+                        "tenant_id": self.tenant_id,
+                        "valid": True,
+                        "entry_count": 0,
+                        "head_hash": GENESIS_HASH,
+                        "first_broken_sequence": None,
+                    }
+                target_head_seq = int(head_row["sequence"])
+                after_seq = 0
+                while after_seq < target_head_seq:
+                    await cur.execute(
+                        "SELECT sequence, entry_id, prev_hash, entry_hash, event_type, occurred_at, "
+                        "       key_id, content_tag, nonce, ciphertext "
+                        "FROM pilot_worm_audit "
+                        "WHERE tenant_id = %s AND sequence > %s "
+                        "ORDER BY sequence ASC LIMIT %s",
+                        (self.tenant_id, after_seq, min(page_size, target_head_seq - after_seq)),
+                    )
+                    rows = await cur.fetchall()
+                    if not rows:
+                        break
+                    for row in rows:
+                        entry = self._cipher.open(
+                            self.tenant_id,
+                            "worm-audit",
+                            row["entry_id"],
+                            {
+                                "revision": row["sequence"],
+                                "key_id": row["key_id"],
+                                "content_tag": row["content_tag"],
+                                "nonce": row["nonce"],
+                                "ciphertext": row["ciphertext"],
+                            },
+                        )
+                        seq = entry.get("sequence")
+                        if seq != expected_seq or entry.get("prev_hash") != expected_prev:
+                            return {
+                                "schema_version": "clearproof-worm-verification-v1",
+                                "tenant_id": self.tenant_id,
+                                "valid": False,
+                                "entry_count": target_head_seq,
+                                "head_hash": head_hash,
+                                "first_broken_sequence": expected_seq,
+                            }
+                        recomputed = compute_worm_entry_hash(
+                            tenant_id=entry["tenant_id"],
+                            sequence=seq,
+                            prev_hash=entry["prev_hash"],
+                            event_type=entry["event_type"],
+                            actor_id=entry["actor_id"],
+                            transfer_ref=entry["transfer_ref"],
+                            occurred_at=entry["occurred_at"],
+                            metadata=entry["metadata"],
+                        )
+                        if recomputed != entry.get("entry_hash") or recomputed != str(row["entry_hash"]):
+                            return {
+                                "schema_version": "clearproof-worm-verification-v1",
+                                "tenant_id": self.tenant_id,
+                                "valid": False,
+                                "entry_count": target_head_seq,
+                                "head_hash": head_hash,
+                                "first_broken_sequence": seq,
+                            }
+                        expected_prev = recomputed
+                        head_hash = recomputed
+                        expected_seq += 1
+                        after_seq = seq
+                        verified_count += 1
+        if verified_count != target_head_seq or head_hash != str(head_row["entry_hash"]):
+            return {
+                "schema_version": "clearproof-worm-verification-v1",
+                "tenant_id": self.tenant_id,
+                "valid": False,
+                "entry_count": target_head_seq,
+                "head_hash": head_hash,
+                "first_broken_sequence": expected_seq,
+            }
         return {
             "schema_version": "clearproof-worm-verification-v1",
             "tenant_id": self.tenant_id,
             "valid": True,
-            "entry_count": len(entries),
+            "entry_count": verified_count,
             "head_hash": head_hash,
             "first_broken_sequence": None,
         }

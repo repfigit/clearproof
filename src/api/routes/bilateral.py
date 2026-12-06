@@ -23,7 +23,7 @@ from src.services.bilateral_transport import (
     BilateralTransportError,
     BilateralTransportService,
 )
-from src.services.event_ingestion import EventIngestionService
+from src.services.event_ingestion import EventAuthorityError, EventIngestionService
 from src.storage.pilot import RecordConflict
 from src.storage.pilot_cipher import RecordIntegrityError
 
@@ -72,6 +72,10 @@ async def send_bilateral(
 
     try:
         return await service.send(body, now=bilateral_time())
+    except EventAuthorityError:
+        raise HTTPException(
+            status_code=403, detail="Actor is outside the configured bilateral source authority"
+        ) from None
     except RecordConflict:
         raise HTTPException(status_code=409, detail="Bilateral delivery sequence or idempotency conflict") from None
     except BilateralProtocolError:

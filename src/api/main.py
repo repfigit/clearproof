@@ -60,6 +60,7 @@ from src.api.target_configuration import (
     load_operator_runtimes,
 )
 from src.auth.siwe_auth import SIWEAuth
+from src.services.event_ingestion import validate_provider_authority_bindings
 from src.services.proving_configuration import load_proving_targets
 from src.storage.api_state import PostgresRateLimitStore
 from src.storage.database import Database
@@ -216,6 +217,39 @@ async def lifespan(app: FastAPI):
             raise RuntimeError("Invalid bilateral endpoint configuration") from exc
         app.state.bilateral_senders = bilateral_senders or None
         app.state.bilateral_receivers = bilateral_receivers or None
+        if event_config.authorities:
+            required_sources = []
+            if fireblocks_config is not None:
+                for item in fireblocks_config.integrations:
+                    sc = item.binding.scope
+                    required_sources.append(
+                        (sc.tenant_id, sc.chain_id, sc.registry_address, item.binding.source_id, "fireblocks")
+                    )
+            for rt in custody_integrations.values():
+                sc = rt.binding.scope
+                required_sources.append(
+                    (sc.tenant_id, sc.chain_id, sc.registry_address, rt.binding.source_id, "custody")
+                )
+            for tenant_id, sender_cfg in bilateral_senders.items():
+                sc = sender_cfg.scope
+                required_sources.append(
+                    (
+                        tenant_id,
+                        sc.chain_id if sc is not None else None,
+                        sc.registry_address if sc is not None else None,
+                        sender_cfg.source_id,
+                        "bilateral",
+                    )
+                )
+            for recv_cfg in bilateral_receivers.values():
+                if recv_cfg.events is not None:
+                    required_sources.append(
+                        (recv_cfg.events.principal.tenant_id, None, None, recv_cfg.source_id, "bilateral")
+                    )
+            try:
+                validate_provider_authority_bindings(event_config.authorities, required_sources=required_sources)
+            except ValueError as exc:
+                raise RuntimeError("Invalid pilot event configuration") from exc
         yield
     finally:
         app.state.db = None

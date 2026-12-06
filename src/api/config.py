@@ -64,10 +64,12 @@ class AuthConfig:
     api_key_actor_id: Optional[str] = None
     api_key_roles: tuple[str, ...] = ()
     api_key_issuer_dids: tuple[str, ...] = ()
+    api_key_delegable_actors: tuple[str, ...] = ()
     siwe_tenant_id: Optional[str] = None
     siwe_actor_id: Optional[str] = None
     siwe_roles: tuple[str, ...] = ()
     siwe_issuer_dids: tuple[str, ...] = ()
+    siwe_delegable_actors: tuple[str, ...] = ()
     siwe_allowed_addresses: tuple[str, ...] = ()
 
     @classmethod
@@ -85,10 +87,16 @@ class AuthConfig:
             api_key_actor_id=source.get("API_KEY_ACTOR_ID"),
             api_key_roles=tuple(r for r in source.get("API_KEY_ROLES", "").split(",") if r),
             api_key_issuer_dids=tuple(d for d in source.get("API_KEY_ISSUER_DIDS", "").split(",") if d),
+            api_key_delegable_actors=tuple(
+                a.strip() for a in source.get("API_KEY_DELEGABLE_ACTORS", "").split(",") if a.strip()
+            ),
             siwe_tenant_id=source.get("SIWE_TENANT_ID"),
             siwe_actor_id=source.get("SIWE_ACTOR_ID"),
             siwe_roles=tuple(r.strip() for r in source.get("SIWE_ROLES", "").split(",") if r.strip()),
             siwe_issuer_dids=tuple(d.strip() for d in source.get("SIWE_ISSUER_DIDS", "").split(",") if d.strip()),
+            siwe_delegable_actors=tuple(
+                a.strip() for a in source.get("SIWE_DELEGABLE_ACTORS", "").split(",") if a.strip()
+            ),
             siwe_allowed_addresses=_parse_siwe_allowed_addresses(source.get("SIWE_ALLOWED_ADDRESSES")),
         )
 
@@ -174,10 +182,14 @@ def get_auth_config(request: Optional[Request] = None) -> AuthConfig:
         api_key_actor_id=os.getenv("API_KEY_ACTOR_ID"),
         api_key_roles=tuple(r for r in os.getenv("API_KEY_ROLES", "").split(",") if r),
         api_key_issuer_dids=tuple(d for d in os.getenv("API_KEY_ISSUER_DIDS", "").split(",") if d),
+        api_key_delegable_actors=tuple(
+            a.strip() for a in os.getenv("API_KEY_DELEGABLE_ACTORS", "").split(",") if a.strip()
+        ),
         siwe_tenant_id=os.getenv("SIWE_TENANT_ID"),
         siwe_actor_id=os.getenv("SIWE_ACTOR_ID"),
         siwe_roles=tuple(r.strip() for r in os.getenv("SIWE_ROLES", "").split(",") if r.strip()),
         siwe_issuer_dids=tuple(d.strip() for d in os.getenv("SIWE_ISSUER_DIDS", "").split(",") if d.strip()),
+        siwe_delegable_actors=tuple(a.strip() for a in os.getenv("SIWE_DELEGABLE_ACTORS", "").split(",") if a.strip()),
         siwe_allowed_addresses=_parse_siwe_allowed_addresses(os.getenv("SIWE_ALLOWED_ADDRESSES")),
     )
 

@@ -23,6 +23,7 @@ from src.storage.worm_audit import (
     WormAuditLedger,
     checkpoint_key_id,
     compute_worm_entry_hash,
+    is_reserved_system_event_type,
     sign_worm_checkpoint,
     verify_worm_checkpoint,
 )
@@ -135,12 +136,15 @@ def _contains_forbidden_keys(value: Any) -> bool:
 def _render_csv(entries: list[dict[str, Any]]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(["sequence", "entry_id", "event_type", "actor_id", "transfer_ref", "occurred_at", "entry_hash"])
+    writer.writerow(
+        ["sequence", "entry_id", "entry_origin", "event_type", "actor_id", "transfer_ref", "occurred_at", "entry_hash"]
+    )
     for entry in entries:
         writer.writerow(
             [
                 entry["sequence"],
                 entry["entry_id"],
+                entry["entry_origin"],
                 entry["event_type"],
                 entry["actor_id"],
                 entry["transfer_ref"],
@@ -176,8 +180,14 @@ class SupervisorExportService:
         verification = await self._ledger.verify_chain()
         if not verification["valid"] or verification["entry_count"] == 0:
             raise ValueError("WORM audit chain is empty or failed integrity verification")
-        raw_entries = await self._ledger.list_entries(after_sequence=0, limit=max_entries)
-        if not raw_entries or raw_entries[0]["sequence"] != 1:
+        verified_head = verification["entry_count"]
+        raw_entries = await self._ledger.list_entries(after_sequence=0, limit=min(max_entries, verified_head))
+        if (
+            not raw_entries
+            or raw_entries[0]["sequence"] != 1
+            or raw_entries[-1]["sequence"] != len(raw_entries)
+            or raw_entries[-1]["sequence"] > verified_head
+        ):
             raise ValueError("WORM audit chain is empty or failed integrity verification")
         # Sign exactly the exported range so offline verifiers can bind every entry to
         # the signature, including partial (max_entries) exports and entries appended
@@ -204,6 +214,7 @@ class SupervisorExportService:
                     "entry_id": entry["entry_id"],
                     "prev_hash": entry["prev_hash"],
                     "entry_hash": entry["entry_hash"],
+                    "entry_origin": entry.get("entry_origin", "legacy"),
                     "event_type": entry["event_type"],
                     "actor_id": entry["actor_id"],
                     "transfer_ref": entry["transfer_ref"],
@@ -342,6 +353,9 @@ def verify_supervisor_pack(pack: dict[str, Any], public_key: Ed25519PublicKey) -
     for entry in entries:
         if entry.get("sequence") != expected_seq or entry.get("prev_hash") != expected_prev:
             reasons.append("broken_hash_chain")
+            break
+        if entry.get("entry_origin") == "caller" and is_reserved_system_event_type(str(entry.get("event_type", ""))):
+            reasons.append("spoofed_system_event_type")
             break
         if not entry.get("metadata_redacted"):
             recomputed = compute_worm_entry_hash(

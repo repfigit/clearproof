@@ -24,6 +24,7 @@ async def TenantPrincipalDependency(request: Request, claims: dict = Depends(JWT
             "actor_id": config.api_key_actor_id,
             "roles": list(config.api_key_roles),
             "issuer_dids": list(config.api_key_issuer_dids),
+            "delegable_actors": list(config.api_key_delegable_actors),
         }
     elif mode == "siwe":
         if not config.siwe_tenant_id or not config.siwe_roles:
@@ -48,5 +49,6 @@ async def TenantPrincipalDependency(request: Request, claims: dict = Depends(JWT
             "actor_id": actor_id,
             "roles": list(config.siwe_roles),
             "issuer_dids": list(config.siwe_issuer_dids),
+            "delegable_actors": list(config.siwe_delegable_actors),
         }
     return principal_from_claims(claims)

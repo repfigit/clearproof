@@ -501,6 +501,14 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
     const headMismatch = structuredClone(pack);
     headMismatch.entries[1].entry_hash = 'f'.repeat(64);
     expect(verifySupervisorPackOffline(headMismatch, key.publicKeyHex).reasons).toContain('head_hash_mismatch');
+
+    // Caller-authored entry spoofing a reserved system event_type -> spoofed_system_event_type
+    const spoofedOrigin = structuredClone(pack);
+    (spoofedOrigin.entries[0] as Record<string, unknown>).entry_origin = 'caller';
+    spoofedOrigin.entries[0].event_type = 'authorization_consumed';
+    expect(verifySupervisorPackOffline(spoofedOrigin, key.publicKeyHex).reasons).toContain(
+      'spoofed_system_event_type',
+    );
   });
 
   it('rejects truncated or fabricated chains whose length differs from the signed checkpoint', () => {
