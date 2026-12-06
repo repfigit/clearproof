@@ -483,4 +483,55 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
       });
     }
   });
+
+  it('enforces full RootSnapshot invariants matching Python (BN254 bound, 1-day ceiling, revision/prev, DID, fields)', () => {
+    const policy = makePolicy();
+    const bn254Modulus = '21888242871839275222246405745257275088548364400416034343698204186575808495617';
+
+    // Policy rejects zero registry address, uppercase address, non-canonical issuer_did, duplicate issuer_dids
+    expect(verifyRootQuorumOffline(signBundle(makeSnapshot(), [op1, op2]), makePolicy({ registry_address: `0x${'0'.repeat(40)}` }), 2100).reasons)
+      .toEqual(['invalid_policy']);
+    expect(verifyRootQuorumOffline(signBundle(makeSnapshot(), [op1, op2]), makePolicy({
+      authorities: policy.authorities.map(a => ({ ...a, issuer_dids: ['not-a-did'] })),
+    }), 2100).reasons).toEqual(['invalid_policy']);
+    expect(verifyRootQuorumOffline(signBundle(makeSnapshot(), [op1, op2]), makePolicy({
+      authorities: policy.authorities.map(a => ({ ...a, issuer_dids: ['did:web:issuer.example', 'did:web:issuer.example'] })),
+    }), 2100).reasons).toEqual(['invalid_policy']);
+
+    // Snapshot invariants rejected as malformed_snapshot
+    const malformedCases: Array<[string, Record<string, unknown>]> = [
+      ['wrong proof_profile', { proof_profile: 'legacy-v0' }],
+      ['root >= BN254 modulus', { root: bn254Modulus }],
+      ['root leading zero', { root: '01' }],
+      ['zero registry_address', { registry_address: `0x${'0'.repeat(40)}` }],
+      ['tree_depth 0', { tree_depth: 0 }],
+      ['tree_depth > 32', { tree_depth: 33 }],
+      ['bad source_digest', { source_digest: 'not-hex' }],
+      ['bad key_id', { key_id: 'not-hex' }],
+      ['expires_at - issued_at > 86400', { expires_at: 2000 + 86401 }],
+      ['expires_at <= issued_at', { expires_at: 2000 }],
+      ['revision 1 with non-null previous_digest', { revision: 1, previous_digest: 'b'.repeat(64) }],
+      ['revision 2 with null previous_digest', { revision: 2, previous_digest: null }],
+      ['revision 2 with non-hex previous_digest', { revision: 2, previous_digest: 'bad' }],
+      ['non-issuance root with issuer_did', { kind: 'sanctions-root', issuer_did: 'did:web:issuer.example' }],
+      ['issuance root with null issuer_did', { kind: 'issuance-root', issuer_did: null }],
+      ['issuance root with non-canonical issuer_did', { kind: 'issuance-root', issuer_did: 'did:web:localhost' }],
+      ['extra unexpected snapshot field', { extra_field: 'sneaky' }],
+    ];
+    for (const [label, overrides] of malformedCases) {
+      const targetPolicy = overrides.kind === 'issuance-root' ? makePolicy({ kind: 'issuance-root' }) : policy;
+      const res = verifyRootQuorumOffline(signBundle(makeSnapshot(overrides), [op1, op2]), targetPolicy, 2100);
+      expect(res.valid, label).toBe(false);
+      expect(res.reasons, label).toEqual(['malformed_snapshot']);
+    }
+
+    // Valid revision 2 with 64-hex previous_digest and exactly 86400s lifetime passes
+    const rev2 = makeSnapshot({ revision: 2, previous_digest: 'b'.repeat(64), expires_at: 2000 + 86400 });
+    expect(verifyRootQuorumOffline(signBundle(rev2, [op1, op2]), policy, 2100).valid).toBe(true);
+
+    // > 64 attestations rejected as malformed_bundle
+    const tooMany = signBundle(makeSnapshot(), [op1, op2]);
+    const oversized = { ...tooMany, attestations: Array.from({ length: 65 }, () => tooMany.attestations[0]) };
+    expect(verifyRootQuorumOffline(oversized, policy, 2100).reasons).toEqual(['malformed_bundle']);
+  });
 });

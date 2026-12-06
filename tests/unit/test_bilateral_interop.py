@@ -103,10 +103,21 @@ def _make_bilateral_bundle():
     )
     envelope_digest = record_digest("clearproof/pilot-envelope/v1", envelope)
     info_sig_digest = hashlib.sha256(bytes.fromhex(fx["signed_info"].signature)).hexdigest()
+    nullifier_int = 1
+    proof_expires_at = min(transfer.expires_at, context.evaluated_at + 300)
     authorization_request = {
         "credential_id": fx["signed_info"].approval.credential_id,
         "proof_digest": proof_digest,
-        "signals": ["1"] * 8,
+        "signals": [
+            "1",
+            "1",
+            "1",
+            str(nullifier_int),
+            str(context.evaluated_at),
+            str(proof_expires_at),
+            context.deployment_chain_id,
+            str(int(context.deployment_address, 16)),
+        ],
         "fact_ids": [],
         "transfer_digest": transfer.digest,
         "context_digest": context.digest,
@@ -124,12 +135,13 @@ def _make_bilateral_bundle():
         "context_digest": context.digest,
         "proof_id": proof_id,
         "proof_profile": "pilot-transfer-v3",
+        "nullifier": format(nullifier_int, "064x"),
         "envelope_digest": envelope_digest,
         "recipient_key_id": recipient_auth.key_id,
         "information_signature_digest": info_sig_digest,
         "evidence_id": "e" * 64,
         "authorized_at": now,
-        "expires_at": transfer.expires_at,
+        "expires_at": proof_expires_at,
         "execution": "not-requested",
     }
     receipt_id = record_digest("clearproof/local-authorization/v1", receipt_body)
@@ -185,6 +197,7 @@ def _make_bilateral_bundle():
         "recipient_hpke_pub": recipient_hpke_pub,
         "recipient_key_id": recipient_auth.key_id,
         "recipient_trust": recipient_trust,
+        "decision_signer": decision_signer,
         "decision_trust": decision_trust,
         "information_trust": InformationTrustStore(list(fx["profile"].information_authorities)),
         "record": record,

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import math
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
@@ -35,6 +37,8 @@ from src.services.event_ingestion import EventIngestionService
 from src.storage.bilateral_replay import BilateralReplayStore
 from src.storage.pilot import RecordConflict
 
+MAX_BILATERAL_RESPONSE_BYTES = 65536
+
 
 class BilateralTransportError(RuntimeError):
     """Network, HTTP, or counterparty discovery failure during bilateral delivery."""
@@ -59,6 +63,7 @@ class BilateralSenderConfig:
     discovery_client: DiscoveryClient | None = None
     http_transport: httpx.AsyncBaseTransport | None = None
     timeout_seconds: float = 15.0
+    max_clock_skew_seconds: int = 5
 
 
 TransferResolver = Callable[
@@ -91,6 +96,7 @@ class BilateralReceiverConfig:
     events: EventIngestionService | None = None
     seen_request_ids: set[str] | None = None
     replay_store: BilateralReplayStore | None = None
+    max_clock_skew_seconds: int = 5
 
 
 class BilateralTransportService:
@@ -101,6 +107,15 @@ class BilateralTransportService:
             raise ValueError("Bilateral sender scope differs from authenticated tenant")
         if parse_target(config.sender_did).did != config.sender_did:
             raise ValueError("Bilateral sender DID must be canonical")
+        if (
+            isinstance(config.timeout_seconds, bool)
+            or not isinstance(config.timeout_seconds, (int, float))
+            or not math.isfinite(config.timeout_seconds)
+            or config.timeout_seconds <= 0
+        ):
+            raise ValueError("Bilateral timeout_seconds must be a positive finite number")
+        if type(config.max_clock_skew_seconds) is not int or not 0 <= config.max_clock_skew_seconds <= 300:
+            raise ValueError("Bilateral max_clock_skew_seconds must be an integer between 0 and 300")
         self.events = events
         self.config = config
 
@@ -147,7 +162,13 @@ class BilateralTransportService:
             raise BilateralProtocolError("Retained proof scope does not match configured bilateral sender scope")
         return scope
 
-    async def send(self, request: BilateralSendRequest, *, now: int) -> dict:
+    async def send(
+        self,
+        request: BilateralSendRequest,
+        *,
+        now: int,
+        response_clock: Callable[[], int] | None = None,
+    ) -> dict:
         self.events.principal.require("events:ingest")
         self.events.principal.require("evidence:decrypt")
         request = BilateralSendRequest.model_validate(request)
@@ -224,36 +245,58 @@ class BilateralTransportService:
                 raise BilateralProtocolError("Discovered counterparty HPKE key does not match authorized envelope")
 
         try:
-            async with httpx.AsyncClient(
-                transport=self.config.http_transport,
-                follow_redirects=False,
-                timeout=self.config.timeout_seconds,
-            ) as client:
-                http_response = await client.post(
-                    peer.endpoint,
-                    content=signed_req.canonical_bytes(),
-                    headers={"Content-Type": "application/json", "Accept": "application/json"},
-                )
-        except httpx.HTTPError as exc:
+            async with asyncio.timeout(self.config.timeout_seconds):
+                async with httpx.AsyncClient(
+                    transport=self.config.http_transport,
+                    follow_redirects=False,
+                    timeout=self.config.timeout_seconds,
+                ) as client:
+                    async with client.stream(
+                        "POST",
+                        peer.endpoint,
+                        content=signed_req.canonical_bytes(),
+                        headers={"Content-Type": "application/json", "Accept": "application/json"},
+                    ) as http_response:
+                        if http_response.status_code != 200:
+                            raise BilateralTransportError(
+                                f"Bilateral counterparty rejected delivery with HTTP {http_response.status_code}"
+                            )
+                        content_length = http_response.headers.get("content-length")
+                        if content_length is not None:
+                            try:
+                                declared_length = int(content_length)
+                            except ValueError:
+                                raise BilateralProtocolError(
+                                    "Invalid bilateral counterparty response payload"
+                                ) from None
+                            if declared_length < 0 or declared_length > MAX_BILATERAL_RESPONSE_BYTES:
+                                raise BilateralProtocolError("Invalid bilateral counterparty response payload")
+                        chunks = bytearray()
+                        async for chunk in http_response.aiter_bytes():
+                            if len(chunks) + len(chunk) > MAX_BILATERAL_RESPONSE_BYTES:
+                                raise BilateralProtocolError("Invalid bilateral counterparty response payload")
+                            chunks.extend(chunk)
+                        response_body = bytes(chunks)
+        except (httpx.HTTPError, TimeoutError) as exc:
             raise BilateralTransportError("Bilateral counterparty HTTP delivery failed") from exc
 
-        if http_response.status_code != 200:
-            raise BilateralTransportError(
-                f"Bilateral counterparty rejected delivery with HTTP {http_response.status_code}"
-            )
-
         try:
-            strict_json(http_response.content, limit=65536)
-            signed_resp = SignedBilateralResponse.model_validate_json(http_response.content)
+            strict_json(response_body, limit=MAX_BILATERAL_RESPONSE_BYTES)
+            signed_resp = SignedBilateralResponse.model_validate_json(response_body)
         except (ValueError, TypeError, RecursionError):
             raise BilateralProtocolError("Invalid bilateral counterparty response payload") from None
+
+        received_at = now if response_clock is None else response_clock()
+        if type(received_at) is not int or not now <= received_at < 2**53:
+            raise BilateralProtocolError("Invalid bilateral response clock")
 
         self.config.peer_trust.verify_response(
             signed_resp,
             expected_request_id=signed_req.request_id,
             expected_receipt_id=request.receipt_id,
             expected_responder_did=request.recipient_did,
-            now=now,
+            now=received_at,
+            max_clock_skew_seconds=self.config.max_clock_skew_seconds,
         )
 
         evidence = {
@@ -264,6 +307,9 @@ class BilateralTransportService:
             "response": signed_resp.model_dump(mode="json"),
         }
         evidence_digest = record_digest("clearproof/provider-evidence/v1", evidence)
+        # Preserve peer-signed responded_at inside evidence while clamping local SourceEvent
+        # occurred_at to received_at when bounded forward peer clock skew is tolerated.
+        observed_occurred_at = min(signed_resp.responded_at, received_at)
         source_event = SourceEvent(
             scope=scope,
             source_id=self.config.source_id,
@@ -271,11 +317,11 @@ class BilateralTransportService:
             source_sequence=request.source_sequence,
             dimension="counterparty",
             state=signed_resp.outcome,
-            occurred_at=signed_resp.responded_at,
+            occurred_at=observed_occurred_at,
             evidence_digest=evidence_digest,
         )
         event, evidence_ids = self.events._prepare_ingestion(
-            source_event, now=now, evidence=(evidence,), method="bilateral"
+            source_event, now=received_at, evidence=(evidence,), method="bilateral"
         )
         async with self.events.store.transaction() as tx:
             latest_intent = await tx.read("bilateral-intent", key)
@@ -307,7 +353,7 @@ class BilateralTransportService:
                     "schema_version": "clearproof-bilateral-intent-v3",
                     "status": "completed",
                     "binding": intent_binding,
-                    "completed_at": now,
+                    "completed_at": received_at,
                     "result": result,
                 },
                 expected_revision=intent_revision,
@@ -321,6 +367,8 @@ class BilateralReceiverService:
     def __init__(self, config: BilateralReceiverConfig):
         if parse_target(config.recipient_did).did != config.recipient_did:
             raise ValueError("Bilateral receiver DID must be canonical")
+        if type(config.max_clock_skew_seconds) is not int or not 0 <= config.max_clock_skew_seconds <= 300:
+            raise ValueError("Bilateral max_clock_skew_seconds must be an integer between 0 and 300")
         self.config = config
 
     async def _resolve_transfer_and_context(
@@ -373,7 +421,9 @@ class BilateralReceiverService:
         signed_request = SignedBilateralRequest.model_validate(signed_request)
         if signed_request.recipient_did != self.config.recipient_did:
             raise BilateralProtocolError("Bilateral request recipient DID mismatch")
-        self.config.peer_trust.verify_request(signed_request, now=now)
+        self.config.peer_trust.verify_request(
+            signed_request, now=now, max_clock_skew_seconds=self.config.max_clock_skew_seconds
+        )
 
         # Recover persisted signed acknowledgment on authenticated exact retry BEFORE receipt-expiry
         # enforcement so a lost ack can still be recovered after receipt["expires_at"] passes.
@@ -416,6 +466,7 @@ class BilateralReceiverService:
             private_keys=self.config.private_keys,
             expected_recipient_did=self.config.recipient_did,
             now=now,
+            max_clock_skew_seconds=self.config.max_clock_skew_seconds,
         )
         retry_binding = record_digest(
             "clearproof/bilateral-retry-binding/v3",

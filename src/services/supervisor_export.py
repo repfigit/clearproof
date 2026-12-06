@@ -97,17 +97,74 @@ FORBIDDEN_EXPORT_KEYS = frozenset(
     }
 )
 
+# Explicit allowlist of safe structured metadata keys emitted by internal system WORM events.
+SYSTEM_EXPORT_METADATA_KEYS = frozenset(
+    {
+        "actor_id",
+        "attestation_count",
+        "conflicting_root_count",
+        "conflicting_roots",
+        "credential_id",
+        "delegated_by",
+        "dimension",
+        "event_id",
+        "hit_credential_count",
+        "hit_session_count",
+        "issuer_did",
+        "kind",
+        "method",
+        "outcome",
+        "policy_digest",
+        "provenance",
+        "reason",
+        "reason_code",
+        "recipient_key_id",
+        "replaced_key_id",
+        "revision",
+        "revoked_credential_count",
+        "role_count",
+        "root",
+        "sanctions_root",
+        "scanned_credentials",
+        "scanned_sessions",
+        "source_id",
+        "state",
+        "threshold",
+    }
+)
 
-def redact_sar_metadata(value: Any) -> tuple[Any, int]:
-    """Recursively remove forbidden SAR/raw-PII keys from metadata, returning (cleaned, redacted_count)."""
+# Caller-authored and legacy entries exclude free-text keys (e.g. ``reason``) and require
+# structured non-free-form string values when exported in supervisor packs.
+CALLER_EXPORT_METADATA_KEYS = SYSTEM_EXPORT_METADATA_KEYS - {"reason"}
+ALLOWED_EXPORT_METADATA_KEYS = SYSTEM_EXPORT_METADATA_KEYS
+
+SAFE_TRANSFER_REF_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
+SAFE_OPAQUE_VALUE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def redact_sar_metadata(
+    value: Any,
+    *,
+    allowed_keys: frozenset[str] = CALLER_EXPORT_METADATA_KEYS,
+    require_opaque_strings: bool = False,
+) -> tuple[Any, int]:
+    """Allowlist-sanitize metadata for external supervisor export, returning (cleaned, redacted_count)."""
     if isinstance(value, dict):
         cleaned: dict[str, Any] = {}
         removed = 0
         for key, item in value.items():
-            if key in FORBIDDEN_EXPORT_KEYS:
+            if key in FORBIDDEN_EXPORT_KEYS or key not in allowed_keys:
                 removed += 1
                 continue
-            sub_clean, sub_removed = redact_sar_metadata(item)
+            if require_opaque_strings and isinstance(item, str) and not SAFE_OPAQUE_VALUE_RE.fullmatch(item):
+                removed += 1
+                continue
+            sub_clean, sub_removed = redact_sar_metadata(
+                item,
+                allowed_keys=allowed_keys,
+                require_opaque_strings=require_opaque_strings,
+            )
             cleaned[key] = sub_clean
             removed += sub_removed
         return cleaned, removed
@@ -115,7 +172,14 @@ def redact_sar_metadata(value: Any) -> tuple[Any, int]:
         items = []
         removed = 0
         for item in value:
-            sub_clean, sub_removed = redact_sar_metadata(item)
+            if require_opaque_strings and isinstance(item, str) and not SAFE_OPAQUE_VALUE_RE.fullmatch(item):
+                removed += 1
+                continue
+            sub_clean, sub_removed = redact_sar_metadata(
+                item,
+                allowed_keys=allowed_keys,
+                require_opaque_strings=require_opaque_strings,
+            )
             items.append(sub_clean)
             removed += sub_removed
         return items, removed
@@ -133,6 +197,15 @@ def _contains_forbidden_keys(value: Any) -> bool:
     return False
 
 
+def _csv_safe_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula triggers on string cells before CSV serialization."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in _CSV_FORMULA_PREFIXES or value.lstrip(" \t\r\n").startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _render_csv(entries: list[dict[str, Any]]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
@@ -142,14 +215,14 @@ def _render_csv(entries: list[dict[str, Any]]) -> str:
     for entry in entries:
         writer.writerow(
             [
-                entry["sequence"],
-                entry["entry_id"],
-                entry["entry_origin"],
-                entry["event_type"],
-                entry["actor_id"],
-                entry["transfer_ref"],
-                entry["occurred_at"],
-                entry["entry_hash"],
+                _csv_safe_cell(entry["sequence"]),
+                _csv_safe_cell(entry["entry_id"]),
+                _csv_safe_cell(entry["entry_origin"]),
+                _csv_safe_cell(entry["event_type"]),
+                _csv_safe_cell(entry["actor_id"]),
+                _csv_safe_cell(entry["transfer_ref"]),
+                _csv_safe_cell(entry["occurred_at"]),
+                _csv_safe_cell(entry["entry_hash"]),
             ]
         )
     return buf.getvalue()
@@ -206,7 +279,19 @@ class SupervisorExportService:
         exported_entries: list[dict[str, Any]] = []
         redacted_fields = 0
         for entry in raw_entries:
-            clean_meta, removed = redact_sar_metadata(entry["metadata"])
+            entry_origin = entry.get("entry_origin", "legacy")
+            is_system = entry_origin == "system"
+            clean_meta, removed = redact_sar_metadata(
+                entry["metadata"],
+                allowed_keys=SYSTEM_EXPORT_METADATA_KEYS if is_system else CALLER_EXPORT_METADATA_KEYS,
+                require_opaque_strings=not is_system,
+            )
+            raw_ref = entry["transfer_ref"]
+            if isinstance(raw_ref, str) and SAFE_TRANSFER_REF_RE.fullmatch(raw_ref):
+                exported_ref = raw_ref
+            else:
+                exported_ref = "redacted"
+                removed += 1
             redacted_fields += removed
             exported_entries.append(
                 {
@@ -214,10 +299,10 @@ class SupervisorExportService:
                     "entry_id": entry["entry_id"],
                     "prev_hash": entry["prev_hash"],
                     "entry_hash": entry["entry_hash"],
-                    "entry_origin": entry.get("entry_origin", "legacy"),
+                    "entry_origin": entry_origin,
                     "event_type": entry["event_type"],
                     "actor_id": entry["actor_id"],
-                    "transfer_ref": entry["transfer_ref"],
+                    "transfer_ref": exported_ref,
                     "occurred_at": entry["occurred_at"],
                     "metadata": clean_meta,
                     "metadata_redacted": removed > 0,

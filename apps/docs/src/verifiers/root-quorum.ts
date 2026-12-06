@@ -1,4 +1,5 @@
 /** Pure WebCrypto offline verifier and digest-based reconciler for N-of-M root quorum bundles. */
+import { isFieldElementString } from './pilot-signals';
 import {
   HEX32_RE,
   canonicalJsonString,
@@ -18,6 +19,88 @@ const VALID_ROOT_KINDS: ReadonlySet<string> = new Set([
   'issuer-root',
   'issuance-root',
 ]);
+const OPAQUE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
+const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
+const MAX_SNAPSHOT_LIFETIME_SECONDS = 86400;
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const PATH_PART_RE = /^[A-Za-z0-9._-]+$/;
+const AUTHORITY_RE = /^([a-z0-9.-]+)(?::([1-9][0-9]{0,4}))?$/;
+const ROOT_SNAPSHOT_KEYS: ReadonlySet<string> = new Set([
+  'schema_version',
+  'proof_profile',
+  'tenant_id',
+  'chain_id',
+  'registry_address',
+  'kind',
+  'issuer_did',
+  'root',
+  'tree_depth',
+  'source_digest',
+  'revision',
+  'previous_digest',
+  'issued_at',
+  'expires_at',
+  'key_id',
+]);
+
+function isCanonicalDidWeb(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 512 || !value.startsWith('did:web:')) return false;
+  const parts = value.slice(8).split(':');
+  const authority = parts[0].replaceAll('%3A', ':');
+  const match = AUTHORITY_RE.exec(authority);
+  if (!match) return false;
+  const [, host, portString] = match;
+  const labels = host.split('.');
+  if (
+    host.length > 253 ||
+    labels.length < 2 ||
+    !/[a-z]/.test(labels[labels.length - 1]) ||
+    labels.some(label => !DNS_LABEL_RE.test(label))
+  ) {
+    return false;
+  }
+  const port = portString ? Number(portString) : 443;
+  if (port > 65535 || (portString && port === 443)) return false;
+  return !parts.slice(1).some(part => !PATH_PART_RE.test(part) || part === '.' || part === '..');
+}
+
+function isValidBrowserRootSnapshot(snap: Record<string, unknown>): boolean {
+  if (
+    snap.schema_version !== 'clearproof-root-snapshot-v1' ||
+    snap.proof_profile !== 'clearproof-credential-v1' ||
+    typeof snap.tenant_id !== 'string' ||
+    !OPAQUE_ID_RE.test(snap.tenant_id) ||
+    !isSafePositiveInt(snap.chain_id) ||
+    typeof snap.registry_address !== 'string' ||
+    !ADDRESS_RE.test(snap.registry_address) ||
+    snap.registry_address === ZERO_ADDRESS ||
+    typeof snap.kind !== 'string' ||
+    !VALID_ROOT_KINDS.has(snap.kind) ||
+    !isFieldElementString(snap.root) ||
+    !isSafePositiveInt(snap.tree_depth) ||
+    snap.tree_depth > 32 ||
+    typeof snap.source_digest !== 'string' ||
+    !HEX32_RE.test(snap.source_digest) ||
+    !isSafePositiveInt(snap.revision) ||
+    !isSafeNonNegativeInt(snap.issued_at) ||
+    !isSafePositiveInt(snap.expires_at) ||
+    !(snap.issued_at < snap.expires_at && snap.expires_at - snap.issued_at <= MAX_SNAPSHOT_LIFETIME_SECONDS) ||
+    typeof snap.key_id !== 'string' ||
+    !HEX32_RE.test(snap.key_id)
+  ) {
+    return false;
+  }
+  const expectedPrev =
+    snap.revision === 1
+      ? snap.previous_digest === null
+      : typeof snap.previous_digest === 'string' && HEX32_RE.test(snap.previous_digest);
+  if (!expectedPrev) return false;
+  if (snap.kind === 'issuance-root') {
+    return isCanonicalDidWeb(snap.issuer_did);
+  }
+  return snap.issuer_did === null;
+}
 
 interface ParsedBrowserAuthority {
   publicKey: string;
@@ -50,9 +133,11 @@ async function parseBrowserQuorumPolicy(policy: unknown): Promise<ParsedBrowserQ
   } = policy;
   if (
     typeof tenantId !== 'string' ||
-    tenantId.length === 0 ||
+    !OPAQUE_ID_RE.test(tenantId) ||
     !isSafePositiveInt(chainId) ||
     typeof registryAddress !== 'string' ||
+    !ADDRESS_RE.test(registryAddress) ||
+    registryAddress === ZERO_ADDRESS ||
     typeof kind !== 'string' ||
     !VALID_ROOT_KINDS.has(kind) ||
     !isSafePositiveInt(threshold) ||
@@ -87,7 +172,12 @@ async function parseBrowserQuorumPolicy(policy: unknown): Promise<ParsedBrowserQ
     const compromisedAt = raw.compromised_at ?? null;
     if (compromisedAt !== null && !isSafeNonNegativeInt(compromisedAt)) return null;
     const issuerDids = raw.issuer_dids ?? [];
-    if (!Array.isArray(issuerDids) || !issuerDids.every((item): item is string => typeof item === 'string')) {
+    if (
+      !Array.isArray(issuerDids) ||
+      issuerDids.length > 256 ||
+      !issuerDids.every(isCanonicalDidWeb) ||
+      new Set(issuerDids).size !== issuerDids.length
+    ) {
       return null;
     }
     const keyId = await sha256Hex(concatBytes(encoder.encode('clearproof/root-key/v1\0'), hexToBytes(raw.public_key)));
@@ -123,18 +213,13 @@ async function verifyParsedQuorumBundle(
     bundle.schema_version !== 'clearproof-root-quorum-v1' ||
     !isPlainObject(bundle.snapshot) ||
     !Array.isArray(bundle.attestations) ||
-    bundle.attestations.length === 0
+    bundle.attestations.length === 0 ||
+    bundle.attestations.length > 64
   ) {
     return { valid: false, validSigners: 0, root: null, snapshotDigest: null, reasons: ['malformed_bundle'] };
   }
   const snap = bundle.snapshot;
-  if (
-    snap.schema_version !== 'clearproof-root-snapshot-v1' ||
-    typeof snap.root !== 'string' ||
-    snap.root.length === 0 ||
-    !isSafeNonNegativeInt(snap.issued_at) ||
-    !isSafePositiveInt(snap.expires_at)
-  ) {
+  if (!isValidBrowserRootSnapshot(snap)) {
     return { valid: false, validSigners: 0, root: null, snapshotDigest: null, reasons: ['malformed_snapshot'] };
   }
   if (
@@ -145,10 +230,20 @@ async function verifyParsedQuorumBundle(
   ) {
     return { valid: false, validSigners: 0, root: null, snapshotDigest: null, reasons: ['scope_mismatch'] };
   }
-  if (!(snap.issued_at <= now && now < snap.expires_at) || now - snap.issued_at > parsedPolicy.maxStalenessSeconds) {
+  const issuedAt = snap.issued_at as number;
+  const expiresAt = snap.expires_at as number;
+  if (!(issuedAt <= now && now < expiresAt) || now - issuedAt > parsedPolicy.maxStalenessSeconds) {
     return { valid: false, validSigners: 0, root: null, snapshotDigest: null, reasons: ['stale_or_expired_snapshot'] };
   }
-  const canonicalSnapBytes = encoder.encode(canonicalJsonString(snap));
+  let canonicalSnapBytes: Uint8Array<ArrayBuffer>;
+  try {
+    canonicalSnapBytes = encoder.encode(canonicalJsonString(snap));
+  } catch {
+    return { valid: false, validSigners: 0, root: null, snapshotDigest: null, reasons: ['noncanonical_snapshot'] };
+  }
+  if (!Object.keys(snap).every(key => ROOT_SNAPSHOT_KEYS.has(key))) {
+    return { valid: false, validSigners: 0, root: null, snapshotDigest: null, reasons: ['malformed_snapshot'] };
+  }
   const signingMessage = concatBytes(encoder.encode('clearproof/root-approval/v1\0'), canonicalSnapBytes);
   const seenKeys = new Set<string>();
   let validSigners = 0;
@@ -170,7 +265,7 @@ async function verifyParsedQuorumBundle(
     // only. Authority validity is judged against the signed snapshot's `issued_at` and the verifier clock.
     if (
       !auth ||
-      !(auth.notBefore <= snap.issued_at && now < auth.notAfter) ||
+      !(auth.notBefore <= issuedAt && now < auth.notAfter) ||
       (auth.compromisedAt !== null && auth.compromisedAt <= now) ||
       (snap.kind === 'issuance-root' &&
         (typeof snap.issuer_did !== 'string' || !auth.issuerDids.includes(snap.issuer_did)))
@@ -185,7 +280,7 @@ async function verifyParsedQuorumBundle(
     return { valid: false, validSigners, root: null, snapshotDigest: null, reasons: ['insufficient_quorum'] };
   }
   const snapshotDigest = await sha256Hex(concatBytes(encoder.encode('clearproof/root-snapshot/v1\0'), canonicalSnapBytes));
-  return { valid: true, validSigners, root: snap.root, snapshotDigest, reasons: [] };
+  return { valid: true, validSigners, root: snap.root as string, snapshotDigest, reasons: [] };
 }
 
 /**

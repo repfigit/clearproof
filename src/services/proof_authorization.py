@@ -9,6 +9,7 @@ from src.protocol.canonical import record_digest
 from src.protocol.decision_attestation import DecisionSigner
 from src.protocol.information_approval import InformationTrustStore, SignedInformationApproval
 from src.protocol.transfer_information import validate_transfer_information
+from src.prover.pilot_current import expected_current_signals
 from src.prover.pilot_verifier import PilotProof, public_signals
 from src.sar.pilot_envelope import MAX_PAYLOAD_BYTES, RecipientTrustStore, seal_pilot_envelope
 from src.services.authorization_evidence import retain_authorization_evidence
@@ -77,13 +78,12 @@ class ProofAuthorizationService(ProofInspectionService):
             "payload_digest": hashlib.sha256(pii).hexdigest(),
             "information_approval": information_approval.model_dump(mode="json"),
         }
-        cached = await self._store.lookup_idempotent("consume-proof", idempotency_key, idempotent_request)
-        if cached is not None:
-            return cached
-
-        # Pre-check nullifier and information approval before running slow pairing
-        # outside the tenant advisory lock.
+        # Pre-check idempotency and consumption atomically in one transaction before
+        # running slow pairing outside the tenant advisory lock.
         async with self._store.transaction() as tx:
+            cached = await self._store.lookup_idempotent_on_tx(tx, "consume-proof", idempotency_key, idempotent_request)
+            if cached is not None:
+                return cached
             if await tx.is_consumed(nullifier):
                 raise ReplayConflict("Authorization is already consumed")
             if await tx.is_transfer_authorized(self._context.transfer_digest):
@@ -99,21 +99,42 @@ class ProofAuthorizationService(ProofInspectionService):
 
         async def persist(tx):
             # ``now`` was captured before pairing and the tenant-lock wait. Re-read the
-            # clock at commit so a proof that expired meanwhile is not consumed.
-            if commit_clock is not None and commit_clock() >= int(signals[5]):
+            # clock at commit so proof, approval, root, valuation, fact, policy, recipient,
+            # and decision-authority validity are all enforced at commit time.
+            commit_now = now if commit_clock is None else commit_clock()
+            if type(commit_now) is not int or not now <= commit_now < 2**53:
+                raise ValueError("Invalid authorization commit clock")
+            if commit_now >= int(signals[5]):
                 raise AuthorizationRejected("Proof expired before the authorization committed")
             if await tx.is_consumed(nullifier):
                 raise ReplayConflict("Authorization is already consumed")
             if await tx.is_transfer_authorized(self._context.transfer_digest):
                 raise ReplayConflict("Transfer is already authorized")
-            external, _ = await self._revalidate_evaluation_state(
-                tx, credential_id, fact_ids, fact_trust=fact_trust, now=now
+            information_trust.verify(
+                information_approval,
+                pii,
+                self._inputs["transfer"],
+                self._context,
+                credential_id=credential_id,
+                now=commit_now,
             )
-            checked, decision = self._finish_evaluation(external, inspection, proof, signals, now=now)
+            external, credential = await self._revalidate_evaluation_state(
+                tx, credential_id, fact_ids, fact_trust=fact_trust, now=commit_now
+            )
+            expected = expected_current_signals(
+                artifacts=self._verifier.artifacts,
+                credential=credential,
+                signals=signals,
+                now=commit_now,
+                **self._inputs,
+            )
+            if expected != signals:
+                raise AuthorizationRejected("Current proof statement is no longer valid at commit")
+            checked, decision = self._finish_evaluation(external, inspection, proof, signals, now=commit_now)
             if decision is None or decision.outcome != "ALLOW":
                 raise AuthorizationRejected("Current proof and policy must yield ALLOW")
             policy = self._inputs["policy_trust"].for_transfer(
-                self._inputs["transfer"], self._context, tenant_id=self._principal.tenant_id, now=now
+                self._inputs["transfer"], self._context, tenant_id=self._principal.tenant_id, now=commit_now
             )
             evidence_id = await retain_authorization_evidence(
                 tx,
@@ -122,7 +143,7 @@ class ProofAuthorizationService(ProofInspectionService):
                 credential_id=credential_id,
                 fact_ids=fact_ids,
                 policy=policy,
-                now=now,
+                now=commit_now,
             )
             envelope = seal_pilot_envelope(
                 pii,
@@ -131,7 +152,7 @@ class ProofAuthorizationService(ProofInspectionService):
                 self._inputs["transfer"],
                 self._context,
                 proof_digest=request["proof_digest"],
-                now=now,
+                now=commit_now,
             )
             envelope_digest = record_digest("clearproof/pilot-envelope/v1", envelope)
             proof_id = record_digest("clearproof/authorized-proof/v1", {**request, "envelope_digest": envelope_digest})
@@ -146,7 +167,7 @@ class ProofAuthorizationService(ProofInspectionService):
                 "manifest_digest": checked.manifest_digest,
                 "proof_profile": checked.proof_profile,
                 "nullifier": nullifier,
-                "authorized_at": now,
+                "authorized_at": commit_now,
                 "expires_at": int(signals[5]),
                 "outcome": "ALLOW",
                 "execution": "not-requested",
@@ -177,7 +198,7 @@ class ProofAuthorizationService(ProofInspectionService):
             await tx.append_worm_audit(
                 event_type="authorization_consumed",
                 transfer_ref=receipt_id,
-                occurred_at=now,
+                occurred_at=commit_now,
                 metadata={
                     "policy_digest": decision.policy_digest,
                     "outcome": "ALLOW",

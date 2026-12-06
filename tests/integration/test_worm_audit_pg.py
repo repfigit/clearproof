@@ -49,7 +49,7 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
             event_type="external-review-opened",
             transfer_ref="tx-w-1",
             occurred_at=1788650000,
-            metadata={"issuer": "did:web:issuer.example"},
+            metadata={"issuer_did": "did:web:issuer.example"},
         )
     )
     e2 = await ledger_a.append(
@@ -65,7 +65,7 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
             event_type="bilateral-accepted",
             transfer_ref="tx-w-1",
             occurred_at=1788650020,
-            metadata={"peer": "did:web:beneficiary.example"},
+            metadata={"source_id": "beneficiary-vasp"},
         )
     )
     assert (e1["sequence"], e2["sequence"], e3["sequence"]) == (1, 2, 3)

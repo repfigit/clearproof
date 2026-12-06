@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from pydantic import Field, model_validator
 
 from src.protocol.bridges.pilot_bilateral import PROFILE as LOCAL_BILATERAL_PROFILE
-from src.protocol.bridges.pilot_bilateral import REQUEST_FIELDS
+from src.protocol.bridges.pilot_bilateral import REQUEST_FIELDS, validate_bilateral_authorization_signals
 from src.protocol.canonical import canonical_bytes, record_digest
 from src.protocol.decision_attestation import DecisionTrustStore, SignedDecision
 from src.protocol.discovery_profile import parse_target
@@ -105,14 +105,19 @@ class BilateralPeerTrustStore:
         signing_bytes: bytes,
         signature_hex: str,
         now: int,
+        max_clock_skew_seconds: int = 0,
     ) -> BilateralPeerAuthority:
         peer = self._by_key.get(key_id)
         if (
             peer is None
             or type(now) is not int
             or now < 0
+            or type(max_clock_skew_seconds) is not int
+            or not 0 <= max_clock_skew_seconds <= 300
             or peer.peer_did != expected_did
-            or not peer.not_before <= timestamp <= now < peer.not_after
+            or not peer.not_before <= timestamp <= now + max_clock_skew_seconds
+            or not timestamp < peer.not_after
+            or not now < peer.not_after
             or (peer.compromised_at is not None and peer.compromised_at <= now)
         ):
             raise BilateralProtocolError("Bilateral signer is outside active peer authority")
@@ -124,7 +129,9 @@ class BilateralPeerTrustStore:
             raise BilateralProtocolError("Bilateral Ed25519 signature verification failed") from None
         return peer
 
-    def verify_request(self, request: SignedBilateralRequest, *, now: int) -> BilateralPeerAuthority:
+    def verify_request(
+        self, request: SignedBilateralRequest, *, now: int, max_clock_skew_seconds: int = 0
+    ) -> BilateralPeerAuthority:
         request = SignedBilateralRequest.model_validate(request)
         if request.request_id != record_digest("clearproof/trp-pilot-payload/v3", request.payload):
             raise BilateralProtocolError("Bilateral request_id does not match payload digest")
@@ -135,6 +142,7 @@ class BilateralPeerTrustStore:
             signing_bytes=request.signing_bytes(),
             signature_hex=request.signature,
             now=now,
+            max_clock_skew_seconds=max_clock_skew_seconds,
         )
 
     def verify_response(
@@ -145,6 +153,7 @@ class BilateralPeerTrustStore:
         expected_receipt_id: str,
         expected_responder_did: str,
         now: int,
+        max_clock_skew_seconds: int = 0,
     ) -> BilateralPeerAuthority:
         response = SignedBilateralResponse.model_validate(response)
         if (
@@ -160,6 +169,7 @@ class BilateralPeerTrustStore:
             signing_bytes=response.signing_bytes(),
             signature_hex=response.signature,
             now=now,
+            max_clock_skew_seconds=max_clock_skew_seconds,
         )
 
 
@@ -301,6 +311,7 @@ def verify_and_open_bilateral_request(
     private_keys: dict[str, bytes],
     expected_recipient_did: str,
     now: int,
+    max_clock_skew_seconds: int = 0,
 ) -> dict:
     """Authenticate sender, decision, HPKE v2 envelope, transfer info, and info approval.
 
@@ -310,7 +321,7 @@ def verify_and_open_bilateral_request(
     request = SignedBilateralRequest.model_validate(request)
     if request.recipient_did != expected_recipient_did:
         raise BilateralProtocolError("Bilateral request recipient DID mismatch")
-    peer_trust.verify_request(request, now=now)
+    peer_trust.verify_request(request, now=now, max_clock_skew_seconds=max_clock_skew_seconds)
     payload = request.payload
     expected_keys = {
         "profile",
@@ -347,6 +358,7 @@ def verify_and_open_bilateral_request(
         raise BilateralProtocolError("Bilateral authorization receipt is invalid or expired")
 
     try:
+        validate_bilateral_authorization_signals(authorization["signals"], receipt=receipt, context=context)
         decision_trust.verify(SignedDecision.model_validate(payload["decision"]), receipt, context, verified_at=now)
         envelope_digest = record_digest("clearproof/pilot-envelope/v1", payload["envelope"])
         if (

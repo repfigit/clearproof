@@ -17,6 +17,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from src.protocol.canonical import canonical_bytes
+from src.prover.pilot_verifier import public_signals
 
 __all__ = ["TAIP10Bridge"]
 
@@ -74,6 +75,7 @@ class TAIP10Bridge:
         signing_key: Ed25519PrivateKey | None = None,
     ) -> dict[str, Any]:
         """Build a TAIP-10 Verifiable Presentation carrying non-PII pilot-transfer-v3 evidence."""
+        validated_signals = public_signals(authorization_request["signals"])
         issuance_date = datetime.fromtimestamp(int(receipt["authorized_at"]), tz=timezone.utc).isoformat()
         expiration_date = datetime.fromtimestamp(int(receipt["expires_at"]), tz=timezone.utc).isoformat()
         verifiable_credential: dict[str, Any] = {
@@ -91,7 +93,7 @@ class TAIP10Bridge:
                 "transfer_digest": authorization_request["transfer_digest"],
                 "context_digest": authorization_request["context_digest"],
                 "proof_digest": authorization_request["proof_digest"],
-                "public_signals": list(authorization_request["signals"]),
+                "public_signals": list(validated_signals),
                 "recipient_key_id": authorization_request["recipient_key_id"],
             },
         }

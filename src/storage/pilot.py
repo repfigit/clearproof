@@ -133,17 +133,23 @@ class PilotStore:
         record_id = hashlib.sha256((operation + "\0" + key).encode()).hexdigest()
         return record_id, request_digest
 
+    async def lookup_idempotent_on_tx(
+        self, tx: "PilotTransaction", operation: str, key: str, request: dict
+    ) -> dict | None:
+        """Check an idempotency record inside an already-open tenant transaction."""
+        record_id, request_digest = self._idempotency_binding(operation, key, request)
+        row = await tx._row("idempotency", record_id)
+        if not row:
+            return None
+        cached = self._cipher.open(self.tenant_id, "idempotency", record_id, row)
+        if not hmac.compare_digest(cached["request_digest"], request_digest):
+            raise RecordConflict("Idempotency key belongs to a different request or actor")
+        return cached["result"]
+
     async def lookup_idempotent(self, operation: str, key: str, request: dict) -> dict | None:
         """Check an idempotency record in a short transaction without running slow work."""
-        record_id, request_digest = self._idempotency_binding(operation, key, request)
         async with self.transaction() as tx:
-            row = await tx._row("idempotency", record_id)
-            if not row:
-                return None
-            cached = self._cipher.open(self.tenant_id, "idempotency", record_id, row)
-            if not hmac.compare_digest(cached["request_digest"], request_digest):
-                raise RecordConflict("Idempotency key belongs to a different request or actor")
-            return cached["result"]
+            return await self.lookup_idempotent_on_tx(tx, operation, key, request)
 
     async def run_idempotent(
         self,

@@ -186,14 +186,20 @@ export function loadSyntheticQuorumFixture(): SyntheticQuorumFixture {
   const signBundle = (root: string, signers: Array<{ privateKey: ReturnType<typeof createPrivateKey>; keyId: string }>) => {
     const snapshot = {
       schema_version: 'clearproof-root-snapshot-v1',
+      proof_profile: 'clearproof-credential-v1',
       tenant_id: tenantId,
       chain_id: chainId,
       registry_address: registryAddress,
       kind,
+      issuer_did: null,
       root,
+      tree_depth: 20,
+      source_digest: 'a'.repeat(64),
       revision: 1,
+      previous_digest: null,
       issued_at: issuedAt,
       expires_at: expiresAt,
+      key_id: signers[0].keyId,
     };
     const msg = Buffer.concat([
       Buffer.from('clearproof/root-approval/v1\0', 'ascii'),

@@ -1,5 +1,7 @@
 /** Pure-TypeScript offline verifier and digest-based reconciler for N-of-M root quorum bundles. */
 import { canonicalBytes, recordDigest } from './canonical.js';
+import { parseTarget } from './discovery-profile.js';
+import { isFieldElementString } from './field.js';
 import {
   HEX32_RE,
   derivedKeyId,
@@ -10,6 +12,73 @@ import {
 } from './verifier-primitives.js';
 
 const VALID_ROOT_KINDS: ReadonlySet<string> = new Set(['issuance-root', 'issuer-root', 'sanctions-root']);
+const OPAQUE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
+const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
+const MAX_SNAPSHOT_LIFETIME_SECONDS = 86400;
+const ROOT_SNAPSHOT_KEYS: ReadonlySet<string> = new Set([
+  'schema_version',
+  'proof_profile',
+  'tenant_id',
+  'chain_id',
+  'registry_address',
+  'kind',
+  'issuer_did',
+  'root',
+  'tree_depth',
+  'source_digest',
+  'revision',
+  'previous_digest',
+  'issued_at',
+  'expires_at',
+  'key_id',
+]);
+
+function isCanonicalDidWeb(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.startsWith('did:web:')) return false;
+  try {
+    return parseTarget(value).did === value;
+  } catch {
+    return false;
+  }
+}
+
+function isValidRootSnapshot(snap: Record<string, unknown>): boolean {
+  if (
+    snap.schema_version !== 'clearproof-root-snapshot-v1' ||
+    snap.proof_profile !== 'clearproof-credential-v1' ||
+    typeof snap.tenant_id !== 'string' ||
+    !OPAQUE_ID_RE.test(snap.tenant_id) ||
+    !isPositiveSafeInt(snap.chain_id) ||
+    typeof snap.registry_address !== 'string' ||
+    !ADDRESS_RE.test(snap.registry_address) ||
+    snap.registry_address === ZERO_ADDRESS ||
+    typeof snap.kind !== 'string' ||
+    !VALID_ROOT_KINDS.has(snap.kind) ||
+    !isFieldElementString(snap.root) ||
+    !isPositiveSafeInt(snap.tree_depth) ||
+    snap.tree_depth > 32 ||
+    typeof snap.source_digest !== 'string' ||
+    !HEX32_RE.test(snap.source_digest) ||
+    !isPositiveSafeInt(snap.revision) ||
+    !isNonNegativeSafeInt(snap.issued_at) ||
+    !isPositiveSafeInt(snap.expires_at) ||
+    !(snap.issued_at < snap.expires_at && snap.expires_at - snap.issued_at <= MAX_SNAPSHOT_LIFETIME_SECONDS) ||
+    typeof snap.key_id !== 'string' ||
+    !HEX32_RE.test(snap.key_id)
+  ) {
+    return false;
+  }
+  const expectedPrev =
+    snap.revision === 1
+      ? snap.previous_digest === null
+      : typeof snap.previous_digest === 'string' && HEX32_RE.test(snap.previous_digest);
+  if (!expectedPrev) return false;
+  if (snap.kind === 'issuance-root') {
+    return isCanonicalDidWeb(snap.issuer_did);
+  }
+  return snap.issuer_did === null;
+}
 
 export interface OfflineRootQuorumResult {
   valid: boolean;
@@ -63,9 +132,11 @@ function parseQuorumPolicy(policy: unknown): ParsedQuorumPolicy | null {
   } = policy;
   if (
     typeof tenantId !== 'string' ||
-    tenantId.length === 0 ||
+    !OPAQUE_ID_RE.test(tenantId) ||
     !isPositiveSafeInt(chainId) ||
     typeof registryAddress !== 'string' ||
+    !ADDRESS_RE.test(registryAddress) ||
+    registryAddress === ZERO_ADDRESS ||
     typeof kind !== 'string' ||
     !VALID_ROOT_KINDS.has(kind) ||
     !isPositiveSafeInt(threshold) ||
@@ -100,7 +171,12 @@ function parseQuorumPolicy(policy: unknown): ParsedQuorumPolicy | null {
     const compromisedAt = raw.compromised_at ?? null;
     if (compromisedAt !== null && !isNonNegativeSafeInt(compromisedAt)) return null;
     const issuerDids = raw.issuer_dids ?? [];
-    if (!Array.isArray(issuerDids) || !issuerDids.every((item): item is string => typeof item === 'string')) {
+    if (
+      !Array.isArray(issuerDids) ||
+      issuerDids.length > 256 ||
+      !issuerDids.every(isCanonicalDidWeb) ||
+      new Set(issuerDids).size !== issuerDids.length
+    ) {
       return null;
     }
     const keyId = rootKeyId(raw.public_key);
@@ -138,18 +214,13 @@ export function verifyRootQuorumOffline(
     bundle.schema_version !== 'clearproof-root-quorum-v1' ||
     !isPlainObject(bundle.snapshot) ||
     !Array.isArray(bundle.attestations) ||
-    bundle.attestations.length === 0
+    bundle.attestations.length === 0 ||
+    bundle.attestations.length > 64
   ) {
     return { valid: false, validSigners: 0, threshold: parsedPolicy.threshold, root: null, reasons: ['malformed_bundle'] };
   }
   const snap = bundle.snapshot;
-  if (
-    snap.schema_version !== 'clearproof-root-snapshot-v1' ||
-    typeof snap.root !== 'string' ||
-    snap.root.length === 0 ||
-    !isNonNegativeSafeInt(snap.issued_at) ||
-    !isPositiveSafeInt(snap.expires_at)
-  ) {
+  if (!isValidRootSnapshot(snap)) {
     return { valid: false, validSigners: 0, threshold: parsedPolicy.threshold, root: null, reasons: ['malformed_snapshot'] };
   }
   if (
@@ -160,7 +231,9 @@ export function verifyRootQuorumOffline(
   ) {
     return { valid: false, validSigners: 0, threshold: parsedPolicy.threshold, root: null, reasons: ['scope_mismatch'] };
   }
-  if (!(snap.issued_at <= now && now < snap.expires_at) || now - snap.issued_at > parsedPolicy.maxStalenessSeconds) {
+  const issuedAt = snap.issued_at as number;
+  const expiresAt = snap.expires_at as number;
+  if (!(issuedAt <= now && now < expiresAt) || now - issuedAt > parsedPolicy.maxStalenessSeconds) {
     return { valid: false, validSigners: 0, threshold: parsedPolicy.threshold, root: null, reasons: ['stale_or_expired_snapshot'] };
   }
 
@@ -169,6 +242,9 @@ export function verifyRootQuorumOffline(
     signingMessage = Buffer.concat([Buffer.from('clearproof/root-approval/v1\0', 'ascii'), canonicalBytes(snap)]);
   } catch {
     return { valid: false, validSigners: 0, threshold: parsedPolicy.threshold, root: null, reasons: ['noncanonical_snapshot'] };
+  }
+  if (!Object.keys(snap).every(key => ROOT_SNAPSHOT_KEYS.has(key))) {
+    return { valid: false, validSigners: 0, threshold: parsedPolicy.threshold, root: null, reasons: ['malformed_snapshot'] };
   }
 
   const seenKeys = new Set<string>();
@@ -191,7 +267,7 @@ export function verifyRootQuorumOffline(
     // `signed_at` is outside the Ed25519 signature (anyone can rewrite it), so it is informational
     // only. Authority validity is judged against the signed snapshot's `issued_at` and the verifier clock.
     if (
-      !(auth.notBefore <= snap.issued_at && now < auth.notAfter) ||
+      !(auth.notBefore <= issuedAt && now < auth.notAfter) ||
       (auth.compromisedAt !== null && auth.compromisedAt <= now) ||
       (snap.kind === 'issuance-root' && (typeof snap.issuer_did !== 'string' || !auth.issuerDids.includes(snap.issuer_did)))
     ) {
@@ -205,7 +281,7 @@ export function verifyRootQuorumOffline(
   if (validSigners < parsedPolicy.threshold) {
     return { valid: false, validSigners, threshold: parsedPolicy.threshold, root: null, reasons: ['insufficient_quorum'] };
   }
-  return { valid: true, validSigners, threshold: parsedPolicy.threshold, root: snap.root, reasons: [] };
+  return { valid: true, validSigners, threshold: parsedPolicy.threshold, root: snap.root as string, reasons: [] };
 }
 
 /**
