@@ -130,12 +130,10 @@ class BilateralTransportService:
         }
 
     def _resolve_scope(self, record: dict) -> TransferScope:
-        if self.config.scope is not None:
-            return self.config.scope
         transfer_data = record.get("transfer")
         context_data = record.get("context")
         if not isinstance(transfer_data, dict) or not isinstance(context_data, dict):
-            raise BilateralProtocolError("Retained proof record lacks transfer/context for dynamic scope resolution")
+            raise BilateralProtocolError("Retained proof record lacks transfer/context for scope verification")
         scope = TransferScope(
             tenant_id=transfer_data["tenant_id"],
             transfer_id=transfer_data["transfer_id"],
@@ -143,7 +141,9 @@ class BilateralTransportService:
             registry_address=context_data["deployment_address"],
         )
         if scope.tenant_id != self.events.principal.tenant_id:
-            raise BilateralProtocolError("Dynamic bilateral scope tenant differs from authenticated principal")
+            raise BilateralProtocolError("Bilateral scope tenant differs from authenticated principal")
+        if self.config.scope is not None and scope != self.config.scope:
+            raise BilateralProtocolError("Retained proof scope does not match configured bilateral sender scope")
         return scope
 
     async def send(self, request: BilateralSendRequest, *, now: int) -> dict:

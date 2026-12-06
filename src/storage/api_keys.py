@@ -114,13 +114,15 @@ class TenantApiKeyStore:
 
         key_id = "k_" + secrets.token_hex(12)
         raw_secret, prefix, key_hash = generate_api_key_secret()
+        # Preserve original delegator attribution when a delegated admin creates a same-actor key.
+        effective_created_by = principal.delegated_by or principal.actor_id
         async with self._db.connection() as conn, conn.transaction():
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
                     "INSERT INTO tenant_api_keys "
                     "(key_id, tenant_id, actor_id, key_hash, key_prefix, roles, issuer_dids, "
-                    " label, created_at, expires_at, created_by) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                    " label, created_at, expires_at, created_by, actor_delegation_verified) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE) "
                     "RETURNING key_id, tenant_id, actor_id, key_prefix, roles, issuer_dids, "
                     "          label, created_at, expires_at, revoked_at, created_by",
                     (
@@ -134,7 +136,7 @@ class TenantApiKeyStore:
                         request.label,
                         now,
                         request.expires_at,
-                        principal.actor_id,
+                        effective_created_by,
                     ),
                 )
                 row = await cur.fetchone()
@@ -149,7 +151,7 @@ class TenantApiKeyStore:
                         occurred_at=now,
                         metadata={
                             "actor_id": request.actor_id,
-                            "delegated_by": principal.actor_id,
+                            "delegated_by": effective_created_by,
                             "role_count": len(request.roles),
                         },
                     ),
@@ -167,7 +169,8 @@ class TenantApiKeyStore:
         async with self._db.connection() as conn:
             async with conn.cursor(row_factory=dict_row) as cur:
                 await cur.execute(
-                    "SELECT tenant_id, actor_id, roles, issuer_dids, expires_at, revoked_at, created_by "
+                    "SELECT tenant_id, actor_id, roles, issuer_dids, expires_at, revoked_at, "
+                    "       created_by, actor_delegation_verified "
                     "FROM tenant_api_keys WHERE key_hash = %s",
                     (key_hash,),
                 )
@@ -179,12 +182,16 @@ class TenantApiKeyStore:
         if row["expires_at"] is not None and now >= int(row["expires_at"]):
             return None
         created_by = row.get("created_by")
+        is_cross_actor = bool(created_by and created_by != row["actor_id"])
+        if is_cross_actor and not row.get("actor_delegation_verified", False):
+            # Fail closed on pre-policy cross-actor keys until explicitly rotated/re-issued.
+            return None
         return Principal(
             tenant_id=row["tenant_id"],
             actor_id=row["actor_id"],
             roles=tuple(row["roles"]),
             issuer_dids=tuple(row["issuer_dids"]),
-            delegated_by=created_by if created_by and created_by != row["actor_id"] else None,
+            delegated_by=created_by if is_cross_actor else None,
         )
 
     async def list_keys(self, principal: Principal) -> list[dict[str, Any]]:
@@ -285,11 +292,12 @@ class TenantApiKeyStore:
                     (now, principal.tenant_id, key_id),
                 )
                 effective_expires = expires_at
+                effective_created_by = principal.delegated_by or principal.actor_id
                 await cur.execute(
                     "INSERT INTO tenant_api_keys "
                     "(key_id, tenant_id, actor_id, key_hash, key_prefix, roles, issuer_dids, "
-                    " label, created_at, expires_at, created_by) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                    " label, created_at, expires_at, created_by, actor_delegation_verified) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE) "
                     "RETURNING key_id, tenant_id, actor_id, key_prefix, roles, issuer_dids, "
                     "          label, created_at, expires_at, revoked_at, created_by",
                     (
@@ -303,7 +311,7 @@ class TenantApiKeyStore:
                         old["label"],
                         now,
                         effective_expires,
-                        principal.actor_id,
+                        effective_created_by,
                     ),
                 )
                 created = await cur.fetchone()
@@ -319,7 +327,7 @@ class TenantApiKeyStore:
                         metadata={
                             "replaced_key_id": key_id,
                             "actor_id": old["actor_id"],
-                            "delegated_by": principal.actor_id,
+                            "delegated_by": effective_created_by,
                         },
                     ),
                 )

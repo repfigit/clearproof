@@ -19,3 +19,8 @@ CREATE TABLE IF NOT EXISTS tenant_api_keys (
 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant
     ON tenant_api_keys (tenant_id, created_at DESC);
 """
+
+TENANT_API_KEYS_DELEGATION_VERIFIED_MIGRATION = """
+ALTER TABLE tenant_api_keys
+    ADD COLUMN IF NOT EXISTS actor_delegation_verified BOOLEAN NOT NULL DEFAULT FALSE;
+"""

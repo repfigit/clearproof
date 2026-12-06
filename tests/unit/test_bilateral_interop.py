@@ -150,6 +150,8 @@ def _make_bilateral_bundle():
 
     record = {
         **authorization_request,
+        "transfer": transfer.model_dump(mode="json"),
+        "context": context.model_dump(mode="json"),
         "recipient_envelope": envelope,
         "decision_attestation": signed_decision.model_dump(mode="json"),
         "information_approval": fx["signed_info"].model_dump(mode="json"),

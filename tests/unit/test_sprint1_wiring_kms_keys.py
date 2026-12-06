@@ -170,6 +170,7 @@ class _FakeApiKeysDB:
                         "expires_at": params[9],
                         "revoked_at": None,
                         "created_by": params[10],
+                        "actor_delegation_verified": True,
                     }
                     db.keys[row["key_id"]] = row
                     self._res = [dict(row)]
@@ -567,6 +568,18 @@ async def test_tenant_admin_cannot_delegate_scope_it_does_not_hold():
     )
     with pytest.raises(ApiKeyScopeError):
         await store.create(delegated_admin, CreateApiKeyRequest(actor_id="sub-bot", roles=("usage:read",)), now=1200)
+    # Delegated admin creating a same-actor key preserves original delegator attribution (W1-#1).
+    same_actor_delegated = await store.create(
+        delegated_admin, CreateApiKeyRequest(actor_id="delegated-admin", roles=("usage:read",)), now=1200
+    )
+    assert same_actor_delegated["created_by"] == "admin-w"
+    reauth = await store.authenticate(same_actor_delegated["api_key"], now=1201)
+    assert reauth is not None and reauth.delegated_by == "admin-w"
+    # Pre-fix cross-actor keys (actor_delegation_verified=False) fail closed until rotated by an authorized admin.
+    db.keys[wide_key["key_id"]]["actor_delegation_verified"] = False
+    assert await store.authenticate(wide_key["api_key"], now=1201) is None
+    reapproved = await store.rotate(wide_admin, wide_key["key_id"], now=1202)
+    assert await store.authenticate(reapproved["api_key"], now=1203) is not None
     # Self-key creation always works without delegable_actors and sets delegated_by=None.
     self_key = await store.create(
         other_wide_admin, CreateApiKeyRequest(actor_id="admin-other", roles=("evidence:decrypt",)), now=1200

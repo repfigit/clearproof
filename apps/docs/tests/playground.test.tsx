@@ -188,6 +188,15 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
     const forgedRes = await verifySupervisorPackInBrowser(JSON.stringify(forgedRedacted), fixture.publicKeyHex);
     expect(forgedRes.valid).toBe(false);
     expect(forgedRes.reasons).toEqual(['invalid_pack_signature']);
+
+    // Caller-authored entry spoofing a reserved system event_type must fail with spoofed_system_event_type.
+    const spoofedOrigin = structuredClone(base) as Record<string, unknown>;
+    const spoofedEntries = spoofedOrigin.entries as Array<Record<string, unknown>>;
+    spoofedEntries[0].entry_origin = 'caller';
+    spoofedEntries[0].event_type = 'authorization-consumed';
+    const spoofedRes = await verifySupervisorPackInBrowser(JSON.stringify(spoofedOrigin), fixture.publicKeyHex);
+    expect(spoofedRes.valid).toBe(false);
+    expect(spoofedRes.reasons).toContain('spoofed_system_event_type');
   });
 
   it('verifies and reconciles deterministic N-of-M root quorum bundles via WebCrypto with fail-closed edge cases', async () => {

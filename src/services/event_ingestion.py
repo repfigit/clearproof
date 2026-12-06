@@ -1,7 +1,9 @@
 """Authorized internal event ingestion; provider signature adapters are separate."""
 
+from __future__ import annotations
+
 import json
-from typing import Literal
+from typing import Iterable, Literal
 
 from pydantic import Field, model_validator
 
@@ -15,6 +17,35 @@ from src.storage.pilot import PilotStore, RecordConflict
 
 IngestionMethod = Literal["internal", "fireblocks", "custody", "bilateral"]
 _VALID_INGESTION_METHODS = frozenset({"internal", "fireblocks", "custody", "bilateral"})
+_LEGACY_EVIDENCE_SCHEMA_PROVENANCE: dict[str, IngestionMethod] = {
+    "clearproof-fireblocks-evidence-v1": "fireblocks",
+    "clearproof-custody-webhook-evidence-v1": "custody",
+    "clearproof-bilateral-trp-evidence-v3": "bilateral",
+    "clearproof-bilateral-trp-inbound-v3": "bilateral",
+    "clearproof-local-exchange-evidence-v1": "internal",
+}
+
+
+def validate_provider_authority_bindings(
+    authorities: tuple[EventAuthority, ...],
+    *,
+    required_sources: Iterable[tuple[str, str | None, str | None, str, IngestionMethod]],
+) -> None:
+    """Fail closed at startup if any configured provider adapter's source authority omits its signed method."""
+    for tenant_id, chain_id, registry_address, source_id, expected_method in required_sources:
+        matching = [
+            authority
+            for authority in authorities
+            if authority.tenant_id == tenant_id
+            and authority.source_id == source_id
+            and (chain_id is None or authority.chain_id == chain_id)
+            and (registry_address is None or authority.registry_address == registry_address)
+        ]
+        for authority in matching:
+            if expected_method not in authority.methods:
+                raise ValueError(
+                    f"Configured {expected_method} source '{source_id}' authority must bind explicit signed method"
+                )
 
 
 class EventAuthorityError(ValueError):
@@ -213,6 +244,18 @@ class EventIngestionService:
             update={"provider_links": self.links.for_events(self.principal.tenant_id, scope.digest, events)}
         )
 
+    async def _resolve_event_provenance(self, tx, value: dict) -> str:
+        if "provenance" in value:
+            return value["provenance"]
+        evidence_records = value.get("evidence_records") or ()
+        for evidence_id in reversed(evidence_records):
+            evidence = await tx.get("provider-evidence", evidence_id)
+            if isinstance(evidence, dict):
+                inferred = _LEGACY_EVIDENCE_SCHEMA_PROVENANCE.get(str(evidence.get("schema_version", "")))
+                if inferred is not None:
+                    return inferred
+        return "internal"
+
     async def _load_events(self, tx, scope_digest: str) -> tuple[TransferEvent, ...]:
         events = []
         for record_id in await tx.event_ids(scope_digest):
@@ -234,7 +277,7 @@ class EventIngestionService:
                 or event.scope.tenant_id != self.principal.tenant_id
             ):
                 raise ValueError("Indexed event identity or scope differs")
-            provenance = value.get("provenance", "internal")
+            provenance = await self._resolve_event_provenance(tx, value)
             if provenance not in _VALID_INGESTION_METHODS:
                 raise ValueError("Retained event provenance is invalid")
             if provenance != "internal" and not value.get("evidence_records"):

@@ -180,8 +180,14 @@ class SupervisorExportService:
         verification = await self._ledger.verify_chain()
         if not verification["valid"] or verification["entry_count"] == 0:
             raise ValueError("WORM audit chain is empty or failed integrity verification")
-        raw_entries = await self._ledger.list_entries(after_sequence=0, limit=max_entries)
-        if not raw_entries or raw_entries[0]["sequence"] != 1:
+        verified_head = verification["entry_count"]
+        raw_entries = await self._ledger.list_entries(after_sequence=0, limit=min(max_entries, verified_head))
+        if (
+            not raw_entries
+            or raw_entries[0]["sequence"] != 1
+            or raw_entries[-1]["sequence"] != len(raw_entries)
+            or raw_entries[-1]["sequence"] > verified_head
+        ):
             raise ValueError("WORM audit chain is empty or failed integrity verification")
         # Sign exactly the exported range so offline verifiers can bind every entry to
         # the signature, including partial (max_entries) exports and entries appended

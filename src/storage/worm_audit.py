@@ -152,7 +152,9 @@ async def append_worm_entry_on_conn(
     if origin == "caller" and is_reserved_system_event_type(request.event_type):
         raise ValueError("Reserved system audit event_type cannot be appended by callers")
     metadata = dict(request.metadata)
-    if principal.delegated_by is not None and "delegated_by" not in metadata:
+    if origin == "caller" and "delegated_by" in metadata:
+        raise ValueError("Caller metadata cannot set reserved delegated_by field")
+    if principal.delegated_by is not None:
         metadata["delegated_by"] = principal.delegated_by
     canonical_bytes(metadata)
     tenant_id = principal.tenant_id

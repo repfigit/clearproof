@@ -393,3 +393,188 @@ async def test_worm_origin_reserved_types_delegated_attribution_and_paginated_ve
     broken_trunc = await trunc_ledger.verify_chain(page_size=2)
     assert broken_trunc["valid"] is False and broken_trunc["first_broken_sequence"] == 3
     assert record_digest("clearproof/test/v1", {"ok": True})
+
+
+@pytest.mark.asyncio
+async def test_round2_residual_gaps_closed(monkeypatch):
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    from src.api import main as api_main
+    from src.protocol.bridges.trp_pilot import BilateralProtocolError
+    from src.services.event_ingestion import validate_provider_authority_bindings
+
+    # 1. W1-#1: Caller cannot spoof delegated_by in WORM metadata; system entries overwrite authoritatively.
+    db = _FakeWormDB()
+    ciph = _cipher()
+    p_del = Principal(
+        tenant_id="tenant-a",
+        actor_id="svc-bot",
+        roles=("events:ingest", "evidence:read", "evidence:decrypt", "evidence:export"),
+        delegated_by="admin-real",
+    )
+    ledger = WormAuditLedger(db, ciph, p_del)
+    with pytest.raises(ValueError, match="reserved delegated_by"):
+        await ledger.append(
+            WormAuditAppendRequest(
+                event_type="external_review_note",
+                transfer_ref="tx-spoof",
+                occurred_at=1000,
+                metadata={"delegated_by": "fake-admin"},
+            )
+        )
+    async with db.connection() as conn:
+        await append_worm_entry_on_conn(
+            conn,
+            ciph,
+            p_del,
+            WormAuditAppendRequest(
+                event_type="authorization_consumed",
+                transfer_ref="tx-sys",
+                occurred_at=1000,
+                metadata={"delegated_by": "spoofed"},
+            ),
+            origin="system",
+        )
+    rows = await ledger.list_entries(after_sequence=0, limit=5)
+    assert rows[0]["metadata"]["delegated_by"] == "admin-real"
+
+    # 2. W2-#2: SupervisorExportService bounds list_entries to verified head even if a concurrent append lands.
+    await ledger.append(
+        WormAuditAppendRequest(event_type="external_review_note", transfer_ref="tx-2", occurred_at=1001)
+    )
+    signer = Ed25519PrivateKey.from_private_bytes(bytes([52]) * 32)
+    export_svc = SupervisorExportService(db, ciph, p_del)
+    orig_verify = export_svc._ledger.verify_chain
+
+    async def _verify_then_concurrent_append():
+        res = await orig_verify()
+        await export_svc._ledger.append(
+            WormAuditAppendRequest(event_type="external_review_note", transfer_ref="tx-concurrent", occurred_at=1002)
+        )
+        return res
+
+    with patch.object(export_svc._ledger, "verify_chain", side_effect=_verify_then_concurrent_append):
+        pack = await export_svc.export_pack(signer, exported_at=2000, max_entries=100)
+    assert pack["supervision_summary"]["entry_count"] == 2
+    assert pack["supervision_summary"]["total_ledger_entries"] == 2
+    assert len(pack["entries"]) == 2
+    assert verify_supervisor_pack(pack, signer.public_key()) == {"valid": True, "reasons": []}
+
+    # 3. W1-#2: Legacy event without provenance resolves from retained provider-evidence schema; unknown -> internal.
+    scope = TransferScope(tenant_id="vasp-a", transfer_id="tx-leg", chain_id="11155111", registry_address=REGISTRY)
+    p_ev = Principal(
+        tenant_id="vasp-a", actor_id="relay-1", roles=("events:ingest", "evidence:read", "evidence:decrypt")
+    )
+    a_fb = EventAuthority(
+        tenant_id="vasp-a",
+        chain_id="11155111",
+        registry_address=REGISTRY,
+        source_id="fb-src",
+        actors=("relay-1",),
+        dimensions=("custody",),
+        methods=("fireblocks",),
+        valid_from=0,
+        valid_until=5000,
+    )
+    svc, records, _idx, _worm = _mem_event_service(p_ev, (a_fb,))
+    src_ev = SourceEvent(
+        scope=scope,
+        source_id="fb-src",
+        source_event_id="evt-leg",
+        source_sequence=1,
+        dimension="custody",
+        state="submitted",
+        occurred_at=1000,
+        evidence_digest="a" * 64,
+    )
+    fb_ev = {"schema_version": "clearproof-fireblocks-evidence-v1", "ok": True}
+    ret = await svc._ingest_with_evidence(src_ev, now=1000, evidence=(fb_ev,), method="fireblocks")
+    # Simulate pre-upgrade row missing explicit "provenance" key -> resolves to "fireblocks" via evidence schema
+    del records[("event", ret["event_id"])]["provenance"]
+    assert (await svc.investigate(scope, now=1005)).scope_digest == scope.digest
+    # If legacy evidence has an unknown schema or missing record, it resolves to "internal" and fails authority check
+    ev_id = records[("event", ret["event_id"])]["evidence_records"][0]
+    records[("provider-evidence", ev_id)] = {"schema_version": "unknown-v0"}
+    with pytest.raises(ValueError, match="does not match configured source authority"):
+        await svc.investigate(scope, now=1005)
+    del records[("provider-evidence", ev_id)]
+    with pytest.raises(ValueError, match="does not match configured source authority"):
+        await svc.investigate(scope, now=1005)
+
+    # 4. W1-#2: Startup validation fails closed when provider source authority omits explicit signed method.
+    a_default = a_fb.model_copy(update={"methods": ("internal",)})
+    with pytest.raises(ValueError, match="must bind explicit signed method"):
+        validate_provider_authority_bindings(
+            (a_default,),
+            required_sources=[("vasp-a", "11155111", REGISTRY, "fb-src", "fireblocks")],
+        )
+    validate_provider_authority_bindings(
+        (a_fb,),
+        required_sources=[("vasp-a", "11155111", REGISTRY, "fb-src", "fireblocks")],
+    )
+
+    # Exercise lifespan startup wiring for Fireblocks + custody + bilateral sender/receiver validation
+    monkeypatch.setenv("PII_MASTER_KEY", "a" * 64)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("PILOT_PROVING_FACTORY", raising=False)
+    monkeypatch.delenv("PILOT_INSPECTION_FACTORY", raising=False)
+    monkeypatch.delenv("PILOT_AUTHORIZATION_FACTORY", raising=False)
+    monkeypatch.delenv("PILOT_RUNTIME_FACTORY", raising=False)
+    monkeypatch.delenv("PILOT_RUNTIME_CONFIG", raising=False)
+    monkeypatch.setenv("PILOT_EVENT_AUTHORITIES", f'{{"authorities":[{a_default.model_dump_json()}]}}')
+    fake_fb = SimpleNamespace(integrations=(SimpleNamespace(binding=SimpleNamespace(scope=scope, source_id="fb-src")),))
+    fake_custody = {("vasp-a", "c1"): SimpleNamespace(binding=SimpleNamespace(scope=scope, source_id="cust-src"))}
+    fake_sender = {"vasp-a": SimpleNamespace(scope=scope, source_id="bilat-out")}
+    fake_recv = {
+        "did:web:b.example": SimpleNamespace(
+            events=SimpleNamespace(principal=SimpleNamespace(tenant_id="vasp-a")), source_id="bilat-in"
+        ),
+        "did:web:c.example": SimpleNamespace(events=None, source_id="bilat-noev"),
+    }
+    with (
+        patch.object(api_main.FireblocksConfig, "from_env", return_value=fake_fb),
+        patch.object(api_main, "load_custody_integrations", return_value=fake_custody),
+        patch.object(api_main, "load_bilateral_endpoints", new=AsyncMock(return_value=(fake_sender, fake_recv))),
+    ):
+        with pytest.raises(RuntimeError, match="Invalid pilot event configuration"):
+            with TestClient(api_main.create_app()):
+                pass
+
+    # 5. W1-#3: Static sender scope mismatch against retained proof scope is rejected BEFORE discovery/HTTP.
+    b = _make_bilateral_bundle()
+    now = b["now"]
+    a_p = Principal(
+        tenant_id=b["transfer"].tenant_id,
+        actor_id="a-sender",
+        roles=("events:ingest", "evidence:decrypt"),
+    )
+    a_recs = {
+        ("receipt", b["receipt_id"]): {k: v for k, v in b["receipt"].items() if k != "receipt_id"},
+        ("proof", b["receipt"]["proof_id"]): b["record"],
+    }
+    a_ev = _make_fake_events(a_p, a_recs)
+    wrong_scope = TransferScope(
+        tenant_id=b["transfer"].tenant_id,
+        transfer_id="different-transfer",
+        chain_id=b["context"].deployment_chain_id,
+        registry_address=b["context"].deployment_address,
+    )
+    sender_cfg = BilateralSenderConfig(
+        sender_did=b["sender_did"],
+        signing_key=b["sender_key"],
+        peer_trust=b["sender_trust"],
+        source_id="bilat-out",
+        scope=wrong_scope,
+    )
+    with pytest.raises(BilateralProtocolError, match="does not match configured bilateral sender scope"):
+        await BilateralTransportService(a_ev, sender_cfg).send(
+            BilateralSendRequest(
+                receipt_id=b["receipt_id"],
+                delivery_id="deliv-mismatch",
+                source_sequence=1,
+                recipient_did=b["recipient_did"],
+            ),
+            now=now,
+        )
