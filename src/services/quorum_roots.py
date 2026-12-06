@@ -28,8 +28,8 @@ _PRINTABLE_ASCII_RE = re.compile(r"^[\x20-\x7e]{1,256}$")
 
 
 def quorum_resolved_record_id(halt_id: str, digest: str) -> str:
-    """Canonical 64-hex O(1) resolution marker key for one cleared conflicting snapshot digest."""
-    return record_digest("clearproof/root-quorum-resolved/v1", {"halt_id": halt_id, "digest": digest})
+    """Canonical ``r_``-prefixed 64-char resolution marker key (sorts strictly after hex halt IDs)."""
+    return "r_" + record_digest("clearproof/root-quorum-resolved/v1", {"halt_id": halt_id, "digest": digest})[:62]
 
 
 def quorum_halt_record_id(

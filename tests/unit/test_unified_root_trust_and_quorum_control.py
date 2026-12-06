@@ -833,6 +833,19 @@ async def test_issuance_scoping_resolved_replay_protection_and_status_pagination
         st_trunc = client.get("/pilot/roots/quorum-status")
         assert st_trunc.status_code == 200 and st_trunc.json()["truncated"] is True
 
+    # Resolution markers ("r_...") immediately after a full halt page never trigger truncation
+    exact_halt_page = {
+        (QUORUM_HALT_KIND, f"{i:064x}"): (1, {"halted": False, "kind": "sanctions-root"}) for i in range(256)
+    }
+    exact_halt_page[(QUORUM_HALT_KIND, "r_" + "a" * 62)] = (1, {"resolved": True, "kind": "sanctions-root"})
+    exact_store = _FakePilotStore(full_admin, initial=exact_halt_page)
+    with (
+        patch.object(quorum_route, "_MAX_STATUS_PAGES", 1),
+        patch.object(quorum_route, "PilotStore", return_value=exact_store),
+    ):
+        st_exact = client.get("/pilot/roots/quorum-status")
+        assert st_exact.status_code == 200 and st_exact.json()["truncated"] is False
+
 
 @pytest.mark.asyncio
 async def test_history_cli_accepts_root_quorum_policies_and_readiness_preserves_ping_on_timeout(current_case):

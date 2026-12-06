@@ -60,12 +60,14 @@ class QuorumClearHaltBody(Record):
         return self
 
 
-async def _scan_kind(tx, kind: str) -> tuple[list[tuple[str, object]], bool]:
+async def _scan_kind(tx, kind: str, *, stop_prefix: str | None = None) -> tuple[list[tuple[str, object]], bool]:
     rows = []
     cursor: str | None = None
     for _ in range(_MAX_STATUS_PAGES):
         page = await tx.record_ids(kind, after=cursor, limit=256)
         for record_id in page:
+            if stop_prefix is not None and record_id.startswith(stop_prefix):
+                return rows, False
             row = await tx.read(kind, record_id)
             if row is None:  # pragma: no cover
                 continue
@@ -74,6 +76,8 @@ async def _scan_kind(tx, kind: str) -> tuple[list[tuple[str, object]], bool]:
             return rows, False
         cursor = page[-1]
     more = await tx.record_ids(kind, after=cursor, limit=1)
+    if stop_prefix is not None and more and more[0].startswith(stop_prefix):
+        return rows, False
     return rows, bool(more)
 
 
@@ -205,7 +209,8 @@ async def quorum_status(
     statuses = []
     async with store.transaction() as tx:
         quorum_rows, heads_truncated = await _scan_kind(tx, QUORUM_HEAD_KIND)
-        halt_rows, halts_truncated = await _scan_kind(tx, QUORUM_HALT_KIND)
+        # Halt IDs are [0-9a-f]{64} while resolution markers are "r_..." and sort strictly after hex.
+        halt_rows, halts_truncated = await _scan_kind(tx, QUORUM_HALT_KIND, stop_prefix="r_")
         truncated = heads_truncated or halts_truncated
         for policy in tenant_policies:
             heads = []
