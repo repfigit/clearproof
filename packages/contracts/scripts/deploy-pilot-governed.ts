@@ -109,7 +109,7 @@ export async function deployPilotGoverned(
     throw new Error("manifestOutPath is required for crash-safe governed deployment persistence");
   }
 
-  return await withDeploymentLock(`${manifestOutPath}.lock`, async () => {
+  return await withDeploymentLock(`${manifestOutPath}.lock`, async (lock) => {
     let manifest: GovernedDeploymentManifest;
     if (fs.existsSync(manifestOutPath)) {
       const existing = JSON.parse(fs.readFileSync(manifestOutPath, "utf8")) as GovernedDeploymentManifest;
@@ -243,6 +243,7 @@ export async function deployPilotGoverned(
       }
 
       for (const name of missing) {
+        lock.assertHeld();
         const ctorArgs: unknown[] =
           name === "PilotVerifierRouter"
             ? [admin, minTimelockSeconds]

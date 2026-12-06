@@ -523,9 +523,19 @@ test('reconciles pre-broadcast intents without deployTxHash, enforces lock conte
   chain.state.balance = 1n;
   await expect(deployPilot(context({}, { confirm: async () => 'nope' }))).rejects.toThrow(/not confirmed/);
 
-  // 5. Concurrent lock contention & canonicalLockKeyPath on existing file
+  // 5. Concurrent lock contention, canonicalLockKeyPath, missing helper binary, and mid-run lock loss
   expect(canonicalLockKeyPath(manifestPath)).toBe(fs.realpathSync(manifestPath));
   await withDeploymentLock(`${manifestPath}.lock`, async () => {
     await expect(deployPilot(context({ SKIP_CONFIRM: '1' }))).rejects.toThrow(/already held/);
   });
+  await expect(
+    withDeploymentLock(`${manifestPath}.lock`, async () => 'never', 'clearproof-missing-lock-helper-bin'),
+  ).rejects.toThrow(/ENOENT/);
+  await expect(
+    withDeploymentLock(`${manifestPath}.lock`, async ({ pid }) => {
+      process.kill(pid, 'SIGKILL');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return 'done';
+    }),
+  ).rejects.toThrow(/was lost while active/);
 });

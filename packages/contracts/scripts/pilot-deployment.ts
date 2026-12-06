@@ -302,18 +302,23 @@ const _PYTHON_FLOCK_SCRIPT =
   "    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n" +
   "except BlockingIOError:\n" +
   "    sys.exit(1)\n" +
-  "sys.stdout.write('READY\\n')\n" +
+  "sys.stdout.write(f'READY {os.getpid()}\\n')\n" +
   "sys.stdout.flush()\n" +
   "sys.stdin.read()\n";
 
 async function acquireKernelFlock(
   lockTarget: string,
-  lockFile: string
-): Promise<{ release: () => Promise<void> }> {
+  lockFile: string,
+  pythonBinary = "python3"
+): Promise<{ pid: number; wasLost: () => boolean; release: () => Promise<void> }> {
   return await new Promise((resolve, reject) => {
-    const child = spawn("python3", ["-c", _PYTHON_FLOCK_SCRIPT, lockFile], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(pythonBinary, ["-c", _PYTHON_FLOCK_SCRIPT, lockFile], { stdio: ["pipe", "pipe", "pipe"] });
     let settled = false;
+    let closed = false;
+    let releasing = false;
     const release = async () => {
+      if (closed) return;
+      releasing = true;
       await new Promise<void>((done) => {
         child.once("close", () => done());
         child.stdin.end();
@@ -322,9 +327,15 @@ async function acquireKernelFlock(
     };
     child.stdout.once("data", () => {
       settled = true;
-      resolve({ release });
+      resolve({ pid: child.pid!, wasLost: () => closed && !releasing, release });
+    });
+    child.once("error", (err: NodeJS.ErrnoException) => {
+      settled = true;
+      closed = true;
+      reject(err);
     });
     child.once("close", () => {
+      closed = true;
       if (settled) return;
       settled = true;
       reject(
@@ -355,12 +366,23 @@ export function canonicalLockKeyPath(lockTarget: string): string {
  * exits on stdin EOF when the parent exits or receives SIGKILL, the kernel releases the lock
  * automatically on crash so the next invocation can immediately load the manifest and reconcile.
  */
-export async function withDeploymentLock<T>(lockTarget: string, fn: () => Promise<T>): Promise<T> {
+export async function withDeploymentLock<T>(
+  lockTarget: string,
+  fn: (lock: { pid: number; assertHeld: () => void }) => Promise<T>,
+  pythonBinary = "python3"
+): Promise<T> {
   const lockFile = canonicalLockKeyPath(lockTarget);
   ensureDirDurable(path.dirname(lockFile));
-  const lock = await acquireKernelFlock(lockTarget, lockFile);
+  const lock = await acquireKernelFlock(lockTarget, lockFile, pythonBinary);
+  const assertHeld = () => {
+    if (lock.wasLost()) {
+      throw new Error(`Deployment lock ${lockTarget} was lost while active; inspect manifest and chain state.`);
+    }
+  };
   try {
-    return await fn();
+    const result = await fn({ pid: lock.pid, assertHeld });
+    assertHeld();
+    return result;
   } finally {
     await lock.release();
   }
@@ -446,7 +468,7 @@ export async function deployPilot(context: PilotDeployContext): Promise<PilotDep
     }
     preConfirmed = true;
   }
-  return await withDeploymentLock(`${manifestPath}.lock`, async () => {
+  return await withDeploymentLock(`${manifestPath}.lock`, async (lock) => {
     const resumed = fs.existsSync(manifestPath);
     const now = () => new Date().toISOString();
     let manifest: PilotDeploymentManifest;
@@ -548,6 +570,7 @@ export async function deployPilot(context: PilotDeployContext): Promise<PilotDep
         throw new Error("Aborted: deployment was not confirmed; no transaction was sent.");
       }
       for (const name of missing) {
+        lock.assertHeld();
         const constructorArguments: unknown[] =
           name === "PilotGroth16Verifier" ? [artifacts.key, "0x" + artifacts.manifestDigest]
             : name === "PilotCurrentRegistry"
