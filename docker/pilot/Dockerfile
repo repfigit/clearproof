@@ -15,7 +15,7 @@
 # Docker runs the image under emulation, which is slower but produces the same result.
 FROM --platform=linux/amd64 ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
-FROM --platform=linux/amd64 node:24-bookworm@sha256:cc20f01f0ea153efb1ec65804424f45637920784bba93874171d228c386fcb5f
+FROM --platform=linux/amd64 node:25-bookworm@sha256:78839ac448c23517f8eab2e8f7943d9b4f73979eb7f8bed2c73dbf72ff869e7b
 
 ARG CIRCOM_VERSION=2.2.2
 ARG CIRCOM_SHA256=f3d8d1fdbc123779b80e210c909ee941d7a1e130c70365524646b48b8b0fe9d5
