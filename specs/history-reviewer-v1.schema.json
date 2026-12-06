@@ -824,6 +824,73 @@
       "title": "RootAuthority",
       "type": "object"
     },
+    "RootQuorumPolicy": {
+      "additionalProperties": false,
+      "description": "Operator-configured N-of-M threshold and freshness SLA for a root kind.",
+      "properties": {
+        "tenant_id": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "chain_id": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Chain Id",
+          "type": "integer"
+        },
+        "registry_address": {
+          "maxLength": 42,
+          "minLength": 42,
+          "pattern": "^0x[0-9a-f]{40}$",
+          "title": "Registry Address",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "issuance-root",
+            "issuer-root",
+            "sanctions-root"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "threshold": {
+          "maximum": 16,
+          "minimum": 1,
+          "title": "Threshold",
+          "type": "integer"
+        },
+        "max_staleness_seconds": {
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Max Staleness Seconds",
+          "type": "integer"
+        },
+        "authorities": {
+          "items": {
+            "$ref": "#/$defs/RootAuthority"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "title": "Authorities",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tenant_id",
+        "chain_id",
+        "registry_address",
+        "kind",
+        "threshold",
+        "max_staleness_seconds",
+        "authorities"
+      ],
+      "title": "RootQuorumPolicy",
+      "type": "object"
+    },
     "StatementConfiguration": {
       "additionalProperties": false,
       "properties": {
@@ -852,12 +919,21 @@
           "$ref": "#/$defs/CurrentRootPins"
         },
         "roots": {
+          "default": [],
           "items": {
             "$ref": "#/$defs/RootAuthority"
           },
           "maxItems": 256,
-          "minItems": 1,
           "title": "Roots",
+          "type": "array"
+        },
+        "root_quorum_policies": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RootQuorumPolicy"
+          },
+          "maxItems": 256,
+          "title": "Root Quorum Policies",
           "type": "array"
         },
         "valuations": {
@@ -874,7 +950,6 @@
         "policies",
         "policy_pins",
         "root_pins",
-        "roots",
         "valuations"
       ],
       "title": "StatementConfiguration",
