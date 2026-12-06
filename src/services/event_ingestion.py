@@ -189,10 +189,11 @@ class EventIngestionService:
         old = await tx.get("event", identity)
         if old is not None:
             previous = TransferEvent.model_validate_json(json.dumps(old["event"]))
+            prior_provenance = await self._resolve_event_provenance(tx, old)
             if (
                 previous.content_digest != event.content_digest
                 or bool(old.get("evidence_records", [])) != bool(evidence_ids)
-                or old.get("provenance", "internal") != method
+                or prior_provenance != method
             ):
                 raise RecordConflict("Source event identity belongs to different content")
             return {"event_id": identity, "ingested_at": previous.ingested_at, "duplicate": True}
@@ -277,6 +278,7 @@ class EventIngestionService:
                 or event.scope.tenant_id != self.principal.tenant_id
             ):
                 raise ValueError("Indexed event identity or scope differs")
+            has_explicit_provenance = "provenance" in value
             provenance = await self._resolve_event_provenance(tx, value)
             if provenance not in _VALID_INGESTION_METHODS:
                 raise ValueError("Retained event provenance is invalid")
@@ -291,6 +293,10 @@ class EventIngestionService:
                 and authority.source_id == event.source_id
             ]
             if matching_authorities and not any(provenance in authority.methods for authority in matching_authorities):
+                if not has_explicit_provenance:
+                    # Quarantine unverifiable legacy rows without admitting them as verified facts or
+                    # breaking investigation/queue pages for verified events in the same scope.
+                    continue
                 raise ValueError("Retained event provenance does not match configured source authority")
             events.append(event)
         return tuple(events)

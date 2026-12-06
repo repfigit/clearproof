@@ -494,14 +494,17 @@ async def test_round2_residual_gaps_closed(monkeypatch):
     # Simulate pre-upgrade row missing explicit "provenance" key -> resolves to "fireblocks" via evidence schema
     del records[("event", ret["event_id"])]["provenance"]
     assert (await svc.investigate(scope, now=1005)).scope_digest == scope.digest
-    # If legacy evidence has an unknown schema or missing record, it resolves to "internal" and fails authority check
+    # Exact signed retry against the legacy row succeeds idempotently (does not falsely conflict)
+    dup = await svc._ingest_with_evidence(src_ev, now=1001, evidence=(fb_ev,), method="fireblocks")
+    assert dup["duplicate"] is True
+    # Unverifiable legacy rows (unknown/missing evidence) are quarantined instead of admitted or breaking investigation
     ev_id = records[("event", ret["event_id"])]["evidence_records"][0]
     records[("provider-evidence", ev_id)] = {"schema_version": "unknown-v0"}
-    with pytest.raises(ValueError, match="does not match configured source authority"):
-        await svc.investigate(scope, now=1005)
+    quarantined_report = await svc.investigate(scope, now=1005)
+    assert quarantined_report.timeline == ()
     del records[("provider-evidence", ev_id)]
-    with pytest.raises(ValueError, match="does not match configured source authority"):
-        await svc.investigate(scope, now=1005)
+    quarantined_report2 = await svc.investigate(scope, now=1005)
+    assert quarantined_report2.timeline == ()
 
     # 4. W1-#2: Startup validation fails closed when provider source authority omits explicit signed method.
     a_default = a_fb.model_copy(update={"methods": ("internal",)})

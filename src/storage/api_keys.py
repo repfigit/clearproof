@@ -181,11 +181,11 @@ class TenantApiKeyStore:
             return None
         if row["expires_at"] is not None and now >= int(row["expires_at"]):
             return None
+        if not row.get("actor_delegation_verified", False):
+            # Fail closed on all pre-policy unverified keys until explicitly rotated/re-issued.
+            return None
         created_by = row.get("created_by")
         is_cross_actor = bool(created_by and created_by != row["actor_id"])
-        if is_cross_actor and not row.get("actor_delegation_verified", False):
-            # Fail closed on pre-policy cross-actor keys until explicitly rotated/re-issued.
-            return None
         return Principal(
             tenant_id=row["tenant_id"],
             actor_id=row["actor_id"],

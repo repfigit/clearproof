@@ -586,6 +586,9 @@ async def test_tenant_admin_cannot_delegate_scope_it_does_not_hold():
     )
     self_auth = await store.authenticate(self_key["api_key"], now=1201)
     assert self_auth is not None and self_auth.delegated_by is None
+    # Unverified legacy same-actor key (actor_delegation_verified=False) also fails closed until rotated.
+    db.keys[self_key["key_id"]]["actor_delegation_verified"] = False
+    assert await store.authenticate(self_key["api_key"], now=1201) is None
 
 
 @pytest.mark.asyncio
