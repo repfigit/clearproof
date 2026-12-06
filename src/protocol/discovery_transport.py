@@ -134,6 +134,16 @@ async def _discovery_response_body(response) -> bytes:
     return bytes(chunks)
 
 
+async def _fetch_stream_body(pool: httpcore.AsyncConnectionPool, target: DiscoveryTarget, timeout: float) -> bytes:
+    async with pool.stream(
+        "GET",
+        target.url,
+        headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+        extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool"), timeout)},
+    ) as response:
+        return await _discovery_response_body(response)
+
+
 async def fetch_document(
     target: DiscoveryTarget,
     policy: EgressPolicy,
@@ -164,14 +174,7 @@ async def fetch_document(
                 max_connections=1,
                 max_keepalive_connections=0,
             ) as pool:
-                stream_ctx = pool.stream(
-                    "GET",
-                    target.url,
-                    headers={"Accept": "application/json", "Accept-Encoding": "identity"},
-                    extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool"), timeout)},
-                )
-                async with stream_ctx as response:
-                    body = await _discovery_response_body(response)
+                body = await _fetch_stream_body(pool, target, timeout)
 
         def reject_constant(value):
             raise ValueError("Non-JSON numeric constant")

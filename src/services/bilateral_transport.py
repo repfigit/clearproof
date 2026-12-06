@@ -40,6 +40,51 @@ from src.storage.pilot import RecordConflict
 MAX_BILATERAL_RESPONSE_BYTES = 65536
 
 
+async def _post_bilateral_stream(client: httpx.AsyncClient, endpoint: str, content: bytes) -> bytes:
+    """Stream a bilateral POST response with bounded body and compression rejection."""
+    async with client.stream(
+        "POST",
+        endpoint,
+        content=content,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+        },
+    ) as http_response:
+        if http_response.status_code != 200:
+            raise BilateralTransportError(
+                f"Bilateral counterparty rejected delivery with HTTP {http_response.status_code}"
+            )
+        encodings = [
+            part.strip().lower()
+            for header_val in http_response.headers.get_list("content-encoding")
+            for part in header_val.split(",")
+            if part.strip()
+        ]
+        if any(enc != "identity" for enc in encodings):
+            raise BilateralProtocolError("Compressed bilateral counterparty responses are unsupported")
+        content_length = http_response.headers.get("content-length")
+        if content_length is not None:
+            try:
+                declared_length = int(content_length)
+            except ValueError:
+                raise BilateralProtocolError("Invalid bilateral counterparty response payload") from None
+            if declared_length < 0 or declared_length > MAX_BILATERAL_RESPONSE_BYTES:
+                raise BilateralProtocolError("Invalid bilateral counterparty response payload")
+        if http_response.is_stream_consumed:
+            response_body = http_response.content
+            if len(response_body) > MAX_BILATERAL_RESPONSE_BYTES:
+                raise BilateralProtocolError("Invalid bilateral counterparty response payload")
+            return response_body
+        chunks = bytearray()
+        async for chunk in http_response.aiter_raw():
+            if len(chunks) + len(chunk) > MAX_BILATERAL_RESPONSE_BYTES:
+                raise BilateralProtocolError("Invalid bilateral counterparty response payload")
+            chunks.extend(chunk)
+        return bytes(chunks)
+
+
 class BilateralTransportError(RuntimeError):
     """Network, HTTP, or counterparty discovery failure during bilateral delivery."""
 
@@ -256,50 +301,7 @@ class BilateralTransportService:
                     follow_redirects=False,
                     timeout=self.config.timeout_seconds,
                 ) as client:
-                    stream_ctx = client.stream(
-                        "POST",
-                        peer.endpoint,
-                        content=signed_req.canonical_bytes(),
-                        headers={
-                            "Content-Type": "application/json",
-                            "Accept": "application/json",
-                            "Accept-Encoding": "identity",
-                        },
-                    )
-                    async with stream_ctx as http_response:
-                        if http_response.status_code != 200:
-                            raise BilateralTransportError(
-                                f"Bilateral counterparty rejected delivery with HTTP {http_response.status_code}"
-                            )
-                        encodings = [
-                            part.strip().lower()
-                            for header_val in http_response.headers.get_list("content-encoding")
-                            for part in header_val.split(",")
-                            if part.strip()
-                        ]
-                        if any(enc != "identity" for enc in encodings):
-                            raise BilateralProtocolError("Compressed bilateral counterparty responses are unsupported")
-                        content_length = http_response.headers.get("content-length")
-                        if content_length is not None:
-                            try:
-                                declared_length = int(content_length)
-                            except ValueError:
-                                raise BilateralProtocolError(
-                                    "Invalid bilateral counterparty response payload"
-                                ) from None
-                            if declared_length < 0 or declared_length > MAX_BILATERAL_RESPONSE_BYTES:
-                                raise BilateralProtocolError("Invalid bilateral counterparty response payload")
-                        if http_response.is_stream_consumed:
-                            response_body = http_response.content
-                            if len(response_body) > MAX_BILATERAL_RESPONSE_BYTES:
-                                raise BilateralProtocolError("Invalid bilateral counterparty response payload")
-                        else:
-                            chunks = bytearray()
-                            async for chunk in http_response.aiter_raw():
-                                if len(chunks) + len(chunk) > MAX_BILATERAL_RESPONSE_BYTES:
-                                    raise BilateralProtocolError("Invalid bilateral counterparty response payload")
-                                chunks.extend(chunk)
-                            response_body = bytes(chunks)
+                    response_body = await _post_bilateral_stream(client, peer.endpoint, signed_req.canonical_bytes())
         except (httpx.HTTPError, TimeoutError) as exc:
             raise BilateralTransportError("Bilateral counterparty HTTP delivery failed") from exc
 
