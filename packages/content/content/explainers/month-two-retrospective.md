@@ -124,8 +124,10 @@ Sepolia benchmark deployment predates the fix.
 carries a panel-path note (2026-10-08): no production ceremony yet, no GPL
 fflonk ship — freeze circuits, gather fflonk evidence, then choose once.
 Supporting that choice, L2 verify-cost receipts are now measured in-source by
-[`measure-l2-verify-cost.ts`](https://github.com/repfigit/clearproof/blob/main/packages/contracts/scripts/ops/measure-l2-verify-cost.ts)
-on Base, Arbitrum and Optimism Sepolia. Per the CHANGELOG at current testnet
+[`measure-l2-verify-cost.ts`](https://github.com/repfigit/clearproof/blob/765fa7a/packages/contracts/scripts/ops/measure-l2-verify-cost.ts)
+on Base, Arbitrum and Optimism Sepolia (the ops script was removed with the legacy
+profile's retirement in December 2026; the recorded benchmarks remain under
+`packages/contracts/deployments/`). Per the CHANGELOG at current testnet
 fee floors, fflonk is about 0.69× the total Groth16 cost on an L2, while the
 L1/data-availability fee is roughly 2× but a negligible share of the total.
 Those are benchmark numbers on testnets, not cost claims about production.
