@@ -80,7 +80,8 @@ describe("Pilot deployment script (local Hardhat network)", function () {
       expect(code).to.not.equal("0x");
       expect(record.runtimeCodeHash).to.equal(ethers.keccak256(code));
       expect(record.runtimeSha256).to.equal(sha256(Buffer.from(code.slice(2), "hex")));
-      const receipt = await ethers.provider.getTransactionReceipt(record.deployTxHash);
+      expect(record.deployTxHash).to.be.a("string");
+      const receipt = await ethers.provider.getTransactionReceipt(record.deployTxHash!);
       expect(receipt!.contractAddress).to.equal(record.address);
       expect(receipt!.blockNumber).to.equal(record.blockNumber);
     }

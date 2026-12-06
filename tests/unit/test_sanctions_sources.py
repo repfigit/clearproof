@@ -311,3 +311,30 @@ def test_atomic_write_json_cleans_up_temp_file_on_failure(tmp_path, monkeypatch)
     monkeypatch.setattr(builder.tempfile, "NamedTemporaryFile", lambda **_kw: (_ for _ in ()).throw(OSError("no fd")))
     with pytest.raises(OSError, match="no fd"):
         builder.atomic_write_json(str(target), {"preserved": False})
+
+
+@pytest.mark.parametrize(
+    "fetcher,body",
+    [
+        (builder.fetch_ofac_sdn_xml, b"<error>down</error>"),
+        (builder.fetch_ofac_sdn_xml, b"<sdnList><sdnEntry/></sdnList>"),
+        (
+            builder.fetch_ofac_sdn_xml,
+            b"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry><sdnEntry/></sdnList>",
+        ),
+        (builder.fetch_ofac_consolidated_xml, b"<error>down</error>"),
+        (builder.fetch_ofac_consolidated_xml, b"<Sanctions><DistinctParty/></Sanctions>"),
+        (
+            builder.fetch_ofac_consolidated_xml,
+            b"<Sanctions><DistinctParties><DistinctParty/></DistinctParties></Sanctions>",
+        ),
+        (builder.fetch_eu_sanctions_xml, b"<error>down</error>"),
+        (builder.fetch_eu_sanctions_xml, b"<export><sanctionEntity/></export>"),
+    ],
+)
+async def test_xml_schema_validation_rejects_malformed_or_stub_feeds(fetcher, body):
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=body))
+    ) as client:
+        addresses, meta = await fetcher(client)
+    assert addresses == [] and meta["fetched"] is False and meta["error"]

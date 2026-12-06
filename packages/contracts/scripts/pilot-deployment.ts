@@ -306,55 +306,23 @@ const _PYTHON_FLOCK_SCRIPT =
   "sys.stdout.flush()\n" +
   "sys.stdin.read()\n";
 
-function spawnFlockHolder(lockFile: string, usePythonFallback: boolean) {
-  if (usePythonFallback) {
-    return spawn("python3", ["-c", _PYTHON_FLOCK_SCRIPT, lockFile], { stdio: ["pipe", "pipe", "pipe"] });
-  }
-  return spawn("flock", ["-n", lockFile, "sh", "-c", "printf 'READY\\n'; exec cat"], {
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-}
-
 async function acquireKernelFlock(
   lockTarget: string,
-  lockFile: string,
-  usePythonFallback = false
+  lockFile: string
 ): Promise<{ release: () => Promise<void> }> {
   return await new Promise((resolve, reject) => {
-    const child = spawnFlockHolder(lockFile, usePythonFallback);
+    const child = spawn("python3", ["-c", _PYTHON_FLOCK_SCRIPT, lockFile], { stdio: ["pipe", "pipe", "pipe"] });
     let settled = false;
-    let out = "";
     const release = async () => {
       await new Promise<void>((done) => {
-        if (child.exitCode !== null || child.signalCode !== null) {
-          done();
-          return;
-        }
         child.once("close", () => done());
-        try {
-          child.stdin?.end();
-        } catch {
-          // ignore already-closed pipe
-        }
+        child.stdin.end();
         child.kill("SIGTERM");
       });
     };
-    child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      out += chunk;
-      if (!settled && out.includes("READY\n")) {
-        settled = true;
-        resolve({ release });
-      }
-    });
-    child.once("error", (err: NodeJS.ErrnoException) => {
-      if (settled) return;
+    child.stdout.once("data", () => {
       settled = true;
-      if (!usePythonFallback && err.code === "ENOENT") {
-        acquireKernelFlock(lockTarget, lockFile, true).then(resolve, reject);
-        return;
-      }
-      reject(err);
+      resolve({ release });
     });
     child.once("close", () => {
       if (settled) return;
@@ -374,12 +342,10 @@ export function canonicalLockKeyPath(lockTarget: string): string {
   const trailing: string[] = [];
   let cursor = resolved;
   while (!fs.existsSync(cursor)) {
-    const parent = path.dirname(cursor);
-    if (parent === cursor) break;
     trailing.unshift(path.basename(cursor));
-    cursor = parent;
+    cursor = path.dirname(cursor);
   }
-  const realBase = fs.existsSync(cursor) ? fs.realpathSync(cursor) : cursor;
+  const realBase = fs.realpathSync(cursor);
   return trailing.length ? path.join(realBase, ...trailing) : realBase;
 }
 
