@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import Field
 
 from src.api.config import require_record_cipher
 from src.api.middleware.principal import TenantPrincipalDependency
@@ -13,6 +14,7 @@ from src.api.request_body import read_private_body
 from src.auth.principal import Principal
 from src.protocol.root_quorum import QuorumDisagreementError, QuorumError, RootQuorumPolicy
 from src.protocol.root_snapshot import RootKind
+from src.protocol.transfer import Record
 from src.prover.pilot_artifacts import strict_json
 from src.services.quorum_roots import (
     QUORUM_HALT_KIND,
@@ -32,6 +34,11 @@ router = APIRouter(
 
 def quorum_time() -> int:
     return int(time.time())
+
+
+class QuorumClearHaltBody(Record):
+    kind: RootKind
+    reason: str = Field(default="admin_cleared", min_length=1, max_length=256)
 
 
 @router.post(
@@ -86,6 +93,46 @@ async def quorum_publish_root(
         raise HTTPException(status_code=422, detail="Root quorum threshold, scope, or freshness check failed") from None
 
 
+@router.post(
+    "/quorum-clear-halt",
+    summary="Clear a durable root quorum disagreement halt after operator investigation",
+)
+async def quorum_clear_halt(
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(TenantPrincipalDependency),
+):
+    response.headers["Cache-Control"] = "no-store"
+    principal.require("tenant:admin")
+    principal.require("evidence:decrypt")
+    if request.query_params:
+        raise HTTPException(status_code=422, detail="Quorum halt-clear inputs belong in the private body")
+    raw = await read_private_body(request, limit=4096)
+    try:
+        strict_json(raw, limit=4096)
+        body = QuorumClearHaltBody.model_validate_json(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(status_code=422, detail="Invalid root quorum halt-clear request") from None
+
+    policies = getattr(request.app.state, "root_quorum_policies", None)
+    if not isinstance(policies, dict):
+        raise HTTPException(status_code=503, detail="Root quorum policy configuration is unavailable")
+    policy = policies.get((principal.tenant_id, body.kind))
+    if not isinstance(policy, RootQuorumPolicy):
+        raise HTTPException(status_code=404, detail="Root quorum policy is unavailable for this tenant and kind")
+
+    db = getattr(request.app.state, "db", None)
+    if db is None or not db.is_ready:
+        raise HTTPException(status_code=503, detail="Pilot database is unavailable")
+    try:
+        cipher = require_record_cipher(request)
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Pilot encryption configuration is unavailable") from None
+
+    service = QuorumRootService(db, cipher, principal, policy)
+    return await service.clear_halt(now=quorum_time(), reason=body.reason)
+
+
 @router.get(
     "/quorum-status",
     summary="Inspect configured N-of-M root quorum policies and latest retained root heads for the tenant",
@@ -129,7 +176,11 @@ async def quorum_status(
             heads = []
             for record_id, row in quorum_rows:
                 snap = row.value.get("snapshot", {})
-                if snap.get("kind") != policy.kind:
+                if (
+                    snap.get("kind") != policy.kind
+                    or snap.get("chain_id") != policy.chain_id
+                    or snap.get("registry_address") != policy.registry_address
+                ):
                     continue
                 heads.append(
                     {

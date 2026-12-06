@@ -8,7 +8,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import Field, model_validator
 
-from src.protocol.root_snapshot import RootAuthority, RootKind, RootSnapshot, RootTrustError, root_key_id
+from src.protocol.root_snapshot import RootAuthority, RootKind, RootSnapshot, RootTrustError, root_key_id, root_scope_id
 from src.protocol.transfer import Address, Epoch, Hex32, OpaqueId, Record
 
 
@@ -153,9 +153,13 @@ def reconcile_quorum_candidates(
         raise QuorumError("At least one quorum candidate bundle is required")
     policy = RootQuorumPolicy.model_validate(policy)
     snapshots_by_digest: dict[str, RootSnapshot] = {}
+    slots: set[tuple[str, int]] = set()
     for bundle in bundles:
         verified = verify_root_quorum(bundle, policy, now=now)
+        slots.add((root_scope_id(verified), verified.revision))
         snapshots_by_digest[verified.digest] = verified
+    if len(slots) > 1:
+        raise QuorumError("Quorum candidate batch must target a single root scope and revision")
     if len(snapshots_by_digest) > 1:
         raise QuorumDisagreementError(
             "Multi-operator root disagreement detected; halting publication",

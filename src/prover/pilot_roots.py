@@ -5,10 +5,13 @@ from dataclasses import dataclass
 from pydantic import Field, model_validator
 
 from src.protocol.discovery_profile import parse_target
+from src.protocol.root_quorum import QuorumAttestedRoot, RootQuorumPolicy, verify_root_quorum
 from src.protocol.root_snapshot import RootSnapshot, RootTrustError, RootTrustStore, SignedRootSnapshot
 from src.protocol.transfer import Address, Hex32, OpaqueId, Record, VerificationContext
 from src.prover.pilot_compliance import PROFILE
 from src.registry.pilot_tree import ROOT_TREE_DEPTHS
+
+RootApproval = SignedRootSnapshot | QuorumAttestedRoot
 
 
 class CurrentRootPins(Record):
@@ -42,9 +45,9 @@ def verify_pilot_roots(
     trust: RootTrustStore,
     pins: CurrentRootPins,
     context: VerificationContext,
-    issuance: SignedRootSnapshot,
-    issuers: SignedRootSnapshot,
-    sanctions: SignedRootSnapshot,
+    issuance: RootApproval,
+    issuers: RootApproval,
+    sanctions: RootApproval,
     now: int,
 ) -> VerifiedPilotRoots:
     """Verify exact current heads at both proof evaluation and verifier time.
@@ -66,21 +69,36 @@ def verify_pilot_roots(
     ):
         raise RootTrustError("Root pins do not match the pilot verification context")
     verified = []
-    for signed, kind, expected in (
+    for approval, kind, expected in (
         (issuance, "issuance-root", pins.issuance_digest),
         (issuers, "issuer-root", pins.issuer_digest),
         (sanctions, "sanctions-root", pins.sanctions_digest),
     ):
-        snapshot = trust.verify_current(
-            signed,
-            now=now,
-            expected_digest=expected,
-            tenant_id=pins.tenant_id,
-            chain_id=pins.chain_id,
-            registry_address=pins.registry_address,
-            kind=kind,
-        )
-        trust.verify_historical(signed, evaluated_at=context.evaluated_at)
+        if isinstance(approval, QuorumAttestedRoot):
+            policy = trust.quorum_policy_for(
+                tenant_id=pins.tenant_id,
+                chain_id=pins.chain_id,
+                registry_address=pins.registry_address,
+                kind=kind,
+            )
+            if policy is None:
+                raise RootTrustError("Missing root quorum policy for quorum-attested root")
+            validated_policy = RootQuorumPolicy.model_validate(policy)
+            snapshot = verify_root_quorum(approval, validated_policy, now=now)
+            verify_root_quorum(approval, validated_policy, now=context.evaluated_at)
+            if snapshot.digest != expected:
+                raise RootTrustError("Root approval does not match the trusted current context")
+        else:
+            snapshot = trust.verify_current(
+                approval,
+                now=now,
+                expected_digest=expected,
+                tenant_id=pins.tenant_id,
+                chain_id=pins.chain_id,
+                registry_address=pins.registry_address,
+                kind=kind,
+            )
+            trust.verify_historical(approval, evaluated_at=context.evaluated_at)
         if snapshot.tree_depth != ROOT_TREE_DEPTHS[kind] or (
             kind == "issuance-root" and snapshot.issuer_did != pins.issuer_did
         ):

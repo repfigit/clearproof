@@ -514,7 +514,16 @@ def test_roots_quorum_status_route():
         if kind == "root-quorum" and record_id == "a" * 64:
             return SimpleNamespace(
                 revision=2,
-                value={"snapshot": {"kind": "sanctions-root", "root": "12345", "issued_at": 1000, "expires_at": 2000}},
+                value={
+                    "snapshot": {
+                        "kind": "sanctions-root",
+                        "chain_id": 11155111,
+                        "registry_address": "0x" + "9" * 40,
+                        "root": "12345",
+                        "issued_at": 1000,
+                        "expires_at": 2000,
+                    }
+                },
             )
         if kind == "root-quorum" and record_id == "b" * 64:
             return SimpleNamespace(

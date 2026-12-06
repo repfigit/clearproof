@@ -106,10 +106,29 @@ class RootAuthority(Record):
 
 
 class RootTrustStore:
-    def __init__(self, authorities: list[RootAuthority]):
-        if not authorities or len(authorities) > 256:
-            raise ValueError("Configure 1–256 root authorities")
+    def __init__(self, authorities: list[RootAuthority] = (), *, quorum_policies: list = ()):
+        authorities = list(authorities)
+        quorum_policies = list(quorum_policies)
+        if not (1 <= len(authorities) + len(quorum_policies) <= 256):
+            raise ValueError("Configure 1–256 root authorities or quorum policies")
         self._authorities = tuple(RootAuthority.model_validate(a) for a in authorities)
+        by_scope: dict[tuple[str, int, str, RootKind], object] = {}
+        for policy in quorum_policies:
+            scope = (policy.tenant_id, policy.chain_id, policy.registry_address, policy.kind)
+            if scope in by_scope:
+                raise ValueError("Duplicate root quorum policy for scope")
+            by_scope[scope] = policy
+        self._quorum_policies = by_scope
+
+    def quorum_policy_for(
+        self,
+        *,
+        tenant_id: str,
+        chain_id: int,
+        registry_address: str,
+        kind: RootKind,
+    ):
+        return self._quorum_policies.get((tenant_id, chain_id, registry_address, kind))
 
     def verify_historical(
         self, signed: SignedRootSnapshot, *, evaluated_at: int, verified_at: int | None = None

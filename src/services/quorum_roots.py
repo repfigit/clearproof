@@ -46,6 +46,12 @@ class QuorumPublishRequest(Record):
     idempotency_key: OpaqueId
 
 
+class _PostPublicationConflict(Exception):
+    def __init__(self, conflicting_roots: tuple[str, ...]):
+        super().__init__("Post-publication root quorum conflict at an already-published revision")
+        self.conflicting_roots = conflicting_roots
+
+
 class QuorumRootService:
     """Publishes multi-operator quorum-attested roots with durable fail-closed disagreement halts."""
 
@@ -64,6 +70,32 @@ class QuorumRootService:
 
     def _halt_id(self) -> str:
         return quorum_halt_record_id(self._policy.kind, self._policy.chain_id, self._policy.registry_address)
+
+    async def _record_disagreement_halt(self, conflicting_roots: tuple[str, ...], *, now: int) -> None:
+        halt_id = self._halt_id()
+        async with self._store.transaction() as tx:
+            existing_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
+            await tx.put(
+                QUORUM_HALT_KIND,
+                halt_id,
+                {
+                    "halted": True,
+                    "kind": self._policy.kind,
+                    "halted_at": now,
+                    "conflicting_roots": list(conflicting_roots),
+                },
+                expected_revision=existing_halt.revision if existing_halt else None,
+            )
+            await tx.append_worm_audit(
+                event_type="root_quorum_disagreement_halt",
+                transfer_ref=f"{self._policy.kind}:{self._policy.chain_id}",
+                occurred_at=now,
+                metadata={
+                    "kind": self._policy.kind,
+                    "conflicting_root_count": len(conflicting_roots),
+                    "conflicting_roots": list(conflicting_roots),
+                },
+            )
 
     async def clear_halt(self, *, now: int, reason: str = "admin_cleared") -> dict[str, Any]:
         """Clear a durable quorum disagreement halt after operator investigation."""
@@ -101,29 +133,7 @@ class QuorumRootService:
         try:
             approved = reconcile_quorum_candidates(request.candidates, self._policy, now=now)
         except QuorumDisagreementError as exc:
-            async with self._store.transaction() as tx:
-                existing_halt = await tx.read(QUORUM_HALT_KIND, halt_id)
-                await tx.put(
-                    QUORUM_HALT_KIND,
-                    halt_id,
-                    {
-                        "halted": True,
-                        "kind": self._policy.kind,
-                        "halted_at": now,
-                        "conflicting_roots": list(exc.conflicting_roots),
-                    },
-                    expected_revision=existing_halt.revision if existing_halt else None,
-                )
-                await tx.append_worm_audit(
-                    event_type="root_quorum_disagreement_halt",
-                    transfer_ref=f"{self._policy.kind}:{self._policy.chain_id}",
-                    occurred_at=now,
-                    metadata={
-                        "kind": self._policy.kind,
-                        "conflicting_root_count": len(exc.conflicting_roots),
-                        "conflicting_roots": list(exc.conflicting_roots),
-                    },
-                )
+            await self._record_disagreement_halt(exc.conflicting_roots, now=now)
             raise
 
         winning_bundle = next(b for b in request.candidates if b.snapshot == approved)
@@ -145,6 +155,8 @@ class QuorumRootService:
             else:
                 prev_raw = previous.value.get("snapshot", {})
                 prev_snap = RootSnapshot.model_validate(prev_raw)
+                if approved.revision == previous.revision and approved.digest != prev_snap.digest:
+                    raise _PostPublicationConflict(tuple(sorted({prev_snap.root, approved.root})))
                 if (
                     approved.revision != previous.revision + 1
                     or approved.previous_digest != prev_snap.digest
@@ -183,9 +195,16 @@ class QuorumRootService:
                 "attestation_count": len(winning_bundle.attestations),
             }
 
-        return await self._store.run_idempotent(
-            "update-root",
-            request.idempotency_key,
-            request.model_dump(mode="json"),
-            persist,
-        )
+        try:
+            return await self._store.run_idempotent(
+                "update-root",
+                request.idempotency_key,
+                request.model_dump(mode="json"),
+                persist,
+            )
+        except _PostPublicationConflict as conflict:
+            await self._record_disagreement_halt(conflict.conflicting_roots, now=now)
+            raise QuorumDisagreementError(
+                "Multi-operator root disagreement detected against published revision; halting publication",
+                conflicting_roots=conflict.conflicting_roots,
+            ) from None

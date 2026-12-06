@@ -1757,6 +1757,25 @@
         ]
       }
     },
+    "/pilot/roots/quorum-clear-halt": {
+      "post": {
+        "operationId": "quorum_clear_halt_pilot_roots_quorum_clear_halt_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Clear a durable root quorum disagreement halt after operator investigation",
+        "tags": [
+          "pilot-roots"
+        ]
+      }
+    },
     "/pilot/roots/quorum-publish": {
       "post": {
         "operationId": "quorum_publish_root_pilot_roots_quorum_publish_post",
