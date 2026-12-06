@@ -259,12 +259,28 @@ class WalletOwnershipService:
             log_record = await tx.read("wallet-delegation-log", attestation.attestation_id)
             current_rev = log_record.revision if log_record else None
             entries = self._delegation_log_entries(log_record.value if log_record else None)
+            existing_head = (
+                entries[-1]
+                if entries
+                else (
+                    dict(attestation.delegation) if isinstance(getattr(attestation, "delegation", None), dict) else None
+                )
+            )
+            existing_needs_review = existing_head is not None and self._delegation_review(existing_head) is not None
+            fresh_needs_review = self._delegation_review(fresh_status) is not None
+            # A failed/unchecked probe can never clear an existing delegation review hold.
+            if existing_needs_review and not fresh_status.get("checked"):
+                return {"delegation": existing_head, "history": entries}
             if current_rev != expected_revision and entries:
                 latest = entries[-1]
+                latest_needs_review = self._delegation_review(latest) is not None
+                # An overlapping clean observation can never clear a concurrent delegation hold, regardless of TTL.
+                if latest_needs_review and not fresh_needs_review:
+                    return {"delegation": latest, "history": entries}
                 if (
                     latest.get("checked")
                     and now - latest.get("checked_at", 0) < self.delegation_recheck_seconds
-                    and (self._delegation_review(latest) is not None or self._delegation_review(fresh_status) is None)
+                    and (latest_needs_review or not fresh_needs_review)
                 ):
                     return {"delegation": latest, "history": entries}
             entries.append(fresh_status)

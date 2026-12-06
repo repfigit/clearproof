@@ -496,13 +496,33 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
         chain_id=31337,
         registry_address="0x" + "1" * 40,
         account_probe=_clean_probe_with_concurrent_delegation,
-        delegation_recheck_seconds=3600,
+        delegation_recheck_seconds=1,
     )
     svc_sym.store = _RaceStore()
-    sym_res = await svc_sym._recheck_delegation(att_v2, now=1010, force=True)
+    # Even when TTL has already elapsed (checked_at=1009 vs now=1020 with TTL=1),
+    # an overlapping clean probe MUST NOT clear the concurrent delegated commit!
+    sym_res = await svc_sym._recheck_delegation(att_v2, now=1020, force=True)
     assert sym_res["delegation"]["delegated"] is True
     assert len(sym_res["history"]) == 1
     assert sym_res["history"][-1]["delegated"] is True
+
+    # A failed eth_getCode probe (checked=False) MUST NOT clear an existing delegation hold.
+    async def _failing_code_probe(_addr):
+        raise RuntimeError("eth_getCode timeout")
+
+    svc_fail_probe = WalletOwnershipService(
+        SimpleNamespace(),
+        cipher,
+        principal,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        account_probe=_failing_code_probe,
+        delegation_recheck_seconds=1,
+    )
+    svc_fail_probe.store = _RaceStore()
+    kept = await svc_fail_probe._recheck_delegation(att_v2, now=1030, force=True)
+    assert kept["delegation"]["delegated"] is True
+    assert len(kept["history"]) == 1
 
     # Failed status() returns the exact delegation evidence that caused the review error,
     # even if the log is later cleared before status() finishes returning.
