@@ -257,20 +257,9 @@ function fsyncDir(dirPath: string): void {
  * and renamed manifest files are durable before broadcast.
  */
 function fsyncDirChain(dirPath: string): void {
-  const realDir = fs.realpathSync(path.resolve(dirPath));
-  const realParent = path.dirname(realDir);
-  let cursor = realDir;
+  let cursor = fs.realpathSync(path.resolve(dirPath));
   while (true) {
-    try {
-      fsyncDir(cursor);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code;
-      // Target directory and its direct parent must always sync; only stop on unowned system ancestors.
-      if (cursor !== realDir && cursor !== realParent && (code === "EACCES" || code === "EPERM" || code === "EROFS")) {
-        break;
-      }
-      throw error;
-    }
+    fsyncDir(cursor);
     const parent = path.dirname(cursor);
     if (parent === cursor) break;
     cursor = parent;
