@@ -241,6 +241,11 @@ class WalletOwnershipService:
                     await self.chain_id_check()
                 except WalletAccountChainIdError as exc:
                     raise WalletOwnershipError(str(exc)) from exc
+                async with self.store.transaction() as tx:
+                    log_record = await tx.read("wallet-delegation-log", attestation.attestation_id)
+                    entries = self._delegation_log_entries(log_record.value if log_record else None)
+                    latest = entries[-1] if entries else fresh_cached["delegation"]
+                    return {"delegation": latest, "history": entries}
             return fresh_cached
 
         fresh = await self._probe_delegation(attestation.challenge.credential.subject_wallet, now=now)
@@ -409,6 +414,14 @@ class WalletOwnershipService:
             raise WalletOwnershipError("Wallet attestation credential changed")
         return attestation, checked_now
 
+    async def _check_delegation_on_tx(self, tx, attestation) -> dict | None:
+        delegation = await self._latest_delegation(tx, attestation)
+        if delegation is not None:
+            review = self._delegation_review(delegation)
+            if review:
+                raise WalletDelegationReview(f"Wallet delegation review required: {review}")
+        return delegation
+
     async def _active_outside_lock(self, attestation_id, now):
         async with self.store.transaction() as tx:
             attestation, checked_now = await self._check_active_state(tx, attestation_id, now)
@@ -420,9 +433,10 @@ class WalletOwnershipService:
                 review = self._delegation_review(result["delegation"])
                 if review:
                     raise WalletDelegationReview(f"Wallet delegation review required: {review}")
-            # Re-verify revocation/credential/expiry after releasing the lock.
+            # Re-verify revocation/credential/expiry/delegation under the tenant lock.
             async with self.store.transaction() as tx:
                 attestation, _ = await self._check_active_state(tx, attestation_id, now)
+                await self._check_delegation_on_tx(tx, attestation)
         return attestation
 
     async def _latest_delegation(self, tx, attestation) -> dict | None:
@@ -439,11 +453,14 @@ class WalletOwnershipService:
         # Eligibility errors do not become a successful verification flag.
         try:
             await self._active_outside_lock(attestation_id, now)
+            async with self.store.transaction() as tx:
+                attestation, _ = await self._check_active_state(tx, attestation_id, now)
+                delegation = await self._check_delegation_on_tx(tx, attestation)
             active, reason = True, None
         except (WalletOwnershipError, EnrollmentIneligible) as exc:
             active, reason = False, str(exc)
-        async with self.store.transaction() as tx:
-            delegation = await self._latest_delegation(tx, attestation)
+            async with self.store.transaction() as tx:
+                delegation = await self._latest_delegation(tx, attestation)
         return {
             "attestation_id": attestation_id,
             "wallet_ownership_verified": active,
@@ -497,6 +514,7 @@ class WalletOwnershipService:
         attestation = await self._active_outside_lock(attestation_id, now)
         async with self.store.transaction() as tx:
             attestation, _ = await self._check_active_state(tx, attestation_id, now)
+            await self._check_delegation_on_tx(tx, attestation)
             extension = WalletCredentialExtension(
                 credential_commitment=attestation.challenge.credential.commitment,
                 attestation_digest=attestation.digest_scalar,

@@ -255,6 +255,184 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
     assert len(probe_calls) == 1
     assert len(forced["history"]) == 1
 
+    # Concurrent forced recheck committing delegated=True DURING chain_id_check() is observed immediately
+    # after the RPC wait and rejects status() / issue_extension() under the tenant lock!
+    from eth_account import Account
+    from eth_account.messages import encode_defunct
+
+    from src.protocol.credential import PilotCredential, holder_commitment
+    from src.protocol.enrollment import EnrollmentConsent
+    from src.protocol.wallet_ownership import WalletAttestationV2, WalletChallengeV2
+    from src.services.wallet_ownership import WalletDelegationReview
+
+    wallet_acct = Account.from_key(bytes([7]) * 32)
+    cred_obj = PilotCredential(
+        tenant_id="tenant-a",
+        credential_nonce="bb" * 32,
+        issuer_did="did:web:issuer.example",
+        subject_wallet=wallet_acct.address.lower(),
+        holder_commitment=holder_commitment("123456"),
+        jurisdiction="DE",
+        kyc_tier=2,
+        sanctions_clear=True,
+        issued_at=900,
+        expires_at=5000,
+    )
+    consent = EnrollmentConsent(
+        credential=cred_obj,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        consent_expires_at=1200,
+    )
+    csig = wallet_acct.sign_message(consent.signing_message()).signature.hex()
+    if not csig.startswith("0x"):
+        csig = "0x" + csig
+    ch = WalletChallengeV2(
+        tenant_id="tenant-a",
+        actor_id="actor-a",
+        credential=cred_obj,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        nonce="cc" * 32,
+        timestamp=1000,
+        expires_at=1300,
+        siwe_domain="issuer.example",
+        siwe_resource=f"urn:clearproof:credential:{cred_obj.credential_nonce}",
+    )
+    wsig = wallet_acct.sign_message(encode_defunct(text=ch.message())).signature.hex()
+    if not wsig.startswith("0x"):
+        wsig = "0x" + wsig
+    att_v2 = WalletAttestationV2(
+        attestation_id=ch.nonce,
+        challenge=ch,
+        signature=wsig,
+        method="eoa",
+        issued_at=1000,
+        expires_at=87400,
+        delegation={"checked": True, "delegated": False, "delegate": None, "checked_at": 1000, "reason": None},
+    )
+    race_rows: dict[tuple[str, str], tuple[int, dict]] = {
+        (
+            "credential",
+            cred_obj.credential_nonce,
+        ): (
+            1,
+            {
+                "schema_version": "clearproof-enrolled-credential-v1",
+                "consent": consent.model_dump(mode="json"),
+                "signature": csig,
+                "credential_commitment": cred_obj.commitment,
+                "accepted_at": 950,
+            },
+        ),
+        ("wallet-attestation", att_v2.attestation_id): (1, att_v2.model_dump(mode="json")),
+    }
+
+    class _RaceTx:
+        tenant_id = "tenant-a"
+
+        async def read(self, kind, rid):
+            item = race_rows.get((kind, rid))
+            return RecordSnapshot(*item) if item else None
+
+        async def get(self, kind, rid):
+            item = race_rows.get((kind, rid))
+            return item[1] if item else None
+
+        async def put(self, kind, rid, val, *, expected_revision=None):
+            rev = (expected_revision or 0) + 1
+            race_rows[(kind, rid)] = (rev, val)
+            return rev
+
+    class _RaceStore:
+        def transaction(self):
+            class _Ctx:
+                async def __aenter__(self):
+                    return _RaceTx()
+
+                async def __aexit__(self, *args):
+                    return False
+
+            return _Ctx()
+
+    async def _chain_check_with_concurrent_delegation():
+        # Simulate a concurrent forced recheck committing delegated=True while status/issue_extension awaits RPC!
+        race_rows[("wallet-delegation-log", att_v2.attestation_id)] = (
+            1,
+            {
+                "entries": [
+                    {
+                        "checked": True,
+                        "delegated": True,
+                        "delegate": "0x" + "99" * 20,
+                        "checked_at": 1005,
+                        "reason": None,
+                    }
+                ]
+            },
+        )
+        return 31337
+
+    svc_race = WalletOwnershipService(
+        SimpleNamespace(),
+        cipher,
+        principal,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        chain_id_check=_chain_check_with_concurrent_delegation,
+        delegation_recheck_seconds=3600,
+    )
+    svc_race.store = _RaceStore()
+
+    st = await svc_race.status(att_v2.attestation_id, now=1010)
+    assert st["wallet_ownership_verified"] is False
+    assert st["delegation"]["delegated"] is True
+    assert "delegated" in (st["reason"] or "")
+
+    # Reset delegation log and verify issue_extension also blocks commit if delegation lands during chain_id_check!
+    race_rows.pop(("wallet-delegation-log", att_v2.attestation_id), None)
+    with pytest.raises(WalletDelegationReview):
+        await svc_race.issue_extension(att_v2.attestation_id, now=1010)
+    assert ("wallet-extension", att_v2.attestation_id) not in race_rows
+
+    # Also test the second race window: delegation commits AFTER _recheck_delegation returns,
+    # before the final tenant-locked transaction in _active_outside_lock / status / issue_extension.
+    race_rows.pop(("wallet-delegation-log", att_v2.attestation_id), None)
+    orig_recheck = svc_race._recheck_delegation
+
+    async def _recheck_then_delegate(*args, **kwargs):
+        res = await orig_recheck(*args, **kwargs)
+        race_rows[("wallet-delegation-log", att_v2.attestation_id)] = (
+            1,
+            {
+                "entries": [
+                    {
+                        "checked": True,
+                        "delegated": True,
+                        "delegate": "0x" + "88" * 20,
+                        "checked_at": 1006,
+                        "reason": None,
+                    }
+                ]
+            },
+        )
+        return res
+
+    svc_race2 = WalletOwnershipService(
+        SimpleNamespace(),
+        cipher,
+        principal,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        delegation_recheck_seconds=3600,
+    )
+    svc_race2.store = _RaceStore()
+    orig_recheck = svc_race2._recheck_delegation
+    with patch.object(svc_race2, "_recheck_delegation", side_effect=_recheck_then_delegate):
+        with pytest.raises(WalletDelegationReview):
+            await svc_race2.issue_extension(att_v2.attestation_id, now=1010)
+    assert ("wallet-extension", att_v2.attestation_id) not in race_rows
+
 
 def test_validate_retained_authorized_proof_rejects_malformed_and_mismatched():
     with pytest.raises(ValueError, match="missing required fields"):
