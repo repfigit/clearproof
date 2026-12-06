@@ -5,9 +5,10 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from src.api.config import AuthorityConfig, EventConfig, LinkConfig, get_event_config, require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_events_limiter
 from src.api.request_body import read_private_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.prover.pilot_artifacts import strict_json
 from src.reconciliation.events import SourceEvent, TransferScope
 from src.reconciliation.queue import QueueRequest

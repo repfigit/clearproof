@@ -24,9 +24,10 @@ from src.api.config import (
     wallet_rpc_timeout_seconds,
 )
 from src.api.middleware import auth as auth_middleware
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import auth as auth_routes
 from src.api.routes import fireblocks as fireblocks_routes
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.auth.siwe_auth import SIWEAuth
 
 

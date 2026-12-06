@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from src.adapters.custody_webhook import CustodyWebhookBinding, CustodyWebhookVerifier
 from src.api.middleware.auth import JWTAuthDependency
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import audit as audit_route
 from src.api.routes import policy as policy_route
 from src.api.routes import proof_jobs as jobs_route
@@ -36,7 +37,7 @@ from src.api.runtime_bootstrap import (
     load_declarative_runtimes,
     load_evidence_recipients,
 )
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.bridges.trp_pilot import BilateralProtocolError, build_trp_pilot_payload, sign_bilateral_request
 from src.protocol.root_quorum import RootQuorumPolicy
 from src.protocol.root_snapshot import RootAuthority
@@ -513,7 +514,16 @@ def test_roots_quorum_status_route():
         if kind == "root-quorum" and record_id == "a" * 64:
             return SimpleNamespace(
                 revision=2,
-                value={"snapshot": {"kind": "sanctions-root", "root": "12345", "issued_at": 1000, "expires_at": 2000}},
+                value={
+                    "snapshot": {
+                        "kind": "sanctions-root",
+                        "chain_id": 11155111,
+                        "registry_address": "0x" + "9" * 40,
+                        "root": "12345",
+                        "issued_at": 1000,
+                        "expires_at": 2000,
+                    }
+                },
             )
         if kind == "root-quorum" and record_id == "b" * 64:
             return SimpleNamespace(

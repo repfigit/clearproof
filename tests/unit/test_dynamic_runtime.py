@@ -18,13 +18,14 @@ from fastapi.testclient import TestClient
 
 from src.api.config import WalletOwnershipConfig
 from src.api.main import create_app
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import authorization as auth_route
 from src.api.routes import pilot_proof as pilot_proof_route
 from src.api.routes import proof_jobs as proof_jobs_route
 from src.api.routes import transfer_sessions as sessions_route
 from src.api.routes import trust_profiles as profiles_route
 from src.api.target_configuration import load_operator_runtimes
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.policy.fact_approval import FactAuthority, fact_key_id
 from src.protocol.decision_attestation import DecisionAuthority, DecisionSigner
 from src.protocol.information_approval import (

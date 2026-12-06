@@ -14,8 +14,9 @@ import pytest
 from fastapi import FastAPI
 
 from src.api.middleware.auth import JWTAuthDependency
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import proof_jobs as route
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.services.proof_inspection import CurrentStatementConfiguration
 from src.services.proof_jobs import ProvingTarget
 from src.storage.keyring import KeyRing, KeyVersion

@@ -21,8 +21,9 @@ from src.adapters.custody_webhook import (
     CustodyWebhookPayload,
     CustodyWebhookVerifier,
 )
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import audit as audit_route
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.canonical import canonical_bytes
 from src.protocol.root_quorum import (
     QuorumAttestedRoot,

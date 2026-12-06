@@ -15,8 +15,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
 
 from src.api.middleware.auth import JWTAuthDependency
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import readiness as route
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.valuation_approval import ValuationApproval, ValuationAuthority, ValuationTrustStore, sign_valuation
 from src.prover.pilot_native_prover import PilotNativeProver
 from src.prover.pilot_prover import PilotProver

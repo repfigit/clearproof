@@ -232,7 +232,7 @@ class TransferSessionService:
         return session, profile, config
 
     async def resolve_inspection_target(self, session_id: str, runtime: OperatorRuntime):
-        from src.api.routes.pilot_proof import InspectionTarget
+        from src.services.targets import InspectionTarget
 
         _, profile, config = await self.resolve_statement(session_id)
         runtime.verifier.artifacts.check_artifact_context(config.context)
@@ -243,7 +243,7 @@ class TransferSessionService:
         )
 
     async def resolve_authorization_target(self, session_id: str, runtime: OperatorRuntime):
-        from src.api.routes.authorization import AuthorizationTarget
+        from src.services.targets import AuthorizationTarget
 
         session, profile, config = await self.resolve_statement(session_id)
         runtime.verifier.artifacts.check_artifact_context(config.context)
@@ -280,7 +280,7 @@ class TransferSessionService:
         )
 
     async def resolve_proving_target(self, session_id: str, runtime: OperatorRuntime):
-        from src.services.proof_jobs import ProvingTarget
+        from src.services.targets import ProvingTarget
 
         _, _, config = await self.resolve_statement(session_id)
         if runtime.prover is None or runtime.sanctions is None:

@@ -23,11 +23,12 @@ from fastapi.testclient import TestClient
 
 from src.api.config import EventConfig
 from src.api.main import create_app
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import bilateral as bilateral_route
 from src.api.routes import roots_quorum as quorum_route
 from src.api.routes import sanctions_rescreen as rescreen_route
 from src.api.runtime_bootstrap import load_root_quorum_policies
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.bridges.trp_pilot import BilateralProtocolError
 from src.protocol.credential import PilotCredential
 from src.protocol.discovery import DiscoveryClient, DiscoveryError
@@ -125,14 +126,19 @@ def _make_snapshot(
 
 
 class _InMemoryPilotTx:
-    """Minimal in-memory PilotTransaction double for deterministic unit testing."""
+    """In-memory PilotTransaction double enforcing PilotStore kind/id/mutability invariants."""
 
     def __init__(self, store: dict, worm: list[dict], principal: Principal):
         self.store = store
         self.worm = worm
         self.principal = principal
+        self.tenant_id = principal.tenant_id
 
     async def read(self, kind: str, record_id: str, *, revision: int | None = None):
+        from src.storage.pilot import _identifier, _kind
+
+        _kind(kind)
+        _identifier(record_id)
         item = self.store.get((kind, record_id))
         if item is None:
             return None
@@ -143,12 +149,26 @@ class _InMemoryPilotTx:
         return snap.value if snap else None
 
     async def put(self, kind: str, record_id: str, value: dict, *, expected_revision: int | None = None):
+        from src.storage.pilot import _identifier, _kind
+        from src.storage.pilot_kinds import MUTABLE_PILOT_RECORD_KINDS
+
+        _kind(kind)
+        _identifier(record_id)
         cur = self.store.get((kind, record_id))
+        if (cur is None and expected_revision is not None) or (cur is not None and cur[0] != expected_revision):
+            raise RecordConflict("Record already exists or expected revision differs")
+        if cur is not None and kind not in MUTABLE_PILOT_RECORD_KINDS:
+            raise RecordConflict("Pilot record is immutable")
         rev = (cur[0] if cur else 0) + 1
         self.store[(kind, record_id)] = (rev, value)
         return rev
 
     async def record_ids(self, kind: str, *, after: str | None = None, limit: int = 256):
+        from src.storage.pilot import _identifier, _kind
+
+        _kind(kind)
+        if after is not None:
+            _identifier(after)
         ids = sorted(rid for (k, rid) in self.store if k == kind and (after is None or rid > after))
         return ids[:limit]
 

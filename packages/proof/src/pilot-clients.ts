@@ -75,6 +75,10 @@ export function publishQuorumRoots(ctx: PilotClientContext, payload: Record<stri
   return requestPilotApi({ ...ctx, path: '/pilot/roots/quorum-publish', method: 'POST', body: payload });
 }
 
+export function clearQuorumRootHalt(ctx: PilotClientContext, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return requestPilotApi({ ...ctx, path: '/pilot/roots/quorum-clear-halt', method: 'POST', body: payload });
+}
+
 export function getQuorumRootStatus(ctx: PilotClientContext): Promise<Record<string, unknown>> {
   return requestPilotApi({ ...ctx, path: '/pilot/roots/quorum-status', method: 'GET' });
 }

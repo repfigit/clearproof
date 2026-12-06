@@ -177,3 +177,62 @@ async def test_sprint2_pg_quorum_and_sanctions_rescreening(pg_db):
         "credential_enrolled",
         "sanctions_rescreen_completed",
     ]
+
+    # 3. Resolved conflict does not re-halt; a NEW post-publication same-revision conflict halts atomically
+    import httpx
+    from fastapi import FastAPI
+
+    from src.api.middleware.principal import TenantPrincipalDependency
+    from src.api.routes import roots_quorum as quorum_route
+    from src.storage.pilot import RecordConflict
+
+    with pytest.raises(RecordConflict, match="already resolved"):
+        await q_svc.publish(
+            QuorumPublishRequest(candidates=(cand_b,), idempotency_key="pg-q-resolved-replay"), now=now + 2
+        )
+
+    snap_c = snap_a.model_copy(update={"root": "25005"})
+    cand_c = QuorumAttestedRoot(
+        snapshot=snap_c,
+        attestations=(
+            sign_operator_attestation(snap_c, keys[1], signed_at=now + 2),
+            sign_operator_attestation(snap_c, keys[2], signed_at=now + 2),
+        ),
+    )
+    with pytest.raises(QuorumDisagreementError, match="published revision"):
+        await q_svc.publish(
+            QuorumPublishRequest(candidates=(cand_c,), idempotency_key="pg-q-post-conflict"), now=now + 2
+        )
+
+    app = FastAPI()
+    app.state.db = pg_db
+    app.state.record_cipher = cipher
+    app.state.root_quorum_policies = {(tenant, "sanctions-root"): policy}
+    app.dependency_overrides[TenantPrincipalDependency] = lambda: principal
+    app.dependency_overrides[quorum_route.pilot_quorum_limiter] = lambda: None
+    app.include_router(quorum_route.router)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic.local") as client:
+        status_halted = await client.get("/pilot/roots/quorum-status")
+        assert status_halted.status_code == 200 and status_halted.json()["policies"][0]["halted"] is True
+
+        clear_resp = await client.post(
+            "/pilot/roots/quorum-clear-halt",
+            json={"kind": "sanctions-root", "reason": "pg_e2e_verified"},
+        )
+        assert clear_resp.status_code == 200 and clear_resp.json()["status"] == "cleared"
+
+        status_recovered = await client.get("/pilot/roots/quorum-status")
+        assert status_recovered.status_code == 200 and status_recovered.json()["policies"][0]["halted"] is False
+
+    # Next revision chains cleanly after HTTP clear-halt
+    snap_rev2 = snap_a.model_copy(update={"revision": 2, "previous_digest": snap_a.digest, "root": "30003"})
+    cand_rev2 = QuorumAttestedRoot(
+        snapshot=snap_rev2,
+        attestations=(
+            sign_operator_attestation(snap_rev2, keys[0], signed_at=now + 3),
+            sign_operator_attestation(snap_rev2, keys[1], signed_at=now + 3),
+        ),
+    )
+    pub2 = await q_svc.publish(QuorumPublishRequest(candidates=(cand_rev2,), idempotency_key="pg-q-2"), now=now + 3)
+    assert pub2["status"] == "published" and pub2["revision"] == 2

@@ -9,8 +9,9 @@ from fastapi import FastAPI
 
 from src.api.config import WalletOwnershipConfig
 from src.api.middleware.auth import JWTAuthDependency
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import wallet_ownership as routes
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.services.wallet_ownership import WalletOwnershipService
 
 

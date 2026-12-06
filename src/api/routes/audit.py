@@ -10,9 +10,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from src.api.config import require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_audit_limiter
 from src.api.request_body import read_private_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.transfer import Hex32, OpaqueId, Record
 from src.prover.pilot_artifacts import strict_json
 from src.services.evidence_export import EvidenceExportService, EvidenceRecipient

@@ -8,7 +8,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import Field, model_validator
 
-from src.protocol.root_snapshot import RootAuthority, RootKind, RootSnapshot, RootTrustError, root_key_id
+from src.protocol.root_snapshot import RootAuthority, RootKind, RootSnapshot, RootTrustError, root_key_id, root_scope_id
 from src.protocol.transfer import Address, Epoch, Hex32, OpaqueId, Record
 
 
@@ -19,9 +19,18 @@ class QuorumError(RootTrustError):
 class QuorumDisagreementError(QuorumError):
     """Operators attested conflicting roots for the same kind and revision."""
 
-    def __init__(self, message: str, *, conflicting_roots: tuple[str, ...]):
+    def __init__(
+        self,
+        message: str,
+        *,
+        conflicting_roots: tuple[str, ...],
+        conflicting_digests: tuple[str, ...] = (),
+        revision: int | None = None,
+    ):
         super().__init__(message)
         self.conflicting_roots = conflicting_roots
+        self.conflicting_digests = conflicting_digests
+        self.revision = revision
 
 
 class OperatorRootAttestation(Record):
@@ -89,12 +98,16 @@ def verify_root_quorum(
     policy: RootQuorumPolicy,
     *,
     now: int,
+    verified_at: int | None = None,
 ) -> RootSnapshot:
     """Verify N-of-M independent operator signatures and fail-closed staleness bounds."""
     bundle = QuorumAttestedRoot.model_validate(bundle)
     policy = RootQuorumPolicy.model_validate(policy)
     if type(now) is not int or now < 0:
         raise QuorumError("Invalid quorum verification clock")
+    review_at = now if verified_at is None else verified_at
+    if type(review_at) is not int or review_at < now:
+        raise QuorumError("Invalid quorum review clock")
 
     snap = bundle.snapshot
     if (
@@ -122,10 +135,10 @@ def verify_root_quorum(
             continue
         # ``signed_at`` is outside the Ed25519 signature (anyone can rewrite it), so it is
         # informational only. Authority validity is judged against the signed snapshot's
-        # ``issued_at`` and the verifier clock.
+        # ``issued_at`` and the verifier/review clocks.
         if (
             not (auth.not_before <= snap.issued_at and now < auth.not_after)
-            or (auth.compromised_at is not None and auth.compromised_at <= now)
+            or (auth.compromised_at is not None and auth.compromised_at <= review_at)
             or (snap.kind == "issuance-root" and snap.issuer_did not in auth.issuer_dids)
         ):
             continue
@@ -153,12 +166,19 @@ def reconcile_quorum_candidates(
         raise QuorumError("At least one quorum candidate bundle is required")
     policy = RootQuorumPolicy.model_validate(policy)
     snapshots_by_digest: dict[str, RootSnapshot] = {}
+    slots: set[tuple[str, int]] = set()
     for bundle in bundles:
         verified = verify_root_quorum(bundle, policy, now=now)
+        slots.add((root_scope_id(verified), verified.revision))
         snapshots_by_digest[verified.digest] = verified
+    if len(slots) > 1:
+        raise QuorumError("Quorum candidate batch must target a single root scope and revision")
     if len(snapshots_by_digest) > 1:
+        _, slot_revision = next(iter(slots))
         raise QuorumDisagreementError(
             "Multi-operator root disagreement detected; halting publication",
             conflicting_roots=tuple(sorted({snap.root for snap in snapshots_by_digest.values()})),
+            conflicting_digests=tuple(sorted(snapshots_by_digest)),
+            revision=slot_revision,
         )
     return next(iter(snapshots_by_digest.values()))

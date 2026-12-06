@@ -9,8 +9,9 @@ import pytest
 from fastapi import FastAPI
 
 from src.api.middleware.auth import JWTAuthDependency
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import enrollment as routes
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.services.enrollment_inventory import EnrollmentInventoryPage, EnrollmentPageRequest, InventoryAudience
 from src.storage.keyring import KeyRing, KeyVersion
 from src.storage.pilot_cipher import RecordCipher

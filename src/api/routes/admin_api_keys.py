@@ -8,12 +8,19 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field
 
 from src.api.config import require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_admin_keys_limiter
 from src.api.request_body import read_private_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.transfer import Epoch, OpaqueId, Record
 from src.prover.pilot_artifacts import strict_json
-from src.storage.api_keys import ApiKeyConflict, ApiKeyNotFound, CreateApiKeyRequest, TenantApiKeyStore
+from src.storage.api_keys import (
+    ApiKeyConflict,
+    ApiKeyNotFound,
+    ApiKeyScopeError,
+    CreateApiKeyRequest,
+    TenantApiKeyStore,
+)
 
 router = APIRouter(
     prefix="/pilot/admin/api-keys",
@@ -60,6 +67,10 @@ async def create_api_key(
     store, cipher = _store_and_cipher(request)
     try:
         return await store.create(principal, body, now=api_key_time(), cipher=cipher)
+    except ApiKeyScopeError:
+        raise HTTPException(
+            status_code=403, detail="API key scope exceeds the caller's own roles or issuer scopes"
+        ) from None
     except ValueError:
         raise HTTPException(status_code=422, detail="API key creation parameters rejected") from None
 
@@ -120,6 +131,10 @@ async def rotate_api_key(
     store, cipher = _store_and_cipher(request)
     try:
         return await store.rotate(principal, key_id, now=api_key_time(), expires_at=body.expires_at, cipher=cipher)
+    except ApiKeyScopeError:
+        raise HTTPException(
+            status_code=403, detail="API key scope exceeds the caller's own roles or issuer scopes"
+        ) from None
     except ApiKeyNotFound:
         raise HTTPException(status_code=404, detail="Tenant API key not found") from None
     except (ApiKeyConflict, ValueError):

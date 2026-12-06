@@ -260,3 +260,36 @@ class Database:
                         await cur.execute(migration)
                     await cur.execute("INSERT INTO schema_migrations (version) VALUES (%s)", (i,))
         logger.info("Database migrations committed through version %d", len(_SCHEMA_MIGRATIONS))
+
+
+async def probe_database_readiness(
+    db,
+    expected_version: int = SCHEMA_VERSION,
+    *,
+    checks: dict[str, bool] | None = None,
+) -> tuple[bool, bool]:
+    """Run a bounded, read-only database connectivity and schema-history probe.
+
+    When ``checks`` is supplied, ``checks["database"] = True`` is recorded
+    immediately after ``SELECT 1`` succeeds so outer timeout cancellation during
+    the ``schema_migrations`` query still preserves connectivity diagnostics.
+    """
+    database_ok = False
+    try:
+        async with db.connection() as conn, conn.transaction(), conn.cursor() as cur:
+            await cur.execute("SET TRANSACTION READ ONLY")
+            await cur.execute("SET LOCAL statement_timeout = '1500ms'")
+            await cur.execute("SELECT 1")
+            if await cur.fetchone() != (1,):
+                return False, False
+            database_ok = True
+            if checks is not None:
+                checks["database"] = True
+            await cur.execute(
+                "SELECT version FROM schema_migrations ORDER BY version LIMIT %s",
+                (expected_version + 1,),
+            )
+            migration_ok = await cur.fetchall() == [(n,) for n in range(1, expected_version + 1)]
+        return True, migration_ok
+    except Exception:
+        return database_ok, False

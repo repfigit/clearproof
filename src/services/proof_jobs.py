@@ -1,23 +1,16 @@
 """Operator-selected proving jobs with encrypted inputs and current-state handoff."""
 
-import hashlib
 import time
-from dataclasses import dataclass
 
 from pydantic import field_validator
 
 from src.auth.principal import Principal
-from src.protocol.canonical import record_digest
 from src.protocol.credential import Scalar, scalar
 from src.protocol.transfer import Hex32, OpaqueId, Record
-from src.prover.generated_signals import PROOF_LIFETIME_SECONDS
 from src.prover.pilot_compliance import PUBLIC_SIGNALS
-from src.prover.pilot_native_prover import PilotNativeProver
-from src.prover.pilot_prover import PilotProver
 from src.prover.pilot_verifier import PilotProof, public_signals
-from src.registry.pilot_sanctions import PilotSanctionsTree
-from src.services.proof_inspection import CurrentStatementConfiguration
 from src.services.proof_preparation import ProofPreparationService
+from src.services.targets import ProvingTarget
 from src.services.transfer_session import TransferSessionNotFound, TransferSessionService
 from src.services.trust_profile import OperatorRuntime
 from src.storage.database import Database
@@ -43,55 +36,6 @@ class GenerationBody(ProvingInput):
 
 class RetainedProvingInput(ProvingInput):
     configuration_digest: Hex32
-
-
-@dataclass(frozen=True, repr=False)
-class ProvingTarget:
-    """Installed by an operator in both API and worker, never from an upload.
-
-    Trust is revalidated at each use; the retained digest prevents a target ID
-    from silently selecting a different transfer, context, approval or runtime.
-    """
-
-    configuration: CurrentStatementConfiguration
-    prover: PilotProver | PilotNativeProver
-    sanctions: PilotSanctionsTree
-
-    @property
-    def digest(self):
-        cfg = self.configuration
-        return record_digest(
-            "clearproof/proving-target/v1",
-            {
-                "records": {
-                    name: getattr(cfg, name).model_dump(mode="json")
-                    for name in (
-                        "transfer",
-                        "context",
-                        "valuation_approval",
-                        "root_pins",
-                        "issuance",
-                        "issuers",
-                        "sanctions",
-                    )
-                },
-                "registry_digest": cfg.registry.digest,
-                "sanctions_source_digest": self.sanctions.source_digest,
-                "manifest_digest": self.prover.verifier.artifacts.manifest.digest,
-                "runtime_digest": getattr(
-                    self.prover, "runtime_digest", hashlib.sha256(self.prover.verifier.bundle).hexdigest()
-                ),
-            },
-        )
-
-    @property
-    def deadline(self):
-        cfg = self.configuration
-        return min(
-            cfg.context.evaluated_at + PROOF_LIFETIME_SECONDS,
-            cfg.transfer.expires_at,
-            *(getattr(cfg, name).snapshot.expires_at for name in ("issuance", "issuers", "sanctions")),
-        )
 
 
 class ProofJobService:

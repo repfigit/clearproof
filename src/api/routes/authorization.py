@@ -1,13 +1,12 @@
 """Explicit local authorization, distinct from observation and fund execution."""
 
-from dataclasses import dataclass
-
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from src.api.config import require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_authorization_limiter
-from src.api.routes.pilot_proof import EvaluationBody, InspectionTarget, inspection_time, prepare_inspection
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.api.routes.pilot_proof import EvaluationBody, inspection_time, prepare_inspection
+from src.auth.principal import Principal
 from src.policy.fact_approval import FactTrustStore
 from src.protocol.decision_attestation import DecisionSigner
 from src.protocol.information_approval import InformationTrustStore
@@ -17,6 +16,7 @@ from src.sar.pilot_envelope import RecipientTrustStore
 from src.services.authorization_input import SealedAuthorizationInformation
 from src.services.enrollment import EnrollmentNotFound
 from src.services.proof_authorization import AuthorizationRejected, ProofAuthorizationService
+from src.services.targets import AuthorizationTarget
 from src.storage.pilot import RecordConflict, ReplayConflict
 from src.storage.pilot_cipher import RecordIntegrityError
 
@@ -25,17 +25,6 @@ router = APIRouter(
     tags=["pilot-authorization"],
     dependencies=[Depends(pilot_authorization_limiter)],
 )
-
-
-@dataclass(frozen=True, repr=False, kw_only=True)
-class AuthorizationTarget(InspectionTarget):
-    """Operator-only app.state.pilot_authorization_targets[(tenant, target_id)]."""
-
-    information: SealedAuthorizationInformation
-    information_trust: InformationTrustStore
-    decision_signer: DecisionSigner
-    recipient_trust: RecipientTrustStore
-    recipient_key_id: str
 
 
 class AuthorizationBody(EvaluationBody):

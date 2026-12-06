@@ -6,7 +6,6 @@ import hashlib
 import secrets
 from typing import Any
 
-from fastapi import HTTPException
 from psycopg.rows import dict_row
 from pydantic import Field, model_validator
 
@@ -23,6 +22,10 @@ class ApiKeyNotFound(LookupError):
 
 class ApiKeyConflict(ValueError):
     """API key is already revoked or invalid for the requested operation."""
+
+
+class ApiKeyScopeError(PermissionError):
+    """Requested API key scope exceeds the delegating administrator's own scope."""
 
 
 def hash_api_key(raw_key: str) -> str:
@@ -44,7 +47,7 @@ def require_delegable_scope(principal: Principal, roles, issuer_dids) -> None:
     (or rotate into its hands) a key that holds them.
     """
     if not set(roles) <= set(principal.roles) or not set(issuer_dids) <= set(principal.issuer_dids):
-        raise HTTPException(status_code=403, detail="API key scope exceeds the caller's own roles or issuer scopes")
+        raise ApiKeyScopeError("API key scope exceeds the caller's own roles or issuer scopes")
 
 
 class CreateApiKeyRequest(Record):

@@ -10,13 +10,14 @@ from fastapi import FastAPI, HTTPException
 from src.api.main import create_app
 from src.api.middleware import auth, rate_limit
 from src.api.middleware.auth import JWTAuthDependency
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import (
     PrincipalRateLimiter,
     RateLimiter,
     parse_trusted_proxies,
     trusted_client_ip,
 )
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 
 VALID_KEY = "synthetic-valid-api-key"
 

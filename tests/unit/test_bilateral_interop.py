@@ -21,8 +21,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.api.config import EventConfig
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.routes import bilateral as bilateral_route
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.bridges import trisa_api_pb2 as pb2
 from src.protocol.bridges.grpc_trisa_bridge import (
     SecureEnvelopeBuilder,

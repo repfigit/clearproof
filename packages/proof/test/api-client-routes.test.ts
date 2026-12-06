@@ -44,6 +44,7 @@ const EXPECTED_ROUTES = [
   '/pilot/admin/api-keys/{key_id}/revoke',
   '/pilot/admin/api-keys/{key_id}/rotate',
   '/pilot/roots/quorum-publish',
+  '/pilot/roots/quorum-clear-halt',
   '/pilot/roots/quorum-status',
   '/pilot/sanctions/rescreen',
   '/wallet/ownership/challenge',

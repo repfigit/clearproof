@@ -19,6 +19,7 @@ from src.policy.model import PilotPolicy, PolicyTrustStore
 from src.protocol.decision_attestation import DecisionAuthority, DecisionTrustStore
 from src.protocol.file_input import read_bounded
 from src.protocol.information_approval import InformationAuthority, InformationTrustStore
+from src.protocol.root_quorum import RootQuorumPolicy
 from src.protocol.root_snapshot import RootAuthority, RootTrustStore
 from src.protocol.transfer import Epoch, Hex32, OpaqueId, Record
 from src.protocol.valuation_approval import ValuationAuthority, ValuationTrustStore
@@ -44,7 +45,8 @@ class StatementConfiguration(Record):
     policies: tuple[PilotPolicy, ...] = Field(min_length=1, max_length=256)
     policy_pins: tuple[Hex32, ...] = Field(min_length=1, max_length=256)
     root_pins: CurrentRootPins
-    roots: tuple[RootAuthority, ...] = Field(min_length=1, max_length=256)
+    roots: tuple[RootAuthority, ...] = Field(default=(), max_length=256)
+    root_quorum_policies: tuple[RootQuorumPolicy, ...] = Field(default=(), max_length=256)
     valuations: tuple[ValuationAuthority, ...] = Field(min_length=1, max_length=256)
 
 
@@ -90,7 +92,7 @@ class HistoryReviewerConfiguration(Record):
             values["statement_trust"] = HistoryStatementTrust(
                 policy_trust=PolicyTrustStore(list(config.policies), current_digests=config.policy_pins),
                 root_pins=config.root_pins,
-                root_trust=RootTrustStore(list(config.roots)),
+                root_trust=RootTrustStore(list(config.roots), quorum_policies=list(config.root_quorum_policies)),
                 valuation_trust=ValuationTrustStore(list(config.valuations)),
             )
         for name, field, cls in (

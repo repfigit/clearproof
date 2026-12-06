@@ -7,15 +7,18 @@ from src.auth.principal import Principal
 from src.policy.evaluator import PolicyEvaluation, evaluate_policy, with_verified_statement_facts
 from src.policy.fact_approval import FactTrustStore
 from src.policy.model import PolicyTrustError, PolicyTrustStore
-from src.protocol.root_snapshot import RootTrustError, RootTrustStore, SignedRootSnapshot, root_scope_id
+from src.protocol.canonical import canonical_bytes
+from src.protocol.root_quorum import QuorumAttestedRoot
+from src.protocol.root_snapshot import RootTrustError, RootTrustStore, SignedRootSnapshot
 from src.protocol.transfer import AssetRegistry, Transfer, VerificationContext
 from src.protocol.valuation_approval import SignedValuationApproval, ValuationTrustStore
 from src.prover.pilot_current import inspect_current_statement
-from src.prover.pilot_roots import CurrentRootPins
+from src.prover.pilot_roots import CurrentRootPins, RootApproval
 from src.prover.pilot_verifier import PairingInspection, PilotPairingVerifier, public_signals
 from src.services.enrollment import load_unrevoked_enrollment
 from src.services.fact_evidence import load_current_facts
 from src.services.policy_activation import activation_scope, load_active_policy
+from src.services.quorum_roots import QUORUM_HALT_KIND, quorum_halt_record_id, root_record_locator
 from src.storage.database import Database
 from src.storage.pilot import PilotStore, PilotTransaction
 from src.storage.pilot_cipher import RecordCipher
@@ -33,9 +36,9 @@ class CurrentStatementConfiguration:
     valuation_trust: ValuationTrustStore
     root_trust: RootTrustStore
     root_pins: CurrentRootPins
-    issuance: SignedRootSnapshot
-    issuers: SignedRootSnapshot
-    sanctions: SignedRootSnapshot
+    issuance: RootApproval
+    issuers: RootApproval
+    sanctions: RootApproval
 
 
 class ProofInspectionService:
@@ -98,21 +101,32 @@ class ProofInspectionService:
             registry_address=self._pins.registry_address,
             now=now,
         )
-        from src.services.quorum_roots import QUORUM_HALT_KIND, quorum_halt_record_id
-
         for name in ("issuance", "issuers", "sanctions"):
-            signed = SignedRootSnapshot.model_validate(self._inputs[name])
-            halt = await tx.read(
-                QUORUM_HALT_KIND,
-                quorum_halt_record_id(signed.snapshot.kind, signed.snapshot.chain_id, signed.snapshot.registry_address),
-            )
-            if halt is not None and halt.value.get("halted"):
-                raise RootTrustError("Root quorum is halted after operator disagreement")
-            head = await tx.read(signed.snapshot.kind, root_scope_id(signed.snapshot))
+            configured = self._inputs[name]
+            if isinstance(configured, QuorumAttestedRoot):
+                approval: RootApproval = QuorumAttestedRoot.model_validate(configured)
+            else:
+                approval = SignedRootSnapshot.model_validate(configured)
+            snap = approval.snapshot
+            halt_ids = [
+                quorum_halt_record_id(snap.kind, snap.chain_id, snap.registry_address, issuer_did=snap.issuer_did)
+            ]
+            if snap.issuer_did is not None:
+                # Preserve enforcement of any active pre-upgrade issuer-less issuance halt.
+                halt_ids.append(quorum_halt_record_id(snap.kind, snap.chain_id, snap.registry_address))
+            for hid in halt_ids:
+                halt = await tx.read(QUORUM_HALT_KIND, hid)
+                if halt is not None and halt.value.get("halted"):
+                    raise RootTrustError("Root quorum is halted after operator disagreement")
+            record_kind, record_id = root_record_locator(approval)
+            head = await tx.read(record_kind, record_id)
             if head is None:
                 raise RootTrustError("Current root is not retained in this tenant")
-            retained = SignedRootSnapshot.model_validate(head.value)
-            if head.revision != signed.snapshot.revision or retained != signed:
+            if isinstance(approval, QuorumAttestedRoot):
+                retained: RootApproval = QuorumAttestedRoot.model_validate_json(canonical_bytes(head.value))
+            else:
+                retained = SignedRootSnapshot.model_validate(head.value)
+            if head.revision != snap.revision or retained != approval:
                 raise RootTrustError("Retained root head differs from configured current approval")
         return credential
 

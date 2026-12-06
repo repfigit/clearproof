@@ -6,14 +6,14 @@ Durable enrollment/revocation and authenticated business facts remain caller dut
 
 from src.policy.model import PolicyTrustStore
 from src.protocol.credential import PilotCredential
-from src.protocol.root_snapshot import RootTrustStore, SignedRootSnapshot
+from src.protocol.root_snapshot import RootTrustStore
 from src.protocol.transfer import AssetRegistry, Transfer, VerificationContext
 from src.protocol.valuation_approval import SignedValuationApproval, ValuationTrustStore
 from src.prover.generated_signals import AUTHORIZATION_NULLIFIER_INDEX, PROOF_EXPIRES_AT_INDEX, PROOF_LIFETIME_SECONDS
 from src.prover.pilot_artifacts import InspectedArtifacts
 from src.prover.pilot_compliance import credential_bound_projection
 from src.prover.pilot_projection import project_transfer
-from src.prover.pilot_roots import CurrentRootPins, verify_pilot_roots
+from src.prover.pilot_roots import CurrentRootPins, RootApproval, verify_pilot_roots
 from src.prover.pilot_verifier import PairingInspection, PilotPairingVerifier, ProofInspectionError, public_signals
 
 
@@ -29,9 +29,9 @@ def expected_current_signals(
     valuation_trust: ValuationTrustStore,
     root_trust: RootTrustStore,
     root_pins: CurrentRootPins,
-    issuance: SignedRootSnapshot,
-    issuers: SignedRootSnapshot,
-    sanctions: SignedRootSnapshot,
+    issuance: RootApproval,
+    issuers: RootApproval,
+    sanctions: RootApproval,
     signals: list[str],
     now: int,
 ) -> tuple[str, ...]:

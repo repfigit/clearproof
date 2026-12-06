@@ -8,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field
 
 from src.api.config import get_event_config, require_record_cipher
+from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_bilateral_limiter, pilot_bilateral_receive_limiter
 from src.api.request_body import read_private_body
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.bridges.trp_pilot import BilateralProtocolError, SignedBilateralRequest
 from src.protocol.transfer import Record
 from src.prover.pilot_artifacts import strict_json

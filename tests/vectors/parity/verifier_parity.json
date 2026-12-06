@@ -1,0 +1,890 @@
+{
+  "proof_signals": {
+    "expected_chain_id": 11155111,
+    "expected_registry": "0x1111111111111111111111111111111111111111",
+    "expired_now": 1770000300,
+    "signals": [
+      "19847291847291847291847291847291847291847291847291847291847291",
+      "8472918472918472918472918472918472918472918472918472918472918",
+      "5184729184729184729184729184729184729184729184729184729184729",
+      "7784729184729184729184729184729184729184729184729184729184729",
+      "1770000000",
+      "1770000300",
+      "11155111",
+      "97433442488726861213578988847752201310395502865"
+    ],
+    "valid_now": 1770000299
+  },
+  "quorum_policies": {
+    "invalid_cases": [
+      {
+        "name": "non_majority_1_of_2",
+        "policy": {
+          "authorities": [
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "24c6730191f0797616fb61265428bc1ffbcb04319c90b7fa02c913007a1b1412",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "643da98fb11505aea8675826d5922ab13a03e41d9da0b27c03f337bd639b03d1",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            }
+          ],
+          "chain_id": 11155111,
+          "kind": "sanctions-root",
+          "max_staleness_seconds": 3600,
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "schema_version": "clearproof-root-quorum-policy-v1",
+          "tenant_id": "parity-vasp",
+          "threshold": 1
+        }
+      },
+      {
+        "name": "non_majority_1_of_3",
+        "policy": {
+          "authorities": [
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "24c6730191f0797616fb61265428bc1ffbcb04319c90b7fa02c913007a1b1412",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "643da98fb11505aea8675826d5922ab13a03e41d9da0b27c03f337bd639b03d1",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "6d84bad608c3fb2620f41b23845285dac3d4dc6275acf59827f27709ecfbe2a3",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            }
+          ],
+          "chain_id": 11155111,
+          "kind": "sanctions-root",
+          "max_staleness_seconds": 3600,
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "schema_version": "clearproof-root-quorum-policy-v1",
+          "tenant_id": "parity-vasp",
+          "threshold": 1
+        }
+      },
+      {
+        "name": "over_16_cap_9_of_17",
+        "policy": {
+          "authorities": [
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "24c6730191f0797616fb61265428bc1ffbcb04319c90b7fa02c913007a1b1412",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "643da98fb11505aea8675826d5922ab13a03e41d9da0b27c03f337bd639b03d1",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "6d84bad608c3fb2620f41b23845285dac3d4dc6275acf59827f27709ecfbe2a3",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "e2a0d4d3dd90987afd191903cda0329235ed02293f26bf98c69e6c82c6e45817",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "fbe61ca695b3340b1e1874e39928da10e6e7f0f1860a44b285c5ef6e6af18b0f",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "2c241864e77efff2d54fe70f485eb29d5ebc644d80750044bf4b98fa14bd5141",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "87650309b2ff5363ce8e90d5f086f33849865f26197719831376bf372dcedb9c",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "7ffea822cacf80311f87b9f45791de45ff40080298b35e709405c40a63bcf06e",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "f524a3e48002f2bdbb35d67b9af629607466fdf6e4a3b65cf76b6997c6552e9d",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "281811d420824063ab76d32b4ed197ba809309e798f343dd8817f7e3f2ebc427",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "4afd9fd0397d4d05a70d22c5969934270276ff8c04bb0888280a8450ea766a1c",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "202e822304987fa945a08debcb039cc87730eddf549e0268bef12f2cc8468fb9",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "fdfe0b4cf091513a2b9ebbce5ca7dd32c418cd702db7d98cf8660a4551bbd978",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "f9f199fd317581a0ee868bcca9e87f09d3b9bcfae2aafe9cd67daa92fea9ac9c",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "4a65a6536a1f9f5d7eb14001521b8755dd29957e5f40fbe4becd2254df901050",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "888c27a508cd25674f3372aa2fee7bc22bfb7d42dee39542eefb21f6ef186071",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            },
+            {
+              "chain_id": 11155111,
+              "compromised_at": null,
+              "issuer_dids": [],
+              "kinds": [
+                "sanctions-root"
+              ],
+              "not_after": 20000,
+              "not_before": 1000,
+              "public_key": "df83a8f9d8acfb4776cdf6dc8f14bb1be40623d3bfb0c1be46a48b55f50971b3",
+              "registry_address": "0x1111111111111111111111111111111111111111",
+              "tenant_id": "parity-vasp"
+            }
+          ],
+          "chain_id": 11155111,
+          "kind": "sanctions-root",
+          "max_staleness_seconds": 3600,
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "schema_version": "clearproof-root-quorum-policy-v1",
+          "tenant_id": "parity-vasp",
+          "threshold": 9
+        }
+      }
+    ],
+    "valid_2_of_3": {
+      "authorities": [
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [],
+          "kinds": [
+            "sanctions-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "24c6730191f0797616fb61265428bc1ffbcb04319c90b7fa02c913007a1b1412",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        },
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [],
+          "kinds": [
+            "sanctions-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "643da98fb11505aea8675826d5922ab13a03e41d9da0b27c03f337bd639b03d1",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        },
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [],
+          "kinds": [
+            "sanctions-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "6d84bad608c3fb2620f41b23845285dac3d4dc6275acf59827f27709ecfbe2a3",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        }
+      ],
+      "chain_id": 11155111,
+      "kind": "sanctions-root",
+      "max_staleness_seconds": 3600,
+      "registry_address": "0x1111111111111111111111111111111111111111",
+      "tenant_id": "parity-vasp",
+      "threshold": 2
+    }
+  },
+  "quorum_reconciliation": {
+    "bundle_a": {
+      "attestations": [
+        {
+          "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+          "signature": "b11bc28ec3dbf72622555a57bec1b6cd7af3999a700ef726175ea59fbd7affa03e7bfd89dbbe00381ea7841416d4629027f6a2247b8cd33aca125ae26cdc8d0e",
+          "signed_at": 1500
+        },
+        {
+          "key_id": "fd32827e0c9ce9e16ba9d130c9cc0d85af7b5bf782da7e81b3b59a5a97c47f37",
+          "signature": "de3e4b5c63c1e0e440c4e9b4811c92cb4fc505b48d2142aad75150e4df88a22d159fdf682cfc0d9311d0875a345fa922d6398d8a7a73b23043accd27b11c5d07",
+          "signed_at": 1500
+        }
+      ],
+      "schema_version": "clearproof-root-quorum-v1",
+      "snapshot": {
+        "chain_id": 11155111,
+        "expires_at": 2500,
+        "issued_at": 1500,
+        "issuer_did": null,
+        "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+        "kind": "sanctions-root",
+        "previous_digest": null,
+        "proof_profile": "clearproof-credential-v1",
+        "registry_address": "0x1111111111111111111111111111111111111111",
+        "revision": 1,
+        "root": "111",
+        "schema_version": "clearproof-root-snapshot-v1",
+        "source_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tenant_id": "parity-vasp",
+        "tree_depth": 20
+      }
+    },
+    "bundle_a_alt_expires_at": {
+      "attestations": [
+        {
+          "key_id": "fd32827e0c9ce9e16ba9d130c9cc0d85af7b5bf782da7e81b3b59a5a97c47f37",
+          "signature": "3169748e66fceea6815019719ecf578f36cf0f7f1970d6f1a1bee0160b6e179c88c663144e54cc53abdbd5ef1e2a7170e6a00968e1921030d505ccd953394907",
+          "signed_at": 1500
+        },
+        {
+          "key_id": "6f8c25bd75a2b54cab7754c229afd19222d7c8997f154d11a8718a5f57ceb450",
+          "signature": "c3fb4181e651671529ea8143a30e1c8660c98dabc951915e5867b480dc383c32814bc728a51d13c52eb16be4111b2238822f39ad14ca0ef2730d3781d2fc270d",
+          "signed_at": 1500
+        }
+      ],
+      "schema_version": "clearproof-root-quorum-v1",
+      "snapshot": {
+        "chain_id": 11155111,
+        "expires_at": 2600,
+        "issued_at": 1500,
+        "issuer_did": null,
+        "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+        "kind": "sanctions-root",
+        "previous_digest": null,
+        "proof_profile": "clearproof-credential-v1",
+        "registry_address": "0x1111111111111111111111111111111111111111",
+        "revision": 1,
+        "root": "111",
+        "schema_version": "clearproof-root-snapshot-v1",
+        "source_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tenant_id": "parity-vasp",
+        "tree_depth": 20
+      }
+    },
+    "bundle_a_rev2": {
+      "attestations": [
+        {
+          "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+          "signature": "58016525d0ce9832388ef2a8481a4332e7cc91855869a400fede34683f3c15ac26cc589eedcdaa5a2581cc8871f36aa1348cfb3529ccf96cf9315bb344cbfd02",
+          "signed_at": 1500
+        },
+        {
+          "key_id": "fd32827e0c9ce9e16ba9d130c9cc0d85af7b5bf782da7e81b3b59a5a97c47f37",
+          "signature": "2556facb54906bcaf7cfe102cd26d8ce3597f14bafffb13d2ba38e275701b2eb3f915c7f777c5cd87e2ce9cc1cdcdbebdbc26ef15120b48b47bc49881002a907",
+          "signed_at": 1500
+        }
+      ],
+      "schema_version": "clearproof-root-quorum-v1",
+      "snapshot": {
+        "chain_id": 11155111,
+        "expires_at": 2500,
+        "issued_at": 1500,
+        "issuer_did": null,
+        "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+        "kind": "sanctions-root",
+        "previous_digest": "f71841d2eaeeeab6ed9c1ab92be96d9ca61cd0fe63c2f734854f3a193d7c32e1",
+        "proof_profile": "clearproof-credential-v1",
+        "registry_address": "0x1111111111111111111111111111111111111111",
+        "revision": 2,
+        "root": "333",
+        "schema_version": "clearproof-root-snapshot-v1",
+        "source_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tenant_id": "parity-vasp",
+        "tree_depth": 20
+      }
+    },
+    "bundle_b": {
+      "attestations": [
+        {
+          "key_id": "fd32827e0c9ce9e16ba9d130c9cc0d85af7b5bf782da7e81b3b59a5a97c47f37",
+          "signature": "0dc29a64b3949bf02efbbe58b4d5229ef2b30feb340efedeb7020a09dd2611a2c562036e52e70bb016333f101d3a9982224852f8565a3e7a04796e46bf0f4507",
+          "signed_at": 1500
+        },
+        {
+          "key_id": "6f8c25bd75a2b54cab7754c229afd19222d7c8997f154d11a8718a5f57ceb450",
+          "signature": "0ab030327ddaf3dad7d0387c57dbe9f899164f53475ba92bb713ccdc62c68c3ed6d0439e1afa59ceaa23df06d308eac9c712d82d611fc16511de8a6dbb440e03",
+          "signed_at": 1500
+        }
+      ],
+      "schema_version": "clearproof-root-quorum-v1",
+      "snapshot": {
+        "chain_id": 11155111,
+        "expires_at": 2500,
+        "issued_at": 1500,
+        "issuer_did": null,
+        "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+        "kind": "sanctions-root",
+        "previous_digest": null,
+        "proof_profile": "clearproof-credential-v1",
+        "registry_address": "0x1111111111111111111111111111111111111111",
+        "revision": 1,
+        "root": "222",
+        "schema_version": "clearproof-root-snapshot-v1",
+        "source_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "tenant_id": "parity-vasp",
+        "tree_depth": 20
+      }
+    },
+    "bundle_issuer_a": {
+      "attestations": [
+        {
+          "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+          "signature": "c64aa8e6670ab2c3994d480f0ab108dfa2eb4725ca1ed6bd242c699088847274c998fdd9e6b76e281756edeb43056c1652f75b721fae154289a508b7731c3b05",
+          "signed_at": 1500
+        },
+        {
+          "key_id": "fd32827e0c9ce9e16ba9d130c9cc0d85af7b5bf782da7e81b3b59a5a97c47f37",
+          "signature": "29ba0c21e3261402a3b0ea6b80c50618e7f742e643d3932be09d82dd07b922f3f27834e0afdb39e30f83a160f528b7f17d9e841fb6ff8551c0aafef43ac99b00",
+          "signed_at": 1500
+        }
+      ],
+      "schema_version": "clearproof-root-quorum-v1",
+      "snapshot": {
+        "chain_id": 11155111,
+        "expires_at": 2500,
+        "issued_at": 1500,
+        "issuer_did": "did:web:issuer-a.example",
+        "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+        "kind": "issuance-root",
+        "previous_digest": null,
+        "proof_profile": "clearproof-credential-v1",
+        "registry_address": "0x1111111111111111111111111111111111111111",
+        "revision": 1,
+        "root": "444",
+        "schema_version": "clearproof-root-snapshot-v1",
+        "source_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "tenant_id": "parity-vasp",
+        "tree_depth": 32
+      }
+    },
+    "bundle_issuer_b": {
+      "attestations": [
+        {
+          "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+          "signature": "962ffbf4491a1f5f53dafb47e41714353993cb7cd54d7035f7c5e1f5fa93499d7c105ba4c104020f688b942d424b5cb585460c47f27e30c8838e5f3075231301",
+          "signed_at": 1500
+        },
+        {
+          "key_id": "fd32827e0c9ce9e16ba9d130c9cc0d85af7b5bf782da7e81b3b59a5a97c47f37",
+          "signature": "661b4ab6e9bb442c1e6cc846a149fa9a255663198806062f3de3e65fbefa5f068751fc14a000bf284d3875584cb2ce3febf87a4778f97ff451712e00d5d2960c",
+          "signed_at": 1500
+        }
+      ],
+      "schema_version": "clearproof-root-quorum-v1",
+      "snapshot": {
+        "chain_id": 11155111,
+        "expires_at": 2500,
+        "issued_at": 1500,
+        "issuer_did": "did:web:issuer-b.example",
+        "key_id": "52423bc49e575693c85f27a7977e4229d3df2a892f4328975641cd4137841cad",
+        "kind": "issuance-root",
+        "previous_digest": null,
+        "proof_profile": "clearproof-credential-v1",
+        "registry_address": "0x1111111111111111111111111111111111111111",
+        "revision": 1,
+        "root": "555",
+        "schema_version": "clearproof-root-snapshot-v1",
+        "source_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "tenant_id": "parity-vasp",
+        "tree_depth": 32
+      }
+    },
+    "expired_now": 2500,
+    "issuance_policy": {
+      "authorities": [
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [
+            "did:web:issuer-a.example",
+            "did:web:issuer-b.example"
+          ],
+          "kinds": [
+            "issuance-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "24c6730191f0797616fb61265428bc1ffbcb04319c90b7fa02c913007a1b1412",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        },
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [
+            "did:web:issuer-a.example",
+            "did:web:issuer-b.example"
+          ],
+          "kinds": [
+            "issuance-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "643da98fb11505aea8675826d5922ab13a03e41d9da0b27c03f337bd639b03d1",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        },
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [
+            "did:web:issuer-a.example",
+            "did:web:issuer-b.example"
+          ],
+          "kinds": [
+            "issuance-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "6d84bad608c3fb2620f41b23845285dac3d4dc6275acf59827f27709ecfbe2a3",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        }
+      ],
+      "chain_id": 11155111,
+      "kind": "issuance-root",
+      "max_staleness_seconds": 3600,
+      "registry_address": "0x1111111111111111111111111111111111111111",
+      "tenant_id": "parity-vasp",
+      "threshold": 2
+    },
+    "policy": {
+      "authorities": [
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [],
+          "kinds": [
+            "sanctions-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "24c6730191f0797616fb61265428bc1ffbcb04319c90b7fa02c913007a1b1412",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        },
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [],
+          "kinds": [
+            "sanctions-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "643da98fb11505aea8675826d5922ab13a03e41d9da0b27c03f337bd639b03d1",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        },
+        {
+          "chain_id": 11155111,
+          "compromised_at": null,
+          "issuer_dids": [],
+          "kinds": [
+            "sanctions-root"
+          ],
+          "not_after": 20000,
+          "not_before": 1000,
+          "public_key": "6d84bad608c3fb2620f41b23845285dac3d4dc6275acf59827f27709ecfbe2a3",
+          "registry_address": "0x1111111111111111111111111111111111111111",
+          "tenant_id": "parity-vasp"
+        }
+      ],
+      "chain_id": 11155111,
+      "kind": "sanctions-root",
+      "max_staleness_seconds": 3600,
+      "registry_address": "0x1111111111111111111111111111111111111111",
+      "tenant_id": "parity-vasp",
+      "threshold": 2
+    },
+    "valid_now": 2499
+  },
+  "schema_version": "clearproof-verifier-parity-vectors-v1",
+  "supervisor_packs": {
+    "forged_redacted_pack": {
+      "checkpoint": {
+        "entry_count": 2,
+        "from_sequence": 1,
+        "head_hash": "549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d",
+        "key_id": "0a0cd61471cd722bb2e180ef1036c9c48c90539f9dd484c1653f737ef060264f",
+        "schema_version": "clearproof-worm-checkpoint-v1",
+        "signature": "4930157cad452308a2bb42f487c8b846f242b42085929994211addc58b576241fbe61271cf52211a41b14671d1a8d42678a58010cddc796e083362d14a227d00",
+        "signed_at": 1710,
+        "tenant_id": "parity-vasp",
+        "to_sequence": 2
+      },
+      "checksums": {
+        "csv_sha256": "1f47b8b70d3803e669efa31bb3c1af39653fe3ba4e9f9a0957d8938bb8264a50",
+        "entries_sha256": "77b98d66388d6ba1817e14a4479804bae63c39714f667a0393a48fdb65438083"
+      },
+      "csv": "sequence,entry_id,event_type,actor_id,transfer_ref,occurred_at,entry_hash\n1,parity-e1,proof_authorized,op-1,tx-parity-1,1700,42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407\n2,parity-e2,bilateral_sent,op-1,tx-parity-1,1705,549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d\n",
+      "entries": [
+        {
+          "actor_id": "op-1",
+          "entry_hash": "42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407",
+          "entry_id": "parity-e1",
+          "event_type": "proof_authorized",
+          "metadata": {
+            "amount_tier": 2
+          },
+          "metadata_redacted": false,
+          "occurred_at": 1700,
+          "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "sequence": 1,
+          "transfer_ref": "tx-parity-1"
+        },
+        {
+          "actor_id": "op-1",
+          "entry_hash": "549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d",
+          "entry_id": "parity-e2",
+          "event_type": "bilateral_sent",
+          "metadata": {},
+          "metadata_redacted": true,
+          "occurred_at": 1705,
+          "prev_hash": "42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407",
+          "sequence": 2,
+          "transfer_ref": "tx-parity-1"
+        }
+      ],
+      "exported_at": 1710,
+      "pack_signature": "1b0d0220992d01ea796ad41eff21370c9151b475936afbaa1e0a7d298a1218f17d8c789ee329033b1ca4caedca025da370aaa20b600d8f3dd18332f22cbfd101",
+      "schema_version": "clearproof-supervisor-evidence-pack-v1",
+      "supervision_summary": {
+        "entry_count": 2,
+        "event_type_counts": {
+          "bilateral_sent": 1,
+          "proof_authorized": 1
+        },
+        "from_sequence": 1,
+        "redacted_sar_fields": 0,
+        "to_sequence": 2
+      },
+      "tenant_id": "parity-vasp"
+    },
+    "public_key_hex": "bd50b8e1102986fd42b17e65b6ecdad90ac3295688defe40090d5a9385063bcc",
+    "uppercase_signature_pack": {
+      "checkpoint": {
+        "entry_count": 2,
+        "from_sequence": 1,
+        "head_hash": "549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d",
+        "key_id": "0a0cd61471cd722bb2e180ef1036c9c48c90539f9dd484c1653f737ef060264f",
+        "schema_version": "clearproof-worm-checkpoint-v1",
+        "signature": "4930157cad452308a2bb42f487c8b846f242b42085929994211addc58b576241fbe61271cf52211a41b14671d1a8d42678a58010cddc796e083362d14a227d00",
+        "signed_at": 1710,
+        "tenant_id": "parity-vasp",
+        "to_sequence": 2
+      },
+      "checksums": {
+        "csv_sha256": "1f47b8b70d3803e669efa31bb3c1af39653fe3ba4e9f9a0957d8938bb8264a50",
+        "entries_sha256": "435221da44ee03ffa7db78194596670f553475ff1351f00edb7660fa5eb0fc9e"
+      },
+      "csv": "sequence,entry_id,event_type,actor_id,transfer_ref,occurred_at,entry_hash\n1,parity-e1,proof_authorized,op-1,tx-parity-1,1700,42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407\n2,parity-e2,bilateral_sent,op-1,tx-parity-1,1705,549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d\n",
+      "entries": [
+        {
+          "actor_id": "op-1",
+          "entry_hash": "42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407",
+          "entry_id": "parity-e1",
+          "event_type": "proof_authorized",
+          "metadata": {
+            "amount_tier": 2
+          },
+          "metadata_redacted": false,
+          "occurred_at": 1700,
+          "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "sequence": 1,
+          "transfer_ref": "tx-parity-1"
+        },
+        {
+          "actor_id": "op-1",
+          "entry_hash": "549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d",
+          "entry_id": "parity-e2",
+          "event_type": "bilateral_sent",
+          "metadata": {
+            "peer": "did:web:peer.example"
+          },
+          "metadata_redacted": false,
+          "occurred_at": 1705,
+          "prev_hash": "42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407",
+          "sequence": 2,
+          "transfer_ref": "tx-parity-1"
+        }
+      ],
+      "exported_at": 1710,
+      "pack_signature": "1B0D0220992D01EA796AD41EFF21370C9151B475936AFBAA1E0A7D298A1218F17D8C789EE329033B1CA4CAEDCA025DA370AAA20B600D8F3DD18332F22CBFD101",
+      "schema_version": "clearproof-supervisor-evidence-pack-v1",
+      "supervision_summary": {
+        "entry_count": 2,
+        "event_type_counts": {
+          "bilateral_sent": 1,
+          "proof_authorized": 1
+        },
+        "from_sequence": 1,
+        "redacted_sar_fields": 0,
+        "to_sequence": 2
+      },
+      "tenant_id": "parity-vasp"
+    },
+    "valid_pack": {
+      "checkpoint": {
+        "entry_count": 2,
+        "from_sequence": 1,
+        "head_hash": "549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d",
+        "key_id": "0a0cd61471cd722bb2e180ef1036c9c48c90539f9dd484c1653f737ef060264f",
+        "schema_version": "clearproof-worm-checkpoint-v1",
+        "signature": "4930157cad452308a2bb42f487c8b846f242b42085929994211addc58b576241fbe61271cf52211a41b14671d1a8d42678a58010cddc796e083362d14a227d00",
+        "signed_at": 1710,
+        "tenant_id": "parity-vasp",
+        "to_sequence": 2
+      },
+      "checksums": {
+        "csv_sha256": "1f47b8b70d3803e669efa31bb3c1af39653fe3ba4e9f9a0957d8938bb8264a50",
+        "entries_sha256": "435221da44ee03ffa7db78194596670f553475ff1351f00edb7660fa5eb0fc9e"
+      },
+      "csv": "sequence,entry_id,event_type,actor_id,transfer_ref,occurred_at,entry_hash\n1,parity-e1,proof_authorized,op-1,tx-parity-1,1700,42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407\n2,parity-e2,bilateral_sent,op-1,tx-parity-1,1705,549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d\n",
+      "entries": [
+        {
+          "actor_id": "op-1",
+          "entry_hash": "42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407",
+          "entry_id": "parity-e1",
+          "event_type": "proof_authorized",
+          "metadata": {
+            "amount_tier": 2
+          },
+          "metadata_redacted": false,
+          "occurred_at": 1700,
+          "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "sequence": 1,
+          "transfer_ref": "tx-parity-1"
+        },
+        {
+          "actor_id": "op-1",
+          "entry_hash": "549df9b6942ce7a83d56593429cd45a87db94abab58eed41aaf671373980bb2d",
+          "entry_id": "parity-e2",
+          "event_type": "bilateral_sent",
+          "metadata": {
+            "peer": "did:web:peer.example"
+          },
+          "metadata_redacted": false,
+          "occurred_at": 1705,
+          "prev_hash": "42c62440b5461c2646dee43660ef6a3575af50f56d908a0970737d7e187c2407",
+          "sequence": 2,
+          "transfer_ref": "tx-parity-1"
+        }
+      ],
+      "exported_at": 1710,
+      "pack_signature": "1b0d0220992d01ea796ad41eff21370c9151b475936afbaa1e0a7d298a1218f17d8c789ee329033b1ca4caedca025da370aaa20b600d8f3dd18332f22cbfd101",
+      "schema_version": "clearproof-supervisor-evidence-pack-v1",
+      "supervision_summary": {
+        "entry_count": 2,
+        "event_type_counts": {
+          "bilateral_sent": 1,
+          "proof_authorized": 1
+        },
+        "from_sequence": 1,
+        "redacted_sar_fields": 0,
+        "to_sequence": 2
+      },
+      "tenant_id": "parity-vasp"
+    }
+  }
+}

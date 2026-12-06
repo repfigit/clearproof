@@ -8,7 +8,8 @@ from eth_account.messages import encode_defunct
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from src.auth.principal import Principal, TenantPrincipalDependency
+from src.api.middleware.principal import TenantPrincipalDependency
+from src.auth.principal import Principal
 from src.protocol.wallet_ownership import WalletOwnershipError
 from src.services.enrollment import EnrollmentIneligible, EnrollmentService, RevocationRequest
 from src.services.wallet_ownership import WalletChallengeLimit, WalletEvidenceNotFound, WalletOwnershipService

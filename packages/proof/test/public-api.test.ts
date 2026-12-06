@@ -38,7 +38,7 @@ describe('package entry point', () => {
       'submitProofJob', 'listProofJobs', 'getProofJob', 'cancelProofJob', 'retryProofJob',
       'sendBilateralEvidence', 'probeBilateralPeer', 'appendAuditEntry', 'verifyAuditChain',
       'exportSupervisorPack', 'exportEvidenceBundle', 'activatePolicy',
-      'publishQuorumRoots', 'getQuorumRootStatus', 'rescreenSanctionsDelta',
+      'publishQuorumRoots', 'clearQuorumRootHalt', 'getQuorumRootStatus', 'rescreenSanctionsDelta',
       'createTenantApiKey', 'listTenantApiKeys', 'revokeTenantApiKey', 'rotateTenantApiKey',
       'getPilotUsage', 'getPilotReadiness',
       'isNativeEvmAsset', 'parseCaip19Asset', 'assetChainId', 'assetContractBigInt',

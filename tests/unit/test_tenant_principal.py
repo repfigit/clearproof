@@ -9,7 +9,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import Depends, FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
-from src.auth.principal import Principal, TenantPrincipalDependency, principal_from_claims
+from src.api.middleware.principal import TenantPrincipalDependency
+from src.auth.principal import Principal, principal_from_claims
 
 CLAIMS = {"tenant_id": "tenant-a", "actor_id": "actor-a", "roles": ["proof:inspect"], "issuer_dids": []}
 
