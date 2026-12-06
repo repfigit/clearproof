@@ -257,8 +257,9 @@ class EventIngestionService:
                     return inferred
         return "internal"
 
-    async def _load_events(self, tx, scope_digest: str) -> tuple[TransferEvent, ...]:
+    async def _load_events_detailed(self, tx, scope_digest: str) -> tuple[tuple[TransferEvent, ...], int]:
         events = []
+        quarantined = 0
         for record_id in await tx.event_ids(scope_digest):
             value = await tx.get("event", record_id)
             if value is None:
@@ -296,10 +297,15 @@ class EventIngestionService:
                 if not has_explicit_provenance:
                     # Quarantine unverifiable legacy rows without admitting them as verified facts or
                     # breaking investigation/queue pages for verified events in the same scope.
+                    quarantined += 1
                     continue
                 raise ValueError("Retained event provenance does not match configured source authority")
             events.append(event)
-        return tuple(events)
+        return tuple(events), quarantined
+
+    async def _load_events(self, tx, scope_digest: str) -> tuple[TransferEvent, ...]:
+        events, _ = await self._load_events_detailed(tx, scope_digest)
+        return events
 
     async def queue(self, request: QueueRequest, *, now: int) -> QueuePage:
         self.principal.require("evidence:read")
@@ -309,8 +315,10 @@ class EventIngestionService:
         async with self.store.transaction() as tx:
             scopes = await tx.event_scopes(after=request.after, limit=request.limit)
             for digest in scopes[: request.limit]:
-                events = await self._load_events(tx, digest)
+                events, quarantined = await self._load_events_detailed(tx, digest)
                 if not events:
+                    if quarantined > 0:
+                        continue
                     raise ValueError("Indexed transfer has no events")
                 report = reconcile(events[0].scope, events, now=now)
                 findings = tuple(f for f in report.findings if f.age_seconds >= request.minimum_age_seconds)

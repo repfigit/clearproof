@@ -92,6 +92,10 @@ class _InMemoryEventsTx:
     async def event_ids(self, scope_digest: str):
         return list(self.event_index.get(scope_digest, ()))
 
+    async def event_scopes(self, *, after: str | None = None, limit: int = 50):
+        scopes = sorted(s for s in self.event_index if after is None or s > after)
+        return scopes[: limit + 1]
+
     async def index_event(self, identity: str, scope_digest: str, stream: str, sequence: int):
         self.event_index.setdefault(scope_digest, []).append(identity)
 
@@ -505,6 +509,15 @@ async def test_round2_residual_gaps_closed(monkeypatch):
     del records[("provider-evidence", ev_id)]
     quarantined_report2 = await svc.investigate(scope, now=1005)
     assert quarantined_report2.timeline == ()
+    # queue() advances past a fully-quarantined legacy transfer without HTTP 422, while still failing on broken index
+    from src.reconciliation.queue import QueueRequest
+
+    q_page = await svc.queue(QueueRequest(limit=10, minimum_age_seconds=0), now=1005)
+    assert q_page.scanned_transfers == 1 and q_page.items == ()
+    _idx["0" * 64] = []
+    with pytest.raises(ValueError, match="Indexed transfer has no events"):
+        await svc.queue(QueueRequest(limit=10, minimum_age_seconds=0), now=1005)
+    del _idx["0" * 64]
 
     # 4. W1-#2: Startup validation fails closed when provider source authority omits explicit signed method.
     a_default = a_fb.model_copy(update={"methods": ("internal",)})
