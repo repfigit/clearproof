@@ -99,6 +99,12 @@ describe('recipe browsing and interactive execution', () => {
     expect(printed()).toContain('Skipped.');
     expect(mocks.close).toHaveBeenCalledOnce();
   });
+  it.each(['no', 'No', 'nope', 'x', 'yess'])('treats %j as declining the step, never as consent', async (reply) => {
+    mocks.question.mockImplementation((_prompt, callback) => callback(reply));
+    await run(['sample', '--run']);
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(printed()).toContain('Skipped.');
+  });
   it('stops after a failed command when continuation is declined and closes the session', async () => {
     mocks.execute.mockResolvedValue({ ...ok, stdout: '', stderr: 'not found', code: 127 });
     await expect(run(['sample', '--run'])).rejects.toThrow('synthetic exit');

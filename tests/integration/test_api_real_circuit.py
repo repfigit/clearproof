@@ -36,7 +36,7 @@ async def test_api_generates_a_real_legacy_proof(monkeypatch, tmp_path):
         expires_at=now + 7200,
     )
     registry = CredentialRegistry()
-    await registry.issue(credential)
+    await registry.issue(credential, tenant_id="tenant-real")
     issuer = IssuerRegistry(depth=10)
     issuer_root = await issuer.add_issuer(credential.issuer_did)
     monkeypatch.setattr(proof, "_issuer_registry", issuer)
@@ -63,8 +63,16 @@ async def test_api_generates_a_real_legacy_proof(monkeypatch, tmp_path):
         jurisdiction="US",
         idempotency_key="real-proof",
     )
+    from src.auth.principal import Principal
+
+    principal = Principal(
+        tenant_id="tenant-real", actor_id="synthetic-actor", roles=("proof:generate",), issuer_dids=()
+    )
     result = await proof.generate_proof(
-        request, SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db=None))), _cred_registry=registry
+        request,
+        SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(db=None))),
+        principal=principal,
+        _cred_registry=registry,
     )
     generated = result["compliance_proof"]
     assert await prover.verify(json.loads(generated["groth16_proof"]), generated["public_signals"])

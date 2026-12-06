@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import httpx
 import psycopg
 import pytest
+from eth_account import Account
 from fastapi import Depends, FastAPI, HTTPException
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
@@ -440,6 +441,8 @@ async def test_lifespan_wires_pg_rate_limit_and_cross_worker_siwe_http(monkeypat
     monkeypatch.setenv("ALLOW_INSECURE_HKDF_SALT", "1")
     monkeypatch.setenv("AUTH_MODE", "siwe")
     monkeypatch.setenv("SIWE_DOMAIN", "wallet.example")
+    # Default signer of tests.unit.test_siwe_auth.signed().
+    monkeypatch.setenv("SIWE_ALLOWED_ADDRESSES", Account.from_key(b"\x11" * 32).address)
     monkeypatch.setenv("RATE_LIMIT_AUTH_VERIFY_MAX_REQUESTS", "2")
     monkeypatch.setenv("RATE_LIMIT_AUTH_VERIFY_WINDOW_SECONDS", "30")
     monkeypatch.delenv("PILOT_EVENT_AUTHORITIES", raising=False)

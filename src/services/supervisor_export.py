@@ -5,8 +5,10 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import re
 from typing import Any
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from pydantic import Field
 
@@ -19,9 +21,64 @@ from src.storage.worm_audit import (
     GENESIS_HASH,
     WormAuditCheckpoint,
     WormAuditLedger,
+    checkpoint_key_id,
     compute_worm_entry_hash,
+    sign_worm_checkpoint,
     verify_worm_checkpoint,
 )
+
+SUPERVISOR_PACK_SIGNING_DOMAIN = b"clearproof/supervisor-pack/v1\0"
+
+
+def _pack_signing_bytes(
+    *,
+    tenant_id: str,
+    exported_at: int,
+    checkpoint: WormAuditCheckpoint,
+    entries_sha256: str,
+    csv_sha256: str,
+    supervision_summary: dict[str, Any],
+) -> bytes:
+    """Canonical domain-separated manifest authenticated by ``pack_signature``."""
+    return SUPERVISOR_PACK_SIGNING_DOMAIN + canonical_bytes(
+        {
+            "schema_version": "clearproof-supervisor-evidence-pack-v1",
+            "tenant_id": tenant_id,
+            "exported_at": exported_at,
+            "key_id": checkpoint.key_id,
+            "from_sequence": checkpoint.from_sequence,
+            "to_sequence": checkpoint.to_sequence,
+            "entry_count": checkpoint.entry_count,
+            "head_hash": checkpoint.head_hash,
+            "entries_sha256": entries_sha256,
+            "csv_sha256": csv_sha256,
+            "supervision_summary": supervision_summary,
+        }
+    )
+
+
+def sign_supervisor_pack_manifest(
+    *,
+    tenant_id: str,
+    exported_at: int,
+    checkpoint: WormAuditCheckpoint,
+    entries_sha256: str,
+    csv_sha256: str,
+    supervision_summary: dict[str, Any],
+    signing_key: Ed25519PrivateKey,
+) -> str:
+    """Sign the exported supervisor pack manifest (entries, CSV, summary, and checkpoint bounds)."""
+    return signing_key.sign(
+        _pack_signing_bytes(
+            tenant_id=tenant_id,
+            exported_at=exported_at,
+            checkpoint=checkpoint,
+            entries_sha256=entries_sha256,
+            csv_sha256=csv_sha256,
+            supervision_summary=supervision_summary,
+        )
+    ).hex()
+
 
 # BSA § 5318(g)(2) anti-tipping-off & raw-PII keys strictly stripped from external supervisor packs.
 FORBIDDEN_EXPORT_KEYS = frozenset(
@@ -120,7 +177,21 @@ class SupervisorExportService:
         if not verification["valid"] or verification["entry_count"] == 0:
             raise ValueError("WORM audit chain is empty or failed integrity verification")
         raw_entries = await self._ledger.list_entries(after_sequence=0, limit=max_entries)
-        checkpoint = await self._ledger.sign_checkpoint(signing_key, signed_at=exported_at)
+        if not raw_entries or raw_entries[0]["sequence"] != 1:
+            raise ValueError("WORM audit chain is empty or failed integrity verification")
+        # Sign exactly the exported range so offline verifiers can bind every entry to
+        # the signature, including partial (max_entries) exports and entries appended
+        # after the listing above.
+        last_entry = raw_entries[-1]
+        checkpoint = sign_worm_checkpoint(
+            tenant_id=self._principal.tenant_id,
+            from_sequence=1,
+            to_sequence=last_entry["sequence"],
+            entry_count=len(raw_entries),
+            head_hash=last_entry["entry_hash"],
+            signed_at=exported_at,
+            signing_key=signing_key,
+        )
 
         exported_entries: list[dict[str, Any]] = []
         redacted_fields = 0
@@ -145,6 +216,25 @@ class SupervisorExportService:
         csv_text = _render_csv(exported_entries)
         entries_sha256 = hashlib.sha256(canonical_bytes(exported_entries)).hexdigest()
         csv_sha256 = hashlib.sha256(csv_text.encode("utf-8")).hexdigest()
+        supervision_summary = {
+            "framework": "FATF-R15-R16-Supervision-2025",
+            "chain_verified": True,
+            "entry_count": len(exported_entries),
+            "total_ledger_entries": verification["entry_count"],
+            "sar_anti_tipping_off_enforced": True,
+            "redacted_field_count": redacted_fields,
+            "first_occurred_at": exported_entries[0]["occurred_at"],
+            "last_occurred_at": exported_entries[-1]["occurred_at"],
+        }
+        pack_signature = sign_supervisor_pack_manifest(
+            tenant_id=self._principal.tenant_id,
+            exported_at=exported_at,
+            checkpoint=checkpoint,
+            entries_sha256=entries_sha256,
+            csv_sha256=csv_sha256,
+            supervision_summary=supervision_summary,
+            signing_key=signing_key,
+        )
 
         return {
             "schema_version": "clearproof-supervisor-evidence-pack-v1",
@@ -157,21 +247,44 @@ class SupervisorExportService:
                 "entries_sha256": entries_sha256,
                 "csv_sha256": csv_sha256,
             },
-            "supervision_summary": {
-                "framework": "FATF-R15-R16-Supervision-2025",
-                "chain_verified": True,
-                "entry_count": len(exported_entries),
-                "total_ledger_entries": verification["entry_count"],
-                "sar_anti_tipping_off_enforced": True,
-                "redacted_field_count": redacted_fields,
-                "first_occurred_at": exported_entries[0]["occurred_at"],
-                "last_occurred_at": exported_entries[-1]["occurred_at"],
-            },
+            "supervision_summary": supervision_summary,
+            "pack_signature": pack_signature,
         }
 
 
+def _verify_pack_signature(
+    *,
+    pack: dict[str, Any],
+    checkpoint: WormAuditCheckpoint,
+    entries_sha256: str,
+    csv_sha256: str,
+    public_key: Ed25519PublicKey,
+) -> bool:
+    sig_hex = pack.get("pack_signature")
+    if (
+        not isinstance(sig_hex, str)
+        or not re.fullmatch(r"[0-9a-f]{128}", sig_hex)
+        or checkpoint.key_id != checkpoint_key_id(public_key.public_bytes_raw())
+    ):
+        return False
+    try:
+        sig_bytes = bytes.fromhex(sig_hex)
+        manifest_bytes = _pack_signing_bytes(
+            tenant_id=pack["tenant_id"],
+            exported_at=pack["exported_at"],
+            checkpoint=checkpoint,
+            entries_sha256=entries_sha256,
+            csv_sha256=csv_sha256,
+            supervision_summary=pack["supervision_summary"],
+        )
+        public_key.verify(sig_bytes, manifest_bytes)
+        return True
+    except (InvalidSignature, ValueError):
+        return False
+
+
 def verify_supervisor_pack(pack: dict[str, Any], public_key: Ed25519PublicKey) -> dict[str, Any]:
-    """Offline verification of a supervisor evidence pack (checksums, chain, SAR redaction, signature)."""
+    """Offline verification of a supervisor evidence pack (checksums, chain, SAR redaction, signatures)."""
     reasons: list[str] = []
     if not isinstance(pack, dict) or pack.get("schema_version") != "clearproof-supervisor-evidence-pack-v1":
         return {"valid": False, "reasons": ["invalid_schema"]}
@@ -180,20 +293,30 @@ def verify_supervisor_pack(pack: dict[str, Any], public_key: Ed25519PublicKey) -
     csv_text = pack.get("csv")
     checksums = pack.get("checksums")
     checkpoint_data = pack.get("checkpoint")
+    tenant_id = pack.get("tenant_id")
+    exported_at = pack.get("exported_at")
+    supervision_summary = pack.get("supervision_summary")
     if (
         not isinstance(entries, list)
         or not entries
         or not isinstance(csv_text, str)
         or not isinstance(checksums, dict)
         or not isinstance(checkpoint_data, dict)
+        or not isinstance(tenant_id, str)
+        or not tenant_id
+        or type(exported_at) is not int
+        or exported_at < 0
+        or not isinstance(supervision_summary, dict)
     ):
         return {"valid": False, "reasons": ["malformed_pack"]}
 
-    if hashlib.sha256(canonical_bytes(entries)).hexdigest() != checksums.get("entries_sha256"):
+    computed_entries_sha = hashlib.sha256(canonical_bytes(entries)).hexdigest()
+    computed_csv_sha = hashlib.sha256(csv_text.encode("utf-8")).hexdigest()
+    if computed_entries_sha != checksums.get("entries_sha256"):
         reasons.append("entries_checksum_mismatch")
-    if hashlib.sha256(csv_text.encode("utf-8")).hexdigest() != checksums.get("csv_sha256"):
+    if computed_csv_sha != checksums.get("csv_sha256"):
         reasons.append("csv_checksum_mismatch")
-    if _contains_forbidden_keys(entries):
+    if _contains_forbidden_keys(entries) or _contains_forbidden_keys(supervision_summary):
         reasons.append("forbidden_sar_or_pii_key_present")
 
     try:
@@ -203,8 +326,16 @@ def verify_supervisor_pack(pack: dict[str, Any], public_key: Ed25519PublicKey) -
 
     if not verify_worm_checkpoint(checkpoint, public_key):
         reasons.append("invalid_checkpoint_signature")
-    if checkpoint.tenant_id != pack.get("tenant_id"):
+    if checkpoint.tenant_id != tenant_id:
         reasons.append("checkpoint_tenant_mismatch")
+    if not _verify_pack_signature(
+        pack=pack,
+        checkpoint=checkpoint,
+        entries_sha256=computed_entries_sha,
+        csv_sha256=computed_csv_sha,
+        public_key=public_key,
+    ):
+        reasons.append("invalid_pack_signature")
 
     expected_prev = GENESIS_HASH
     expected_seq = 1
@@ -229,7 +360,15 @@ def verify_supervisor_pack(pack: dict[str, Any], public_key: Ed25519PublicKey) -
         expected_prev = entry["entry_hash"]
         expected_seq += 1
 
-    if len(entries) == checkpoint.entry_count and expected_prev != checkpoint.head_hash:
+    # The signed checkpoint must cover exactly the exported entries (1..N). Without
+    # this, a fabricated or truncated chain of a different length would verify.
+    if (
+        checkpoint.from_sequence != 1
+        or checkpoint.entry_count != len(entries)
+        or checkpoint.to_sequence != len(entries)
+    ):
+        reasons.append("checkpoint_range_mismatch")
+    if expected_prev != checkpoint.head_hash:
         reasons.append("head_hash_mismatch")
 
     return {"valid": len(reasons) == 0, "reasons": reasons}

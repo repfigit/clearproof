@@ -23,6 +23,7 @@ describe('package entry point', () => {
       credential: challenge.credential,
       chainId: challenge.chain_id,
       registryAddress: challenge.registry_address,
+      siweDomain: 'clearproof.example',
     };
     expect(sdk.siweWalletOwnershipMessage(challenge)).toBe(vectorV2.message);
     expect(sdk.walletOwnershipSigningMessage(either, expected, challenge.timestamp)).toBe(vectorV2.message);
@@ -45,7 +46,7 @@ describe('package entry point', () => {
       'canonicalBytes', 'recordDigest', 'walletOwnershipSigningMessage', 'siweWalletOwnershipMessage',
       'discoverVASP', 'supportsChain', 'clearDiscoveryCache', 'isFieldElementString', 'isFieldElementArray',
       'getThresholds', 'decodeJurisdiction', 'thresholdsMatchJurisdiction',
-      'parsePilotPublicSignals', 'verifyPilotProof', 'wormCheckpointKeyId', 'bilateralKeyId', 'rootKeyId',
+      'parsePilotPublicSignals', 'verifyPilotProof', 'pilotVerificationKeySha256', 'wormCheckpointKeyId', 'bilateralKeyId', 'rootKeyId',
       'computeWormEntryHash', 'containsForbiddenSupervisorKeys', 'verifyWormCheckpointOffline',
       'verifySupervisorPackOffline', 'verifyBilateralRequestOffline', 'verifyBilateralResponseOffline',
       'verifyRootQuorumOffline', 'reconcileRootQuorumOffline',

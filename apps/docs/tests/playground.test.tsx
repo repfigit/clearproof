@@ -338,6 +338,32 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
     const redRes = await verifySupervisorPackInBrowser(JSON.stringify(redacted), fixture.publicKeyHex);
     expect(redRes.checkpoint_key_id).toBeNull();
     expect(redRes.reasons).toContain('entries_checksum_mismatch');
+
+    // Truncated chain with recomputed (unsigned) checksums must not verify against the signed checkpoint.
+    const { createHash } = await import('node:crypto');
+    const truncated = structuredClone(base) as Record<string, unknown>;
+    const keptEntries = (truncated.entries as unknown[]).slice(0, 1);
+    truncated.entries = keptEntries;
+    (truncated.checksums as Record<string, unknown>).entries_sha256 = createHash('sha256')
+      .update(canonicalJsonString(keptEntries))
+      .digest('hex');
+    const truncRes = await verifySupervisorPackInBrowser(JSON.stringify(truncated), fixture.publicKeyHex);
+    expect(truncRes.valid).toBe(false);
+    expect(truncRes.reasons).toContain('checkpoint_range_mismatch');
+    expect(truncRes.reasons).toContain('invalid_pack_signature');
+    expect(truncRes.reasons).not.toContain('entries_checksum_mismatch');
+
+    // Forging a redacted entry (even with recomputed checksums) must fail pack_signature.
+    const forgedRedacted = structuredClone(base) as Record<string, unknown>;
+    const forgedEntries = forgedRedacted.entries as Array<Record<string, unknown>>;
+    forgedEntries[0].metadata_redacted = true;
+    forgedEntries[0].actor_id = 'forged-actor';
+    (forgedRedacted.checksums as Record<string, unknown>).entries_sha256 = createHash('sha256')
+      .update(canonicalJsonString(forgedEntries))
+      .digest('hex');
+    const forgedRes = await verifySupervisorPackInBrowser(JSON.stringify(forgedRedacted), fixture.publicKeyHex);
+    expect(forgedRes.valid).toBe(false);
+    expect(forgedRes.reasons).toEqual(['invalid_pack_signature']);
   });
 
   it('verifies and reconciles deterministic N-of-M root quorum bundles via WebCrypto with fail-closed edge cases', async () => {
@@ -398,6 +424,19 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       'invalid_policy',
     ]);
 
+    // Non-majority thresholds (e.g. 1-of-3) and >16 operators are rejected to match PilotQuorumCheckpoint.
+    const nonMajority = structuredClone(basePolicy) as Record<string, unknown>;
+    nonMajority.threshold = 1;
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(nonMajority), q.referenceNow)).reasons).toEqual([
+      'invalid_policy',
+    ]);
+    const tooManyOps = structuredClone(basePolicy) as { threshold: number; authorities: Array<Record<string, unknown>> };
+    tooManyOps.threshold = 9;
+    tooManyOps.authorities = Array.from({ length: 17 }, () => tooManyOps.authorities[0]);
+    expect((await verifyRootQuorumInBrowser(singleBundleJson, JSON.stringify(tooManyOps), q.referenceNow)).reasons).toEqual([
+      'invalid_policy',
+    ]);
+
     // Bundle / snapshot / scope / staleness / attestation / duplicate / insufficient quorum
     expect((await verifyRootQuorumInBrowser('{}', q.policyJson, q.referenceNow)).reasons).toEqual(['malformed_bundle']);
     const badSnap = structuredClone(bundles[0]) as Record<string, unknown>;
@@ -452,6 +491,45 @@ describe('RegulatorWorkbench, pilot-transfer-v3 inspector, and WebCrypto supervi
       (await verifyRootQuorumInBrowser(JSON.stringify(issuanceBundle), JSON.stringify(issuancePolicy), q.referenceNow))
         .reasons,
     ).toEqual(['insufficient_quorum']);
+
+    // signed_at is outside the signature: authority validity uses the signed snapshot issued_at.
+    const issuedAt = (bundles[0].snapshot as { issued_at: number }).issued_at;
+    const lateAuthPolicy = structuredClone(basePolicy) as { authorities: Array<Record<string, unknown>> };
+    lateAuthPolicy.authorities[1].not_before = issuedAt + 5; // op2 activated after the snapshot was issued
+    const forgedSignedAt = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
+    forgedSignedAt.attestations[1].signed_at = issuedAt + 50; // forged into op2's window
+    const lateRes = await verifyRootQuorumInBrowser(
+      JSON.stringify(forgedSignedAt),
+      JSON.stringify(lateAuthPolicy),
+      q.referenceNow,
+    );
+    expect(lateRes.reasons).toEqual(['insufficient_quorum']);
+    expect(lateRes.valid_signers).toBe(1);
+    for (const signedAt of [0, q.referenceNow + 999_999]) {
+      const rewritten = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
+      for (const att of rewritten.attestations) att.signed_at = signedAt;
+      const res = await verifyRootQuorumInBrowser(JSON.stringify(rewritten), q.policyJson, q.referenceNow);
+      expect(res.valid).toBe(true);
+      expect(res.valid_signers).toBe(2);
+    }
+
+    // Root kinds must match the Python RootKind literal: 'issuer-root' is a valid policy kind,
+    // and the old browser-only 'authorized-issuer-root' spelling is refused.
+    for (const [kind, isPolicyValid] of [
+      ['issuer-root', true],
+      ['authorized-issuer-root', false],
+    ] as const) {
+      const kindPolicy = structuredClone(basePolicy) as Record<string, unknown> & {
+        authorities: Array<Record<string, unknown>>;
+      };
+      kindPolicy.kind = kind;
+      for (const a of kindPolicy.authorities) a.kinds = [kind];
+      const kindBundle = structuredClone(bundles[0]) as { snapshot: Record<string, unknown> };
+      kindBundle.snapshot.kind = kind;
+      const kindRes = await verifyRootQuorumInBrowser(JSON.stringify(kindBundle), JSON.stringify(kindPolicy), q.referenceNow);
+      expect(kindRes.valid).toBe(false); // snapshot was signed as sanctions-root
+      expect(kindRes.reasons.includes('invalid_policy')).toBe(!isPolicyValid);
+    }
 
     const tamperedBundle = structuredClone(bundles[0]) as { attestations: Array<Record<string, unknown>> };
     tamperedBundle.attestations[0].signature = '0'.repeat(128);

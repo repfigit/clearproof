@@ -68,6 +68,7 @@ class AuthConfig:
     siwe_actor_id: Optional[str] = None
     siwe_roles: tuple[str, ...] = ()
     siwe_issuer_dids: tuple[str, ...] = ()
+    siwe_allowed_addresses: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> AuthConfig:
@@ -88,7 +89,25 @@ class AuthConfig:
             siwe_actor_id=source.get("SIWE_ACTOR_ID"),
             siwe_roles=tuple(r.strip() for r in source.get("SIWE_ROLES", "").split(",") if r.strip()),
             siwe_issuer_dids=tuple(d.strip() for d in source.get("SIWE_ISSUER_DIDS", "").split(",") if d.strip()),
+            siwe_allowed_addresses=_parse_siwe_allowed_addresses(source.get("SIWE_ALLOWED_ADDRESSES")),
         )
+
+
+_SIWE_ADDRESS_RE = re.compile(r"^0x[0-9a-f]{40}$")
+
+
+def _parse_siwe_allowed_addresses(raw: Optional[str]) -> tuple[str, ...]:
+    """Parse ``SIWE_ALLOWED_ADDRESSES`` into lowercased 0x-prefixed addresses.
+
+    Malformed entries are dropped rather than widened: an entry that is not
+    exactly ``0x`` plus 40 hex characters can never match a session address.
+    """
+    addresses = []
+    for item in (raw or "").split(","):
+        candidate = item.strip().lower()
+        if _SIWE_ADDRESS_RE.fullmatch(candidate):
+            addresses.append(candidate)
+    return tuple(dict.fromkeys(addresses))
 
 
 def _state_has_attr(state: Any, name: str) -> bool:
@@ -140,6 +159,7 @@ def get_auth_config(request: Optional[Request] = None) -> AuthConfig:
         siwe_actor_id=os.getenv("SIWE_ACTOR_ID"),
         siwe_roles=tuple(r.strip() for r in os.getenv("SIWE_ROLES", "").split(",") if r.strip()),
         siwe_issuer_dids=tuple(d.strip() for d in os.getenv("SIWE_ISSUER_DIDS", "").split(",") if d.strip()),
+        siwe_allowed_addresses=_parse_siwe_allowed_addresses(os.getenv("SIWE_ALLOWED_ADDRESSES")),
     )
 
 
@@ -159,7 +179,11 @@ def get_siwe_auth(request: Optional[Request] = None):
     config = resolve_auth_config(request)
     db = getattr(state, "db", None) if state is not None else None
     ready_db = db if isinstance(db, Database) and db.is_ready else None
-    instance = SIWEAuth(domain=config.siwe_domain, db=ready_db)
+    instance = SIWEAuth(
+        domain=config.siwe_domain,
+        db=ready_db,
+        allowed_addresses=config.siwe_allowed_addresses if config.auth_mode.lower() == "siwe" else None,
+    )
     if state is not None and not _state_has_attr(state, "siwe_auth"):
         state.siwe_auth = instance
     return instance
@@ -446,15 +470,16 @@ def legacy_api_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     Reads ``CLEARPROOF_ENABLE_LEGACY_API``:
     - Explicit truthy (``1``/``true``/``yes``/``on``) enables legacy routers.
     - Explicit falsy (``0``/``false``/``no``/``off``) disables legacy routers.
-    - Unset defaults to disabled when ``CLEARPROOF_PROFILE`` is ``production``
-      or ``pilot``, and enabled otherwise for backwards compatibility.
+    - Unset (or blank) defaults to disabled in every profile. The legacy
+      16-signal routes do not enforce tenant-scoped authorization the way the
+      pilot routes do, and legacy proofs carry no sanctions or amount-tier
+      guarantee against an untrusted prover, so they must be opted into.
     - Any other value raises ``ValueError`` (fail closed).
     """
     source = os.environ if env is None else env
     raw = source.get("CLEARPROOF_ENABLE_LEGACY_API")
     if raw is None or not raw.strip():
-        profile = source.get("CLEARPROOF_PROFILE", "").strip().lower()
-        return profile not in ("production", "pilot")
+        return False
     normalized = raw.strip().lower()
     if normalized in _TRUTHY:
         return True

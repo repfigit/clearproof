@@ -346,3 +346,19 @@ def test_auth_logout_route_revokes_bearer_session_and_rejects_missing_header():
     res2 = client.post("/auth/logout", headers={"Authorization": f"Bearer {token}"})
     assert res2.status_code == 200
     assert res2.json() == {"revoked": False}
+
+
+async def test_verify_refuses_non_allowlisted_address_before_storing_session():
+    """A correctly signed message from a non-allowlisted wallet must not mint a session."""
+    account = Account.from_key(b"\x11" * 32)
+    auth = module.SIWEAuth(domain="wallet.example", allowed_addresses=("0x" + "22" * 20,))
+    message, signature, _ = signed(await auth.generate_nonce(), account=account)
+    with pytest.raises(ValueError, match="not authorized"):
+        await auth.verify(message, signature)
+    assert auth.session_count() == 0
+
+    allowed = module.SIWEAuth(domain="wallet.example", allowed_addresses=(account.address.lower(),))
+    message, signature, address = signed(await allowed.generate_nonce(), account=account)
+    session = await allowed.verify(message, signature)
+    assert session["address"] == address
+    assert allowed.session_count() == 1

@@ -6,6 +6,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 
+def _principal(tenant="tenant-test", roles=("proof:generate",)):
+    from src.auth.principal import Principal
+
+    return Principal(tenant_id=tenant, actor_id="synthetic-actor", roles=roles, issuer_dids=())
+
+
 @pytest.fixture
 def route(monkeypatch, tmp_path):
     monkeypatch.setenv("PII_MASTER_KEY", "a" * 64)
@@ -71,9 +77,11 @@ async def test_credentials_rejected_before_proving(route, monkeypatch, request_d
         if state == "missing"
         else SimpleNamespace(revoked=state == "revoked", expires_at=999 if state == "expired" else 1000)
     )
-    registry = SimpleNamespace(get=Mock(return_value=credential))
+    registry = SimpleNamespace(get=Mock(return_value=credential), tenant_of=Mock(return_value="tenant-test"))
     with pytest.raises(HTTPException) as error:
-        await route.generate_proof(request_data, SimpleNamespace(app=None), _cred_registry=registry)
+        await route.generate_proof(
+            request_data, SimpleNamespace(app=None), _cred_registry=registry, principal=_principal()
+        )
     assert error.value.status_code == expected
 
 
@@ -84,7 +92,7 @@ async def test_required_originator_name_blocks_before_storage(route, monkeypatch
     monkeypatch.setattr(route, "_get_db", storage)
     request_data.amount_usd = 10000
     with pytest.raises(HTTPException) as error:
-        await route.generate_proof(request_data, SimpleNamespace(app=None))
+        await route.generate_proof(request_data, SimpleNamespace(app=None), principal=_principal())
     assert error.value.status_code == 422
     storage.assert_not_called()
 
@@ -108,7 +116,11 @@ async def test_idempotent_result_is_returned_without_regenerating(route, monkeyp
     monkeypatch.setattr(proofs, "ProofStore", Mock(return_value=store))
     registry = SimpleNamespace(get=Mock())
     result = await route.generate_proof(
-        request_data, SimpleNamespace(app=None), _auth={"sub": "synthetic"}, _cred_registry=registry
+        request_data,
+        SimpleNamespace(app=None),
+        _auth={"sub": "synthetic"},
+        _cred_registry=registry,
+        principal=_principal(),
     )
     assert result == {"status": "already_generated", "result_hash": "cached-digest"}
     registry.get.assert_not_called()
@@ -276,7 +288,11 @@ async def test_unbuilt_sanctions_tree_stops_before_proving(route, request_data, 
         subject_wallet=request_data.wallet_address,
         jurisdiction="US",
     )
-    registry = SimpleNamespace(get=Mock(return_value=credential), get_commitment=Mock(return_value="123"))
+    registry = SimpleNamespace(
+        get=Mock(return_value=credential),
+        get_commitment=Mock(return_value="123"),
+        tenant_of=Mock(return_value="tenant-test"),
+    )
     monkeypatch.setattr(route, "_get_db", lambda _app: None)
     monkeypatch.setattr(route.time, "time", lambda: 1000)
     monkeypatch.setattr(route, "_resolve_recipient_key", AsyncMock(return_value=b"k" * 32))
@@ -285,5 +301,7 @@ async def test_unbuilt_sanctions_tree_stops_before_proving(route, request_data, 
     prover = AsyncMock()
     monkeypatch.setattr(route._prover, "fullprove", prover)
     with pytest.raises(RuntimeError, match="Sanctions tree not built"):
-        await route.generate_proof(request_data, SimpleNamespace(app=None), _cred_registry=registry)
+        await route.generate_proof(
+            request_data, SimpleNamespace(app=None), _cred_registry=registry, principal=_principal()
+        )
     prover.assert_not_awaited()

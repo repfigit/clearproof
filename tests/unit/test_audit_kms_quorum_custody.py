@@ -9,7 +9,7 @@ import hmac
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -25,6 +25,7 @@ from src.adapters.custody_webhook import (
 from src.api.routes import audit as audit_route
 from src.api.routes.proof import _transfers_last_24h
 from src.auth.principal import Principal, TenantPrincipalDependency
+from src.protocol.canonical import canonical_bytes
 from src.protocol.root_quorum import (
     QuorumAttestedRoot,
     QuorumDisagreementError,
@@ -237,6 +238,24 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
     assert "sar_review_flag" not in json.dumps(pack)
     assert verify_supervisor_pack(pack, signing_key.public_key()) == {"valid": True, "reasons": []}
 
+    # A partial export signs exactly its own range, so it still verifies offline.
+    partial = await exporter.export_pack(signing_key, exported_at=1020, max_entries=1)
+    assert len(partial["entries"]) == 1
+    assert partial["checkpoint"]["to_sequence"] == 1 and partial["checkpoint"]["entry_count"] == 1
+    assert partial["checkpoint"]["head_hash"] == r1["entry_hash"]
+    assert verify_supervisor_pack(partial, signing_key.public_key()) == {"valid": True, "reasons": []}
+
+    # The exporter never signs a range that does not start at the genesis entry.
+    # (verify_chain is stubbed as valid so the listing guard itself is what refuses.)
+    for listed in ([], [{**r2, "sequence": 2}]):
+        with (
+            patch.object(exporter._ledger, "verify_chain", AsyncMock(return_value={"valid": True, "entry_count": 2})),
+            patch.object(exporter._ledger, "list_entries", AsyncMock(return_value=listed)) as listing,
+        ):
+            with pytest.raises(ValueError, match="empty or failed integrity"):
+                await exporter.export_pack(signing_key, exported_at=1020)
+            listing.assert_awaited_once()
+
     # Offline verification failure modes
     assert verify_supervisor_pack({"schema_version": "wrong"}, signing_key.public_key())["valid"] is False
     assert verify_supervisor_pack(
@@ -276,6 +295,39 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
     p_head_mismatch = copy.deepcopy(pack)
     p_head_mismatch["entries"][1]["entry_hash"] = "f" * 64
     assert "head_hash_mismatch" in verify_supervisor_pack(p_head_mismatch, signing_key.public_key())["reasons"]
+
+    # Tampering a redacted entry (even with recomputed checksums) or CSV/summary fails pack_signature
+    p_forged_redacted = copy.deepcopy(pack)
+    p_forged_redacted["entries"][0]["actor_id"] = "forged-actor"
+    p_forged_redacted["entries"][0]["metadata_redacted"] = True
+    p_forged_redacted["checksums"]["entries_sha256"] = hashlib.sha256(
+        canonical_bytes(p_forged_redacted["entries"])
+    ).hexdigest()
+    assert verify_supervisor_pack(p_forged_redacted, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
+
+    p_missing_sig = copy.deepcopy(pack)
+    p_missing_sig["pack_signature"] = "not-128-hex"
+    assert verify_supervisor_pack(p_missing_sig, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
+
+    p_bad_hex_sig = copy.deepcopy(pack)
+    p_bad_hex_sig["pack_signature"] = pack["pack_signature"].upper()
+    assert verify_supervisor_pack(p_bad_hex_sig, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
+
+    p_noncanonical_summary = copy.deepcopy(pack)
+    p_noncanonical_summary["supervision_summary"]["bad"] = 1.5
+    assert verify_supervisor_pack(p_noncanonical_summary, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
 
     # Tampered row inside ledger breaks verify_chain & blocks export_pack
     # 1) Tamper entry_hash inside sealed payload
@@ -490,6 +542,10 @@ def test_root_quorum_policy_verification_and_disagreement():
     # Policy validation errors
     with pytest.raises(ValueError, match="cannot exceed"):
         RootQuorumPolicy(**{**policy.model_dump(), "threshold": 4})
+    with pytest.raises(ValueError, match="strict majority"):
+        RootQuorumPolicy(**{**policy.model_dump(), "threshold": 1})
+    with pytest.raises(ValueError, match="strict majority"):
+        RootQuorumPolicy(**{**policy.model_dump(), "threshold": 1, "authorities": (auths[0], auths[1])})
     with pytest.raises(ValueError, match="Duplicate operator key"):
         RootQuorumPolicy(**{**policy.model_dump(), "authorities": (auths[0], auths[0])})
     wrong_scope_auth = auths[0].model_copy(update={"tenant_id": "other-tenant"})
@@ -557,6 +613,28 @@ def test_root_quorum_policy_verification_and_disagreement():
     with pytest.raises(QuorumDisagreementError) as exc:
         reconcile_quorum_candidates([bundle_ok, bundle_conflict], policy, now=now)
     assert exc.value.conflicting_roots == ("12345", "99999")
+
+    # signed_at is outside the signature: authority validity uses the signed snapshot's issued_at.
+    # keys[1] only became an authority after snap1 was issued; a forged signed_at must not rescue it.
+    late_policy = RootQuorumPolicy(
+        **{
+            **policy.model_dump(),
+            "authorities": (auths[0], auths[1].model_copy(update={"not_before": now - 30}), auths[2]),
+        }
+    )
+    forged = QuorumAttestedRoot(
+        snapshot=snap1,
+        attestations=(att0, sign_operator_attestation(snap1, keys[1], signed_at=now - 10)),
+    )
+    with pytest.raises(QuorumError, match=r"Insufficient valid operator attestations \(1 < 2\)"):
+        verify_root_quorum(forged, late_policy, now=now)
+    # Rewriting signed_at (before not_before, or in the future) does not change the outcome.
+    for signed_at in (0, now + 999_999):
+        rewritten = QuorumAttestedRoot(
+            snapshot=snap1,
+            attestations=tuple(a.model_copy(update={"signed_at": signed_at}) for a in (att0, att1)),
+        )
+        assert verify_root_quorum(rewritten, policy, now=now).root == "12345"
 
 
 # ---------------------------------------------------------------------------

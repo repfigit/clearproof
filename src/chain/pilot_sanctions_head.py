@@ -113,10 +113,23 @@ def registry_tenant_hash(tenant_id: str) -> bytes:
 
 
 def authenticate_sanctions_root(
-    signed: SignedRootSnapshot, trust: RootTrustStore, tree: PilotSanctionsTree, *, now: int
+    signed: SignedRootSnapshot,
+    trust: RootTrustStore,
+    tree: PilotSanctionsTree,
+    *,
+    now: int,
+    chain_id: int,
+    registry_address: str,
 ) -> RootSnapshot:
-    """Return the snapshot only if it is a trusted approval of exactly this rebuilt tree."""
+    """Return the snapshot only if it is a trusted approval of exactly this rebuilt tree.
+
+    ``chain_id`` and ``registry_address`` are the audience the operator intends to publish
+    for. A valid approval addressed to another chain or registry is refused here, before
+    any publication arguments exist.
+    """
     snapshot = trust.verify_historical(signed, evaluated_at=now)
+    if snapshot.chain_id != chain_id or snapshot.registry_address != registry_address:
+        raise RootTrustError("Sanctions approval is addressed to another chain or registry")
     if (
         snapshot.kind != "sanctions-root"
         or snapshot.tree_depth != SANCTIONS_TREE_DEPTH
@@ -129,14 +142,23 @@ def authenticate_sanctions_root(
 
 
 def registry_head_arguments(
-    signed: SignedRootSnapshot, trust: RootTrustStore, tree: PilotSanctionsTree, *, now: int, expected_revision: int
+    signed: SignedRootSnapshot,
+    trust: RootTrustStore,
+    tree: PilotSanctionsTree,
+    *,
+    now: int,
+    expected_revision: int,
+    chain_id: int,
+    registry_address: str,
 ) -> tuple:
     """Arguments for ``PilotCurrentRegistry.publishHead(..., Kind.Sanctions, ...)``.
 
     Scope, digest and value match the sanctions head candidate in the authorization
     mirror plan, so later ``publishBatch`` calls can reuse this head unchanged.
     """
-    snapshot = authenticate_sanctions_root(signed, trust, tree, now=now)
+    snapshot = authenticate_sanctions_root(
+        signed, trust, tree, now=now, chain_id=chain_id, registry_address=registry_address
+    )
     if type(expected_revision) is not int or not 0 <= expected_revision < MAX_SAFE_INTEGER:
         raise ValueError("Expected the current registry head revision")
     return (
@@ -153,8 +175,15 @@ def registry_head_arguments(
 
 
 def checkpoint_arguments(
-    signed: SignedRootSnapshot, trust: RootTrustStore, tree: PilotSanctionsTree, *, now: int, expected_revision: int
+    signed: SignedRootSnapshot,
+    trust: RootTrustStore,
+    tree: PilotSanctionsTree,
+    *,
+    now: int,
+    expected_revision: int,
+    chain_id: int,
+    registry_address: str,
 ) -> tuple:
-    """Arguments for ``PilotRootCheckpoint.publish`` after the same tree match."""
-    authenticate_sanctions_root(signed, trust, tree, now=now)
+    """Arguments for ``PilotRootCheckpoint.publish`` after the same tree and audience match."""
+    authenticate_sanctions_root(signed, trust, tree, now=now, chain_id=chain_id, registry_address=registry_address)
     return publication_arguments(signed, trust, now=now, expected_revision=expected_revision)

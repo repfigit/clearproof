@@ -108,7 +108,9 @@ export const recipesCommand = new Command('recipes')
           console.error(chalk.red('  Input closed before an answer. Stopping; this step was not run.'));
           process.exit(1);
         }
-        if (answer.toLowerCase() === 'n') {
+        // Only an empty answer (the [Y] default) or an explicit yes runs the step;
+        // "no", "N ", typos and anything else are never consent.
+        if (!/^(y|yes)?$/i.test(answer.trim())) {
           console.log(chalk.yellow('  Skipped.'));
           console.log('');
           continue;

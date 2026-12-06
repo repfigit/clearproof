@@ -528,6 +528,7 @@ async def test_pilot_route_auth_runs_once_per_request_without_double_validation(
     monkeypatch.setattr(auth, "AUTH_MODE", "siwe")
     monkeypatch.setenv("SIWE_TENANT_ID", "tenant-siwe")
     monkeypatch.setenv("SIWE_ROLES", "usage:read,evidence:read")
+    monkeypatch.setenv("SIWE_ALLOWED_ADDRESSES", "0x1111111111111111111111111111111111111111")
 
     app = create_app()
     app.state.db = None

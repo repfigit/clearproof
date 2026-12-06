@@ -41,7 +41,7 @@ from scripts import build_sanctions_tree as legacy  # noqa: E402
 from src.registry.pilot_sanctions import PilotSanctionsTree  # noqa: E402
 
 # Increment on any change to input selection, normalization or artifact layout.
-BUILD_SCRIPT_VERSION = "1.0.0"
+BUILD_SCRIPT_VERSION = "1.1.0"  # 1.1.0: feed-failure abort and address-count floor
 DEFAULT_INPUT = legacy.OUTPUT_PATH
 DEFAULT_OUTPUT = os.path.join(legacy.ARTIFACTS_DIR, "pilot_sanctions_tree.json")
 
@@ -100,6 +100,46 @@ async def fetch_addresses(offline: bool) -> tuple[list[str], dict[str, Any]]:
     }
 
 
+# Same floor as scripts/sanctions_tree_diff.py applies to the legacy tree.
+MAX_ADDRESS_DROP_FRACTION = 0.5
+
+
+def failed_sources(provenance: dict[str, Any]) -> list[str]:
+    """Names of feed sources that did not fetch cleanly.
+
+    The legacy fetchers record failures in metadata instead of raising, so a feed
+    outage would otherwise yield a silently smaller tree.
+    """
+    sources = provenance.get("sources") or {}
+    if type(sources) is not dict:
+        return ["<malformed sources>"]
+    failed = []
+    for name, meta in sources.items():
+        if type(meta) is not dict:
+            failed.append(name)
+        elif meta.get("error") or meta.get("fetched") is False:
+            failed.append(name)
+    return sorted(failed)
+
+
+def address_change(previous_path: str, addresses: list[str]) -> dict[str, Any] | None:
+    """Compare with the previous pilot artifact, if any. Raises ``ValueError`` on an unreadable one."""
+    if not os.path.exists(previous_path):
+        return None
+    with open(previous_path) as handle:
+        previous = json.load(handle)
+    old = previous.get("sorted_addresses") if type(previous) is dict else None
+    if type(old) is not list:
+        raise ValueError("Previous pilot sanctions artifact has no sorted_addresses list")
+    old_set, new_set = set(old), set(addresses)
+    return {
+        "previous_count": len(old_set),
+        "new_count": len(new_set),
+        "added": sorted(new_set - old_set),
+        "removed": sorted(old_set - new_set),
+    }
+
+
 def build_artifact(raw: list[str], provenance: dict[str, Any]) -> dict[str, Any]:
     tree = PilotSanctionsTree(canonical_addresses(raw))
     return {
@@ -127,6 +167,11 @@ async def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--offline", action="store_true", help="With --fetch: hardcoded addresses only")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="Pilot artifact path to write or verify")
     parser.add_argument("--verify", action="store_true", help="Rebuild the output artifact and check it")
+    parser.add_argument(
+        "--allow-large-drop",
+        action="store_true",
+        help="Permit losing more than half of the previous artifact's addresses (reviewed delistings only)",
+    )
     args = parser.parse_args(argv)
     if args.offline and not args.fetch:
         parser.error("--offline requires --fetch")
@@ -142,7 +187,29 @@ async def main(argv: list[str] | None = None) -> int:
         raw, provenance = await fetch_addresses(args.offline)
     else:
         raw, provenance = load_legacy_artifact(args.input)
-    artifact = build_artifact(raw, provenance)
+    failed = failed_sources(provenance)
+    if failed:
+        print(f"FAIL: sanctions feed(s) did not fetch cleanly: {', '.join(failed)}; nothing written", file=sys.stderr)
+        return 1
+    try:
+        artifact = build_artifact(raw, provenance)
+        change = address_change(args.output, artifact["sorted_addresses"])
+    except (OSError, ValueError) as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    if change is not None:
+        print(f"  Change vs previous: {change['previous_count']} -> {change['new_count']} addresses")
+        print(f"    added   {len(change['added'])}: {', '.join(change['added']) or '-'}")
+        print(f"    removed {len(change['removed'])}: {', '.join(change['removed']) or '-'}")
+        floor = change["previous_count"] * (1 - MAX_ADDRESS_DROP_FRACTION)
+        if change["new_count"] < floor and not args.allow_large_drop:
+            print(
+                f"FAIL: address count dropped more than {MAX_ADDRESS_DROP_FRACTION:.0%} "
+                f"({change['previous_count']} -> {change['new_count']}); nothing written. "
+                "Re-run with --allow-large-drop only after reviewing the removals.",
+                file=sys.stderr,
+            )
+            return 1
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "w") as handle:
         json.dump(artifact, handle, indent=2)

@@ -9,9 +9,10 @@ on:
     - cron: "0 6 * * *"
   workflow_dispatch: # Allow manual trigger
 
+# Default to read-only. Only the publish job, which runs no project code or npm install
+# scripts, gets write access.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 # Never cancel a run that may be mid-push; let a second trigger wait.
 concurrency:
@@ -25,10 +26,22 @@ jobs:
     # The review branch is cut from, and compared with, main. A manual dispatch from
     # another branch would publish that branch's files in the sanctions PR.
     if: github.ref == 'refs/heads/main'
+    # Runs `npm ci` (dependency install scripts) and the feed fetchers, so it holds no write token.
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      prev_count: ${{ steps.diff.outputs.prev_count }}
+      new_count: ${{ steps.diff.outputs.new_count }}
+      pilot_prev_count: ${{ steps.diff.outputs.pilot_prev_count }}
+      pilot_new_count: ${{ steps.diff.outputs.pilot_new_count }}
+      legacy_changed: ${{ steps.diff.outputs.legacy_changed }}
+      pilot_changed: ${{ steps.diff.outputs.pilot_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -75,17 +88,37 @@ jobs:
         id: diff
         run: uv run python scripts/sanctions_tree_diff.py --ref HEAD --github-output "$GITHUB_OUTPUT"
 
+  publish-sanctions-pr:
+    needs: [update-sanctions-tree]
+    if: needs.update-sanctions-tree.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The only job with write access. It runs git and gh on the reviewed artifacts and
+    # never installs or executes project dependencies.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sanctions-trees
+          path: artifacts
+
       - name: Create branch and open PR
-        if: steps.diff.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PREV_LEAF_COUNT: ${{ steps.diff.outputs.prev_count }}
-          NEW_LEAF_COUNT: ${{ steps.diff.outputs.new_count }}
-          PILOT_PREV_LEAF_COUNT: ${{ steps.diff.outputs.pilot_prev_count }}
-          PILOT_NEW_LEAF_COUNT: ${{ steps.diff.outputs.pilot_new_count }}
-          LEGACY_CHANGED: ${{ steps.diff.outputs.legacy_changed }}
-          PILOT_CHANGED: ${{ steps.diff.outputs.pilot_changed }}
+          PREV_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.prev_count }}
+          NEW_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.new_count }}
+          PILOT_PREV_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.pilot_prev_count }}
+          PILOT_NEW_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.pilot_new_count }}
+          LEGACY_CHANGED: ${{ needs.update-sanctions-tree.outputs.legacy_changed }}
+          PILOT_CHANGED: ${{ needs.update-sanctions-tree.outputs.pilot_changed }}
         run: |
+          test -s artifacts/sanctions_tree.json && test -s artifacts/pilot_sanctions_tree.json
           # One rolling review branch: an unmerged update is refreshed in place instead of
           # opening another PR every day.
           BRANCH_NAME="sanctions-update/pending"

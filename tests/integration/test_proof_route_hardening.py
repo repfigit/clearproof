@@ -59,6 +59,12 @@ class FakeDatabase:
         yield Transaction()
 
 
+def _principal(tenant="tenant-test", roles=("proof:generate",)):
+    from src.auth.principal import Principal
+
+    return Principal(tenant_id=tenant, actor_id="synthetic-actor", roles=roles, issuer_dids=())
+
+
 @pytest.fixture
 def harness(route, monkeypatch):
     """Fully mocked generation environment with an injected issuer registry."""
@@ -107,7 +113,11 @@ def harness(route, monkeypatch):
     state = SimpleNamespace(issuer_registry=issuer_registry)
     harness = SimpleNamespace(
         credential=credential,
-        registry=SimpleNamespace(get=Mock(return_value=credential), get_commitment=Mock(return_value="123")),
+        registry=SimpleNamespace(
+            get=Mock(return_value=credential),
+            get_commitment=Mock(return_value="123"),
+            tenant_of=Mock(return_value="tenant-test"),
+        ),
         issuer_registry=issuer_registry,
         tree=tree,
         store=store,
@@ -138,6 +148,7 @@ def harness(route, monkeypatch):
             SimpleNamespace(app=SimpleNamespace(state=state)),
             _auth={"sub": principal},
             _cred_registry=harness.registry,
+            principal=_principal(),
         )
 
     harness.make_request = make_request
@@ -554,3 +565,37 @@ def test_pilot_route_documents_current_profile(route):
 
     assert "pilot-transfer-v3" in pilot_proof.__doc__
     assert "v2" not in pilot_proof.__doc__
+
+
+async def test_generate_requires_proof_generate_role(harness, route):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as error:
+        await route.generate_proof(
+            harness.make_request(),
+            SimpleNamespace(app=SimpleNamespace(state=harness.state)),
+            _auth={"sub": "tenant-test"},
+            _cred_registry=harness.registry,
+            principal=_principal(roles=("usage:read",)),
+        )
+    assert error.value.status_code == 403
+    harness.prover.assert_not_awaited()
+
+
+async def test_generate_hides_other_tenants_credentials(harness, route):
+    """A caller from tenant B cannot prove over, or probe the existence of, tenant A's credential."""
+    from fastapi import HTTPException
+
+    harness.registry.tenant_of = Mock(return_value="tenant-a")
+    with pytest.raises(HTTPException) as error:
+        await route.generate_proof(
+            harness.make_request(),
+            SimpleNamespace(app=SimpleNamespace(state=harness.state)),
+            _auth={"sub": "tenant-b"},
+            _cred_registry=harness.registry,
+            principal=_principal(tenant="tenant-b"),
+        )
+    assert error.value.status_code == 404
+    assert error.value.detail == "Credential not found"
+    harness.prover.assert_not_awaited()
+    harness.credential_store.upsert.assert_not_awaited()

@@ -6,6 +6,7 @@ import hashlib
 import secrets
 from typing import Any
 
+from fastapi import HTTPException
 from psycopg.rows import dict_row
 from pydantic import Field, model_validator
 
@@ -33,6 +34,17 @@ def generate_api_key_secret() -> tuple[str, str, str]:
     """Generate a fresh secret (`cp_live_...`), its key_prefix, and its SHA-256 hash."""
     raw = "cp_live_" + secrets.token_urlsafe(32)
     return raw, raw[:16], hash_api_key(raw)
+
+
+def require_delegable_scope(principal: Principal, roles, issuer_dids) -> None:
+    """Refuse to hand out a key whose scope exceeds the administrator's own.
+
+    ``tenant:admin`` manages keys; it is not a superuser grant. Without this
+    check an admin lacking ``evidence:decrypt`` or ``proof:consume`` could mint
+    (or rotate into its hands) a key that holds them.
+    """
+    if not set(roles) <= set(principal.roles) or not set(issuer_dids) <= set(principal.issuer_dids):
+        raise HTTPException(status_code=403, detail="API key scope exceeds the caller's own roles or issuer scopes")
 
 
 class CreateApiKeyRequest(Record):
@@ -86,6 +98,7 @@ class TenantApiKeyStore:
         principal = Principal.model_validate(principal)
         principal.require("tenant:admin")
         request = CreateApiKeyRequest.model_validate(request)
+        require_delegable_scope(principal, request.roles, request.issuer_dids)
         if type(now) is not int or now < 0:
             raise ValueError("Invalid API key creation clock")
         if request.expires_at is not None and request.expires_at <= now:
@@ -251,6 +264,8 @@ class TenantApiKeyStore:
                     raise ApiKeyNotFound("Tenant API key not found")
                 if old["revoked_at"] is not None:
                     raise ApiKeyConflict("Cannot rotate an already revoked API key")
+                # Rotation returns a fresh secret for the old key's scope, so it is a delegation too.
+                require_delegable_scope(principal, old["roles"], old["issuer_dids"])
                 await cur.execute(
                     "UPDATE tenant_api_keys SET revoked_at = %s WHERE tenant_id = %s AND key_id = %s",
                     (now, principal.tenant_id, key_id),

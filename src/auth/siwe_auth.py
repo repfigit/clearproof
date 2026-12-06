@@ -145,6 +145,7 @@ class SIWEAuth:
         nonce_store: PostgresSIWENonceStore | None = None,
         max_sessions: int | None = None,
         max_nonces: int | None = None,
+        allowed_addresses: tuple[str, ...] | None = None,
     ) -> None:
         """
         Args:
@@ -155,8 +156,12 @@ class SIWEAuth:
             nonce_store: Optional explicit ``PostgresSIWENonceStore`` (overrides ``db``).
             max_sessions: Optional cap on stored sessions (defaults to ``SIWE_MAX_SESSIONS``).
             max_nonces: Optional cap on stored nonces (defaults to ``SIWE_MAX_NONCES``).
+            allowed_addresses: Optional lowercased wallet allowlist. When given, a
+                correctly signed message from any other address is refused before a
+                session is stored, so strangers cannot fill the bounded session store.
         """
         self.domain = domain
+        self._allowed_addresses = None if allowed_addresses is None else frozenset(a.lower() for a in allowed_addresses)
         self.redis = redis_client
         cap = siwe_max_sessions() if max_sessions is None else max_sessions
         nonce_cap = siwe_max_nonces() if max_nonces is None else max_nonces
@@ -266,6 +271,9 @@ class SIWEAuth:
             siwe_msg.verify(signature)
         except Exception as exc:
             raise ValueError(f"Signature verification failed: {exc}") from exc
+
+        if self._allowed_addresses is not None and siwe_msg.address.lower() not in self._allowed_addresses:
+            raise ValueError("Address is not authorized for this deployment")
 
         # Build and store session
         session_token = secrets.token_urlsafe(48)

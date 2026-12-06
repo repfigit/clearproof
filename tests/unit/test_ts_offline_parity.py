@@ -15,7 +15,7 @@ from src.protocol.bridges.trp_pilot import (
     sign_bilateral_response,
 )
 from src.protocol.canonical import canonical_bytes
-from src.services.supervisor_export import redact_sar_metadata, verify_supervisor_pack
+from src.services.supervisor_export import redact_sar_metadata, sign_supervisor_pack_manifest, verify_supervisor_pack
 from src.storage.worm_audit import (
     GENESIS_HASH,
     compute_worm_entry_hash,
@@ -103,6 +103,18 @@ def test_python_supervisor_pack_verified_by_ts_sdk_and_cli(tmp_path: Path):
         signed_at=1760000120,
         signing_key=signing_key,
     )
+    entries_sha = hashlib.sha256(canonical_bytes(entries)).hexdigest()
+    csv_sha = hashlib.sha256(csv_text.encode("utf-8")).hexdigest()
+    summary = {
+        "framework": "FATF-R15-R16-Supervision-2025",
+        "chain_verified": True,
+        "entry_count": 2,
+        "total_ledger_entries": 2,
+        "sar_anti_tipping_off_enforced": True,
+        "redacted_field_count": 1,
+        "first_occurred_at": 1760000100,
+        "last_occurred_at": 1760000110,
+    }
     pack = {
         "schema_version": "clearproof-supervisor-evidence-pack-v1",
         "tenant_id": tenant_id,
@@ -111,12 +123,49 @@ def test_python_supervisor_pack_verified_by_ts_sdk_and_cli(tmp_path: Path):
         "entries": entries,
         "csv": csv_text,
         "checksums": {
-            "entries_sha256": hashlib.sha256(canonical_bytes(entries)).hexdigest(),
-            "csv_sha256": hashlib.sha256(csv_text.encode("utf-8")).hexdigest(),
+            "entries_sha256": entries_sha,
+            "csv_sha256": csv_sha,
         },
+        "supervision_summary": summary,
+        "pack_signature": sign_supervisor_pack_manifest(
+            tenant_id=tenant_id,
+            exported_at=1760000120,
+            checkpoint=checkpoint,
+            entries_sha256=entries_sha,
+            csv_sha256=csv_sha,
+            supervision_summary=summary,
+            signing_key=signing_key,
+        ),
     }
 
     assert verify_supervisor_pack(pack, signing_key.public_key()) == {"valid": True, "reasons": []}
+
+    # A truncated chain with recomputed (unsigned) checksums must not verify against the signed checkpoint.
+    truncated = {**pack, "entries": entries[:1]}
+    truncated["checksums"] = {
+        **pack["checksums"],
+        "entries_sha256": hashlib.sha256(canonical_bytes(entries[:1])).hexdigest(),
+    }
+    truncated_result = verify_supervisor_pack(truncated, signing_key.public_key())
+    assert truncated_result["valid"] is False
+    assert {"checkpoint_range_mismatch", "head_hash_mismatch", "invalid_pack_signature"} <= set(
+        truncated_result["reasons"]
+    )
+
+    # Tampering a redacted entry + recomputing checksums must fail pack_signature in both Python and CLI.
+    forged_entries = [entries[0], {**entries[1], "actor_id": "forged-actor", "event_type": "forged"}]
+    forged = {
+        **pack,
+        "entries": forged_entries,
+        "checksums": {
+            **pack["checksums"],
+            "entries_sha256": hashlib.sha256(canonical_bytes(forged_entries)).hexdigest(),
+        },
+    }
+    assert verify_supervisor_pack(forged, signing_key.public_key()) == {
+        "valid": False,
+        "reasons": ["invalid_pack_signature"],
+    }
 
     pack_file = tmp_path / "pack.json"
     pack_file.write_text(json.dumps(pack), encoding="utf-8")

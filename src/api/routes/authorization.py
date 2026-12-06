@@ -91,6 +91,7 @@ async def authorize_proof(request: Request, principal: Principal = Depends(Tenan
             recipient_key_id=target.recipient_key_id,
             idempotency_key=body.idempotency_key,
             now=inspection_time(),
+            commit_clock=inspection_time,
         )
     except PairingCapacityExceeded:
         raise HTTPException(

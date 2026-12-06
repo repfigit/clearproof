@@ -43,13 +43,29 @@ export interface PilotPublicSignals {
   domainRegistry: string;
 }
 
+/**
+ * Fail-closed verification context for {@link verifyPilotProof}. `now`, `expectedChainId` and
+ * `expectedRegistry` are required: the domain signals have no in-circuit constraint, so a verifier
+ * that skips them accepts cross-chain or cross-registry replays. Missing values are reported as
+ * `missing_now`, `missing_expected_chain_id` and `missing_expected_registry` (never silently skipped).
+ */
 export interface PilotVerifyOptions {
-  expectedChainId?: number;
-  expectedRegistry?: string;
+  /** Verifier clock in Unix seconds. Required. */
+  now: number;
+  /** EVM chain id the proof must be bound to (`domain_chain_id`). Required. */
+  expectedChainId: number;
+  /** `PilotCurrentRegistry` address the proof must be bound to (`domain_registry`). Required. */
+  expectedRegistry: string;
+  /**
+   * Recommended pin: SHA-256 (lowercase hex) of the canonical JSON encoding of the trusted
+   * verification key, as computed by {@link pilotVerificationKeySha256}. A mismatch is rejected with
+   * `vkey_mismatch` before the pairing check runs. Without a pin, any well-formed 8-input BN254 key
+   * is accepted, so the caller must obtain the key from a trusted source.
+   */
+  expectedVkeySha256?: string;
   expectedSanctionsRoot?: string;
   expectedAuthorizedIssuerRoot?: string;
   expectedProjectionCommitment?: string;
-  now?: number;
 }
 
 export interface PilotVerifyResult {
@@ -159,25 +175,67 @@ export function parsePilotPublicSignals(publicSignals: unknown): PilotPublicSign
   };
 }
 
-/** Pure-TypeScript `pilot-transfer-v3` Groth16 verifier with domain, root, nullifier, and lifetime binding. */
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+/** True when `vkey` has the snarkjs Groth16/BN254 shape of the 8-signal `pilot-transfer-v3` circuit. */
+function isPilotVerificationKeyShape(vkey: Record<string, unknown>): boolean {
+  return (
+    vkey.protocol === 'groth16' &&
+    vkey.curve === 'bn128' &&
+    vkey.nPublic === PILOT_PUBLIC_SIGNAL_COUNT &&
+    Array.isArray(vkey.IC) &&
+    vkey.IC.length === PILOT_PUBLIC_SIGNAL_COUNT + 1
+  );
+}
+
+/**
+ * SHA-256 (lowercase hex) of the restricted canonical JSON encoding of a verification key object.
+ * Use it to compute the `expectedVkeySha256` pin from a trusted key. It digests the parsed key,
+ * so it differs from a SHA-256 of the key file's raw bytes. Throws if the value is not canonical-encodable.
+ */
+export function pilotVerificationKeySha256(verificationKey: unknown): string {
+  return createHash('sha256').update(canonicalBytes(verificationKey)).digest('hex');
+}
+
+/**
+ * Pure-TypeScript `pilot-transfer-v3` Groth16 verifier with domain, root, nullifier, and lifetime binding.
+ * Fails closed: the clock, expected chain id and expected registry are mandatory, and the verification
+ * key must be a Groth16/BN254 key with exactly 8 public inputs (optionally pinned by digest).
+ */
 export async function verifyPilotProof(
   proof: unknown,
   publicSignals: unknown,
   verificationKey: unknown,
-  options: PilotVerifyOptions = {},
+  options: PilotVerifyOptions,
 ): Promise<PilotVerifyResult> {
+  const reject = (signals: PilotPublicSignals | null, reasons: string[]): PilotVerifyResult => ({
+    valid: false,
+    proofValid: false,
+    profile: PROFILE,
+    signals,
+    rejectionReasons: reasons,
+  });
   if (!Array.isArray(publicSignals) || publicSignals.length !== PILOT_PUBLIC_SIGNAL_COUNT) {
-    return { valid: false, proofValid: false, profile: PROFILE, signals: null, rejectionReasons: ['invalid_signal_count'] };
+    return reject(null, ['invalid_signal_count']);
   }
-  if (!isFieldElementArray(publicSignals)) {
-    return { valid: false, proofValid: false, profile: PROFILE, signals: null, rejectionReasons: ['malformed_public_signals'] };
-  }
+  if (!isFieldElementArray(publicSignals)) return reject(null, ['malformed_public_signals']);
   const signals = parsePilotPublicSignals(publicSignals);
-  if (signals === null) {
-    return { valid: false, proofValid: false, profile: PROFILE, signals: null, rejectionReasons: ['invalid_signal_bounds'] };
-  }
-  if (!isPlainObject(proof) || !isPlainObject(verificationKey)) {
-    return { valid: false, proofValid: false, profile: PROFILE, signals, rejectionReasons: ['invalid_proof_or_vkey'] };
+  if (signals === null) return reject(null, ['invalid_signal_bounds']);
+  if (!isPlainObject(proof) || !isPlainObject(verificationKey)) return reject(signals, ['invalid_proof_or_vkey']);
+  if (!isPilotVerificationKeyShape(verificationKey)) return reject(signals, ['invalid_vkey_shape']);
+
+  // JavaScript callers can omit the options object entirely; treat that as "nothing supplied".
+  const opts: Partial<PilotVerifyOptions> = isPlainObject(options) ? options : {};
+  if (opts.expectedVkeySha256 !== undefined) {
+    let actual: string | null;
+    try {
+      actual = pilotVerificationKeySha256(verificationKey);
+    } catch {
+      actual = null;
+    }
+    if (typeof opts.expectedVkeySha256 !== 'string' || actual !== opts.expectedVkeySha256.toLowerCase()) {
+      return reject(signals, ['vkey_mismatch']);
+    }
   }
 
   const proofValid = await snarkjs.groth16.verify(verificationKey, publicSignals, proof);
@@ -191,34 +249,41 @@ export async function verifyPilotProof(
   ) {
     rejectionReasons.push('invalid_proof_window');
   }
-  if (options.now !== undefined) {
-    if (options.now < signals.evaluatedAt) rejectionReasons.push('proof_not_yet_valid');
-    if (options.now > signals.proofExpiresAt) rejectionReasons.push('proof_expired');
+  if (opts.now === undefined) {
+    rejectionReasons.push('missing_now');
+  } else if (!isNonNegativeSafeInt(opts.now)) {
+    // NaN or non-integer clocks make every comparison false, silently skipping expiry.
+    rejectionReasons.push('invalid_now');
+  } else {
+    if (opts.now < signals.evaluatedAt) rejectionReasons.push('proof_not_yet_valid');
+    if (opts.now >= signals.proofExpiresAt) rejectionReasons.push('proof_expired');
   }
-  if (options.expectedChainId !== undefined && signals.domainChainId !== options.expectedChainId) {
+  if (opts.expectedChainId === undefined) {
+    rejectionReasons.push('missing_expected_chain_id');
+  } else if (!isPositiveSafeInt(opts.expectedChainId)) {
+    rejectionReasons.push('invalid_expected_chain_id');
+  } else if (signals.domainChainId !== opts.expectedChainId) {
     rejectionReasons.push('chain_id_mismatch');
   }
-  if (
-    options.expectedRegistry !== undefined &&
-    signals.domainRegistry !== options.expectedRegistry.toLowerCase()
-  ) {
+  if (opts.expectedRegistry === undefined) {
+    rejectionReasons.push('missing_expected_registry');
+  } else if (typeof opts.expectedRegistry !== 'string' || !ADDRESS_RE.test(opts.expectedRegistry)) {
+    rejectionReasons.push('invalid_expected_registry');
+  } else if (signals.domainRegistry !== opts.expectedRegistry.toLowerCase()) {
     rejectionReasons.push('registry_mismatch');
   }
-  if (
-    options.expectedSanctionsRoot !== undefined &&
-    signals.sanctionsRoot !== options.expectedSanctionsRoot
-  ) {
+  if (opts.expectedSanctionsRoot !== undefined && signals.sanctionsRoot !== opts.expectedSanctionsRoot) {
     rejectionReasons.push('sanctions_root_mismatch');
   }
   if (
-    options.expectedAuthorizedIssuerRoot !== undefined &&
-    signals.authorizedIssuerRoot !== options.expectedAuthorizedIssuerRoot
+    opts.expectedAuthorizedIssuerRoot !== undefined &&
+    signals.authorizedIssuerRoot !== opts.expectedAuthorizedIssuerRoot
   ) {
     rejectionReasons.push('issuer_root_mismatch');
   }
   if (
-    options.expectedProjectionCommitment !== undefined &&
-    signals.projectionCommitment !== options.expectedProjectionCommitment
+    opts.expectedProjectionCommitment !== undefined &&
+    signals.projectionCommitment !== opts.expectedProjectionCommitment
   ) {
     rejectionReasons.push('projection_commitment_mismatch');
   }
@@ -313,7 +378,16 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
   if (!isPlainObject(pack) || pack.schema_version !== 'clearproof-supervisor-evidence-pack-v1') {
     return { valid: false, reasons: ['invalid_schema'] };
   }
-  const { entries, csv, checksums, checkpoint, tenant_id: tenantId } = pack;
+  const {
+    entries,
+    csv,
+    checksums,
+    checkpoint,
+    tenant_id: tenantId,
+    exported_at: exportedAt,
+    supervision_summary: supervisionSummary,
+    pack_signature: packSignature,
+  } = pack;
   if (
     !Array.isArray(entries) ||
     entries.length === 0 ||
@@ -321,7 +395,9 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
     !isPlainObject(checksums) ||
     !isPlainObject(checkpoint) ||
     typeof tenantId !== 'string' ||
-    tenantId.length === 0
+    tenantId.length === 0 ||
+    !isNonNegativeSafeInt(exportedAt) ||
+    !isPlainObject(supervisionSummary)
   ) {
     return { valid: false, reasons: ['malformed_pack'] };
   }
@@ -338,10 +414,46 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
   const computedCsvSha = createHash('sha256').update(Buffer.from(csv, 'utf8')).digest('hex');
   if (computedCsvSha !== checksums.csv_sha256) reasons.push('csv_checksum_mismatch');
 
-  if (containsForbiddenSupervisorKeys(entries)) reasons.push('forbidden_sar_or_pii_key_present');
+  if (containsForbiddenSupervisorKeys(entries) || containsForbiddenSupervisorKeys(supervisionSummary)) {
+    reasons.push('forbidden_sar_or_pii_key_present');
+  }
 
-  if (!verifyWormCheckpointOffline(checkpoint, publicKeyHex)) reasons.push('invalid_checkpoint_signature');
+  const checkpointValid = verifyWormCheckpointOffline(checkpoint, publicKeyHex);
+  if (!checkpointValid) reasons.push('invalid_checkpoint_signature');
   if (checkpoint.tenant_id !== tenantId) reasons.push('checkpoint_tenant_mismatch');
+
+  let packSignatureValid = false;
+  if (
+    typeof packSignature === 'string' &&
+    HEX32_RE.test(publicKeyHex) &&
+    typeof checkpoint.key_id === 'string' &&
+    checkpoint.key_id === wormCheckpointKeyId(publicKeyHex) &&
+    computedEntriesSha.length === 64
+  ) {
+    try {
+      const manifest = {
+        schema_version: 'clearproof-supervisor-evidence-pack-v1',
+        tenant_id: tenantId,
+        exported_at: exportedAt,
+        key_id: checkpoint.key_id,
+        from_sequence: checkpoint.from_sequence,
+        to_sequence: checkpoint.to_sequence,
+        entry_count: checkpoint.entry_count,
+        head_hash: checkpoint.head_hash,
+        entries_sha256: computedEntriesSha,
+        csv_sha256: computedCsvSha,
+        supervision_summary: supervisionSummary,
+      };
+      const manifestMsg = Buffer.concat([
+        Buffer.from('clearproof/supervisor-pack/v1\0', 'ascii'),
+        canonicalBytes(manifest),
+      ]);
+      packSignatureValid = verifyEd25519Hex(publicKeyHex, manifestMsg, packSignature);
+    } catch {
+      packSignatureValid = false;
+    }
+  }
+  if (!packSignatureValid) reasons.push('invalid_pack_signature');
 
   let expectedPrev = GENESIS_WORM_HASH;
   let expectedSeq = 1;
@@ -390,7 +502,16 @@ export function verifySupervisorPackOffline(pack: unknown, publicKeyHex: string)
     expectedSeq += 1;
   }
 
-  if (entries.length === checkpoint.entry_count && expectedPrev !== checkpoint.head_hash) {
+  // The signed checkpoint must cover exactly the exported entries (1..N). Without
+  // this, a fabricated or truncated chain of a different length would verify.
+  if (
+    checkpoint.from_sequence !== 1 ||
+    checkpoint.entry_count !== entries.length ||
+    checkpoint.to_sequence !== entries.length
+  ) {
+    reasons.push('checkpoint_range_mismatch');
+  }
+  if (expectedPrev !== checkpoint.head_hash) {
     reasons.push('head_hash_mismatch');
   }
 
@@ -448,7 +569,9 @@ export function verifyBilateralRequestOffline(
   if (options.expectedRecipientDid !== undefined && request.recipient_did !== options.expectedRecipientDid) {
     reasons.push('recipient_did_mismatch');
   }
-  if (options.now !== undefined && request.sent_at > options.now) {
+  if (options.now !== undefined && !isNonNegativeSafeInt(options.now)) {
+    reasons.push('invalid_now');
+  } else if (options.now !== undefined && request.sent_at > options.now) {
     reasons.push('sent_in_future');
   }
   return { valid: reasons.length === 0, reasons };
@@ -509,7 +632,9 @@ export function verifyBilateralResponseOffline(
   if (options.expectedResponderDid !== undefined && response.responder_did !== options.expectedResponderDid) {
     reasons.push('responder_did_mismatch');
   }
-  if (options.now !== undefined && response.responded_at > options.now) {
+  if (options.now !== undefined && !isNonNegativeSafeInt(options.now)) {
+    reasons.push('invalid_now');
+  } else if (options.now !== undefined && response.responded_at > options.now) {
     reasons.push('responded_in_future');
   }
   return { valid: reasons.length === 0, reasons };
@@ -555,12 +680,14 @@ function parseQuorumPolicy(policy: unknown): ParsedQuorumPolicy | null {
     typeof kind !== 'string' ||
     !VALID_ROOT_KINDS.has(kind) ||
     !isPositiveSafeInt(threshold) ||
-    threshold > 64 ||
+    threshold > 16 ||
     !isPositiveSafeInt(maxStalenessSeconds) ||
     maxStalenessSeconds > 86400 ||
     !Array.isArray(authorities) ||
     authorities.length === 0 ||
-    threshold > authorities.length
+    authorities.length > 16 ||
+    threshold > authorities.length ||
+    threshold * 2 <= authorities.length
   ) {
     return null;
   }
@@ -672,8 +799,10 @@ export function verifyRootQuorumOffline(
     seenKeys.add(att.key_id);
     const auth = parsedPolicy.authByKey.get(att.key_id);
     if (!auth) continue;
+    // `signed_at` is outside the Ed25519 signature (anyone can rewrite it), so it is informational
+    // only. Authority validity is judged against the signed snapshot's `issued_at` and the verifier clock.
     if (
-      !(auth.notBefore <= att.signed_at && att.signed_at <= now && now < auth.notAfter) ||
+      !(auth.notBefore <= snap.issued_at && now < auth.notAfter) ||
       (auth.compromisedAt !== null && auth.compromisedAt <= now) ||
       (snap.kind === 'issuance-root' && (typeof snap.issuer_did !== 'string' || !auth.issuerDids.includes(snap.issuer_did)))
     ) {

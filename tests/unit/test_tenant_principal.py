@@ -167,6 +167,46 @@ async def test_siwe_scope_unset_fails_closed_403(probe):
         assert "SIWE_ROLES" in resp2.json()["detail"]
 
 
+async def test_siwe_without_allowlist_fails_closed_403(probe):
+    from src.api.config import AuthConfig
+
+    _install_siwe_session(probe, "siwe-tok", "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B")
+    probe.state.auth_config = AuthConfig.from_env(
+        {
+            "AUTH_MODE": "siwe",
+            "SIWE_DOMAIN": "test.example",
+            "SIWE_TENANT_ID": "tenant-siwe",
+            "SIWE_ROLES": "proof:inspect",
+        }
+    )
+    async with AsyncClient(transport=ASGITransport(app=probe), base_url="http://test") as client:
+        resp = await client.get("/probe", headers={"Authorization": "Bearer siwe-tok"})
+        assert resp.status_code == 403
+        assert "SIWE_ALLOWED_ADDRESSES" in resp.json()["detail"]
+
+
+async def test_siwe_address_outside_allowlist_is_rejected(probe):
+    from src.api.config import AuthConfig
+
+    # Any wallet can complete SIWE; only allowlisted addresses receive the tenant roles.
+    _install_siwe_session(probe, "stranger-tok", "0x2222222222222222222222222222222222222222")
+    probe.state.auth_config = AuthConfig.from_env(
+        {
+            "AUTH_MODE": "siwe",
+            "SIWE_DOMAIN": "test.example",
+            "SIWE_TENANT_ID": "tenant-siwe",
+            "SIWE_ROLES": "proof:inspect",
+            # Mixed case, whitespace and a malformed entry; the malformed one must never widen access.
+            "SIWE_ALLOWED_ADDRESSES": " 0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B , 0x2222, not-an-address",
+        }
+    )
+    assert probe.state.auth_config.siwe_allowed_addresses == ("0xab5801a7d398351b8be11c439e05c5b3259aec9b",)
+    async with AsyncClient(transport=ASGITransport(app=probe), base_url="http://test") as client:
+        resp = await client.get("/probe", headers={"Authorization": "Bearer stranger-tok"})
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == "SIWE address is not authorized for this deployment"
+
+
 async def test_siwe_actor_defaults_to_session_address_and_respects_override(probe):
     from src.api.config import AuthConfig
 
@@ -179,6 +219,7 @@ async def test_siwe_actor_defaults_to_session_address_and_respects_override(prob
             "SIWE_TENANT_ID": "tenant-siwe",
             "SIWE_ROLES": "proof:inspect, usage:read",
             "SIWE_ISSUER_DIDS": "did:web:issuer.example",
+            "SIWE_ALLOWED_ADDRESSES": address,
         }
     )
     async with AsyncClient(transport=ASGITransport(app=probe), base_url="http://test") as client:
@@ -197,6 +238,7 @@ async def test_siwe_actor_defaults_to_session_address_and_respects_override(prob
                 "SIWE_TENANT_ID": "tenant-siwe",
                 "SIWE_ACTOR_ID": "operator-siwe",
                 "SIWE_ROLES": "proof:inspect",
+                "SIWE_ALLOWED_ADDRESSES": address,
             }
         )
         resp2 = await client.get("/probe", headers={"Authorization": "Bearer siwe-tok"})
@@ -219,6 +261,7 @@ async def test_siwe_principal_reaches_pilot_readiness_and_wallet_ownership_statu
             "SIWE_DOMAIN": "test.example",
             "SIWE_TENANT_ID": "tenant-siwe",
             "SIWE_ROLES": "usage:read,evidence:read",
+            "SIWE_ALLOWED_ADDRESSES": "0x1111111111111111111111111111111111111111",
         }
     )
 

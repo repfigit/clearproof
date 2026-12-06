@@ -47,6 +47,8 @@ _WRITE_ROLES = {
     "revocation": "credential:revoke",
     "issuer-root": "tenant:admin",
     "sanctions-root": "tenant:admin",
+    "root-quorum": "tenant:admin",
+    "root-quorum-halt": "tenant:admin",
     "root-source": "tenant:admin",
     "trust-profile": "tenant:admin",
     "transfer-session": "proof:generate",
@@ -78,6 +80,11 @@ class ReplayConflict(Exception):
 class RecordSnapshot:
     revision: int
     value: dict = field(repr=False)
+
+
+def _check_transfer_digest(transfer_digest: str) -> None:
+    if type(transfer_digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", transfer_digest):
+        raise ValueError("Expected canonical 32-byte transfer digest")
 
 
 def _identifier(value: str) -> str:
@@ -286,6 +293,8 @@ class PilotTransaction:
             "enrollment-inventory",
             "wallet-delegation-log",
             "trust-profile",
+            "root-quorum",
+            "root-quorum-halt",
         ):
             raise RecordConflict("Pilot record is immutable")
         revision = (row["revision"] if row else 0) + 1
@@ -467,12 +476,14 @@ class PilotTransaction:
         except UniqueViolation:
             raise RecordConflict("Event identity or source sequence already exists") from None
 
-    async def consume(self, nullifier: str, proof_id: str) -> None:
+    async def consume(self, nullifier: str, proof_id: str, *, transfer_digest: str) -> None:
+        """Spend ``nullifier`` and claim ``transfer_digest``; each may be used once per tenant."""
         self._check_open()
         self._principal.require("proof:consume")
         _identifier(proof_id)
         if type(nullifier) is not str or not re.fullmatch(r"[0-9a-f]{64}", nullifier):
             raise ValueError("Expected canonical 32-byte nullifier")
+        _check_transfer_digest(transfer_digest)
         result = await self._conn.execute(
             """INSERT INTO pilot_consumptions (tenant_id,nullifier,proof_id)
             VALUES (%s,%s,%s) ON CONFLICT (tenant_id,nullifier) DO NOTHING RETURNING nullifier""",
@@ -480,6 +491,24 @@ class PilotTransaction:
         )
         if await result.fetchone() is None:
             raise ReplayConflict("Authorization is already consumed")
+        result = await self._conn.execute(
+            """INSERT INTO pilot_transfer_consumptions (tenant_id,transfer_digest,nullifier)
+            VALUES (%s,%s,%s) ON CONFLICT (tenant_id,transfer_digest) DO NOTHING RETURNING transfer_digest""",
+            (self._principal.tenant_id, transfer_digest, nullifier),
+        )
+        if await result.fetchone() is None:
+            # Raising aborts the enclosing transaction, so the nullifier insert above is rolled back.
+            raise ReplayConflict("Transfer is already authorized")
+
+    async def is_transfer_authorized(self, transfer_digest: str) -> bool:
+        self._check_open()
+        self._principal.require("proof:inspect")
+        _check_transfer_digest(transfer_digest)
+        result = await self._conn.execute(
+            "SELECT 1 FROM pilot_transfer_consumptions WHERE tenant_id=%s AND transfer_digest=%s",
+            (self._principal.tenant_id, transfer_digest),
+        )
+        return await result.fetchone() is not None
 
     async def is_consumed(self, nullifier: str) -> bool:
         return await self.consumed_proof_id(nullifier) is not None

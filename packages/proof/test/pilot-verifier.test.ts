@@ -12,6 +12,7 @@ import {
   computeWormEntryHash,
   containsForbiddenSupervisorKeys,
   parsePilotPublicSignals,
+  pilotVerificationKeySha256,
   recordDigest,
   verifyBilateralRequestOffline,
   verifyBilateralResponseOffline,
@@ -19,6 +20,7 @@ import {
   verifySupervisorPackOffline,
   verifyWormCheckpointOffline,
   wormCheckpointKeyId,
+  type PilotVerifyOptions,
 } from '../src/index.js';
 
 function newEd25519Key() {
@@ -43,6 +45,24 @@ const VALID_SIGNALS = [
   '11155111', // domain_chain_id
   String(BigInt('0x1111111111111111111111111111111111111111')), // domain_registry
 ];
+
+// snarkjs-shaped Groth16/BN254 verification key for 8 public inputs (values are placeholders; pairing is mocked).
+const VKEY = {
+  protocol: 'groth16',
+  curve: 'bn128',
+  nPublic: 8,
+  vk_alpha_1: ['1', '2', '1'],
+  vk_beta_2: [['1', '2'], ['3', '4'], ['1', '0']],
+  vk_gamma_2: [['5', '6'], ['7', '8'], ['1', '0']],
+  vk_delta_2: [['9', '10'], ['11', '12'], ['1', '0']],
+  IC: Array.from({ length: 9 }, (_, i) => [String(i + 1), String(i + 2), '1']),
+};
+
+const CONTEXT: PilotVerifyOptions = {
+  now: 1760000100,
+  expectedChainId: 11155111,
+  expectedRegistry: '0x1111111111111111111111111111111111111111',
+};
 
 describe('pure-TS pilot-transfer-v3 proof verifier', () => {
   afterEach(() => {
@@ -82,35 +102,146 @@ describe('pure-TS pilot-transfer-v3 proof verifier', () => {
   });
 
   it('rejects malformed proof inputs before invoking snarkjs', async () => {
-    expect((await verifyPilotProof({}, ['1'], {})).rejectionReasons).toEqual(['invalid_signal_count']);
-    expect((await verifyPilotProof({}, 'not-array', {})).rejectionReasons).toEqual(['invalid_signal_count']);
-    expect((await verifyPilotProof({}, ['01', ...VALID_SIGNALS.slice(1)], {})).rejectionReasons).toEqual([
+    expect((await verifyPilotProof({}, ['1'], VKEY, CONTEXT)).rejectionReasons).toEqual(['invalid_signal_count']);
+    expect((await verifyPilotProof({}, 'not-array', VKEY, CONTEXT)).rejectionReasons).toEqual(['invalid_signal_count']);
+    expect((await verifyPilotProof({}, ['01', ...VALID_SIGNALS.slice(1)], VKEY, CONTEXT)).rejectionReasons).toEqual([
       'malformed_public_signals',
     ]);
     const badBound = [...VALID_SIGNALS];
     badBound[7] = String(1n << 160n);
-    expect((await verifyPilotProof({}, badBound, {})).rejectionReasons).toEqual(['invalid_signal_bounds']);
-    expect((await verifyPilotProof(null, VALID_SIGNALS, {})).rejectionReasons).toEqual(['invalid_proof_or_vkey']);
-    expect((await verifyPilotProof({}, VALID_SIGNALS, null)).rejectionReasons).toEqual(['invalid_proof_or_vkey']);
+    expect((await verifyPilotProof({}, badBound, VKEY, CONTEXT)).rejectionReasons).toEqual(['invalid_signal_bounds']);
+    expect((await verifyPilotProof(null, VALID_SIGNALS, VKEY, CONTEXT)).rejectionReasons).toEqual(['invalid_proof_or_vkey']);
+    expect((await verifyPilotProof({}, VALID_SIGNALS, null, CONTEXT)).rejectionReasons).toEqual(['invalid_proof_or_vkey']);
     expect(groth16Verify).not.toHaveBeenCalled();
+  });
+
+  it('rejects verification keys that are not a Groth16/BN254 key with 8 public inputs', async () => {
+    groth16Verify.mockResolvedValue(true);
+    const badKeys: Record<string, unknown>[] = [
+      {},
+      { protocol: 'groth16' },
+      { ...VKEY, protocol: 'plonk' },
+      { ...VKEY, curve: 'bls12381' },
+      { ...VKEY, nPublic: 16 },
+      { ...VKEY, nPublic: '8' },
+      { ...VKEY, IC: VKEY.IC.slice(0, 8) },
+      { ...VKEY, IC: 'not-an-array' },
+    ];
+    for (const key of badKeys) {
+      const result = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, key, CONTEXT);
+      expect(result.valid).toBe(false);
+      expect(result.proofValid).toBe(false);
+      expect(result.rejectionReasons).toEqual(['invalid_vkey_shape']);
+    }
+    expect(groth16Verify).not.toHaveBeenCalled();
+  });
+
+  it('pins the verification key by canonical JSON SHA-256 when expectedVkeySha256 is supplied', async () => {
+    groth16Verify.mockResolvedValue(true);
+    const pin = pilotVerificationKeySha256(VKEY);
+    expect(pin).toBe(createHash('sha256').update(canonicalBytes(VKEY)).digest('hex'));
+    expect(pin).toMatch(/^[0-9a-f]{64}$/);
+
+    const pinned = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, expectedVkeySha256: pin });
+    expect(pinned.valid).toBe(true);
+    const upper = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+      ...CONTEXT,
+      expectedVkeySha256: pin.toUpperCase(),
+    });
+    expect(upper.valid).toBe(true);
+    expect(groth16Verify).toHaveBeenCalledTimes(2);
+
+    const otherKey = { ...VKEY, IC: [...VKEY.IC.slice(0, 8), ['9', '9', '1']] };
+    const swapped = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, otherKey, { ...CONTEXT, expectedVkeySha256: pin });
+    expect(swapped).toMatchObject({ valid: false, proofValid: false, rejectionReasons: ['vkey_mismatch'] });
+
+    const notString = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+      ...CONTEXT,
+      expectedVkeySha256: 42 as unknown as string,
+    });
+    expect(notString.rejectionReasons).toEqual(['vkey_mismatch']);
+
+    // A key that cannot be canonically encoded (non-ASCII string) can never match a pin.
+    const unencodable = { ...VKEY, note: 'café' };
+    const unencodableResult = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, unencodable, {
+      ...CONTEXT,
+      expectedVkeySha256: pin,
+    });
+    expect(unencodableResult.rejectionReasons).toEqual(['vkey_mismatch']);
+    expect(groth16Verify).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed when the clock, expected chain id, or expected registry is missing or malformed', async () => {
+    groth16Verify.mockResolvedValue(true);
+    const missingAll = await verifyPilotProof(
+      { pi_a: [] },
+      VALID_SIGNALS,
+      VKEY,
+      {} as unknown as PilotVerifyOptions,
+    );
+    expect(missingAll.valid).toBe(false);
+    expect(missingAll.proofValid).toBe(true);
+    expect(missingAll.rejectionReasons).toEqual(['missing_now', 'missing_expected_chain_id', 'missing_expected_registry']);
+
+    const noOptions = await (verifyPilotProof as (...args: unknown[]) => ReturnType<typeof verifyPilotProof>)(
+      { pi_a: [] },
+      VALID_SIGNALS,
+      VKEY,
+    );
+    expect(noOptions.rejectionReasons).toEqual(['missing_now', 'missing_expected_chain_id', 'missing_expected_registry']);
+
+    const { now: _now, ...withoutNow } = CONTEXT;
+    expect((await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, withoutNow as PilotVerifyOptions)).rejectionReasons)
+      .toEqual(['missing_now']);
+    const { expectedChainId: _chain, ...withoutChain } = CONTEXT;
+    expect((await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, withoutChain as PilotVerifyOptions)).rejectionReasons)
+      .toEqual(['missing_expected_chain_id']);
+    const { expectedRegistry: _registry, ...withoutRegistry } = CONTEXT;
+    expect((await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, withoutRegistry as PilotVerifyOptions)).rejectionReasons)
+      .toEqual(['missing_expected_registry']);
+
+    for (const expectedChainId of [0, -1, 1.5, Number.NaN, '11155111']) {
+      const r = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+        ...CONTEXT,
+        expectedChainId: expectedChainId as number,
+      });
+      expect(r.rejectionReasons).toEqual(['invalid_expected_chain_id']);
+    }
+    for (const expectedRegistry of ['', '0x1111', '1111111111111111111111111111111111111111', 7]) {
+      const r = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+        ...CONTEXT,
+        expectedRegistry: expectedRegistry as string,
+      });
+      expect(r.rejectionReasons).toEqual(['invalid_expected_registry']);
+    }
+    // Mixed-case (EIP-55) registry addresses are accepted.
+    const lettered = [...VALID_SIGNALS];
+    lettered[7] = String(BigInt('0xabcdefabcdefabcdefabcdefabcdefabcdefabcd'));
+    const checksummed = await verifyPilotProof({ pi_a: [] }, lettered, VKEY, {
+      ...CONTEXT,
+      expectedRegistry: '0xABCDEFabcdefABCDEFabcdefABCDEFabcdefABCD',
+    });
+    expect(checksummed.valid).toBe(true);
   });
 
   it('verifies valid proofs and enforces every domain, lifetime, root, and nullifier check', async () => {
     groth16Verify.mockResolvedValue(true);
 
-    const ok = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, {
-      expectedChainId: 11155111,
-      expectedRegistry: '0x1111111111111111111111111111111111111111',
+    const ok = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
+      ...CONTEXT,
       expectedSanctionsRoot: '888888888',
       expectedAuthorizedIssuerRoot: '999999999',
       expectedProjectionCommitment: '12345678901234567890',
-      now: 1760000100,
     });
     expect(ok.valid).toBe(true);
     expect(ok.proofValid).toBe(true);
     expect(ok.rejectionReasons).toEqual([]);
 
-    const mismatch = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, {
+    const nanClock = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: Number.NaN });
+    expect(nanClock.valid).toBe(false);
+    expect(nanClock.rejectionReasons).toEqual(['invalid_now']);
+
+    const mismatch = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, {
       expectedChainId: 1,
       expectedRegistry: '0x2222222222222222222222222222222222222222',
       expectedSanctionsRoot: '1',
@@ -128,14 +259,22 @@ describe('pure-TS pilot-transfer-v3 proof verifier', () => {
       'projection_commitment_mismatch',
     ]);
 
-    const early = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, { protocol: 'groth16' }, { now: 1759999999 });
-    expect(early.rejectionReasons).toContain('proof_not_yet_valid');
+    const early = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: 1759999999 });
+    expect(early.rejectionReasons).toEqual(['proof_not_yet_valid']);
+
+    const justBeforeExpiry = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: 1760000299 });
+    expect(justBeforeExpiry.valid).toBe(true);
+    expect(justBeforeExpiry.rejectionReasons).toEqual([]);
+
+    const atExpiry = await verifyPilotProof({ pi_a: [] }, VALID_SIGNALS, VKEY, { ...CONTEXT, now: 1760000300 });
+    expect(atExpiry.valid).toBe(false);
+    expect(atExpiry.rejectionReasons).toEqual(['proof_expired']);
 
     const badWindowSignals = [...VALID_SIGNALS];
     badWindowSignals[3] = '0';
     badWindowSignals[5] = '1760000999';
     groth16Verify.mockResolvedValue(false);
-    const badAll = await verifyPilotProof({ pi_a: [] }, badWindowSignals, { protocol: 'groth16' });
+    const badAll = await verifyPilotProof({ pi_a: [] }, badWindowSignals, VKEY, CONTEXT);
     expect(badAll.valid).toBe(false);
     expect(badAll.rejectionReasons).toEqual(['groth16_invalid', 'zero_nullifier', 'invalid_proof_window']);
 
@@ -143,11 +282,11 @@ describe('pure-TS pilot-transfer-v3 proof verifier', () => {
     zeroEval[4] = '0';
     zeroEval[5] = '100';
     groth16Verify.mockResolvedValue(true);
-    expect((await verifyPilotProof({}, zeroEval, {})).rejectionReasons).toContain('invalid_proof_window');
+    expect((await verifyPilotProof({}, zeroEval, VKEY, CONTEXT)).rejectionReasons).toContain('invalid_proof_window');
 
     const invertedWindow = [...VALID_SIGNALS];
     invertedWindow[5] = '1760000000';
-    expect((await verifyPilotProof({}, invertedWindow, {})).rejectionReasons).toContain('invalid_proof_window');
+    expect((await verifyPilotProof({}, invertedWindow, VKEY, CONTEXT)).rejectionReasons).toContain('invalid_proof_window');
   });
 });
 
@@ -216,6 +355,31 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
       ...unsignedCp,
       signature: signBody('clearproof/worm-checkpoint/v1', unsignedCp, key.privateKey),
     };
+    const entriesSha256 = createHash('sha256').update(canonicalBytes(entries)).digest('hex');
+    const csvSha256 = createHash('sha256').update(Buffer.from(csv, 'utf8')).digest('hex');
+    const supervisionSummary = {
+      framework: 'FATF-R15-R16-Supervision-2025',
+      chain_verified: true,
+      entry_count: 2,
+      total_ledger_entries: 2,
+      sar_anti_tipping_off_enforced: true,
+      redacted_field_count: 1,
+      first_occurred_at: 1760000010,
+      last_occurred_at: 1760000020,
+    };
+    const packManifest = {
+      schema_version: 'clearproof-supervisor-evidence-pack-v1',
+      tenant_id: tenantId,
+      exported_at: 1760000030,
+      key_id: unsignedCp.key_id,
+      from_sequence: 1,
+      to_sequence: 2,
+      entry_count: 2,
+      head_hash: e2Hash,
+      entries_sha256: entriesSha256,
+      csv_sha256: csvSha256,
+      supervision_summary: supervisionSummary,
+    };
     const pack = {
       schema_version: 'clearproof-supervisor-evidence-pack-v1',
       tenant_id: tenantId,
@@ -224,9 +388,11 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
       entries,
       csv,
       checksums: {
-        entries_sha256: createHash('sha256').update(canonicalBytes(entries)).digest('hex'),
-        csv_sha256: createHash('sha256').update(Buffer.from(csv, 'utf8')).digest('hex'),
+        entries_sha256: entriesSha256,
+        csv_sha256: csvSha256,
       },
+      supervision_summary: supervisionSummary,
+      pack_signature: signBody('clearproof/supervisor-pack/v1', packManifest, key.privateKey),
     };
     return { key, pack };
   }
@@ -266,6 +432,39 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
     (nonCanonical.entries[0].metadata as Record<string, unknown>).bad = 1.5;
     expect(verifySupervisorPackOffline(nonCanonical, key.publicKeyHex).reasons).toContain('entries_checksum_mismatch');
 
+    // Tampering a redacted entry + recomputing unsigned checksums must fail pack_signature
+    const forgedRedacted = structuredClone(pack);
+    forgedRedacted.entries[1].actor_id = 'forged-actor';
+    forgedRedacted.entries[1].event_type = 'forged_event';
+    forgedRedacted.checksums.entries_sha256 = createHash('sha256')
+      .update(canonicalBytes(forgedRedacted.entries))
+      .digest('hex');
+    const forgedRes = verifySupervisorPackOffline(forgedRedacted, key.publicKeyHex);
+    expect(forgedRes.valid).toBe(false);
+    expect(forgedRes.reasons).toEqual(['invalid_pack_signature']);
+
+    // Tampering supervision_summary or CSV + recomputing csv_sha256 must fail pack_signature
+    const forgedCsv = structuredClone(pack);
+    forgedCsv.csv += '99,fake,fake,fake,fake,1,abc\n';
+    forgedCsv.checksums.csv_sha256 = createHash('sha256').update(Buffer.from(forgedCsv.csv, 'utf8')).digest('hex');
+    expect(verifySupervisorPackOffline(forgedCsv, key.publicKeyHex)).toEqual({
+      valid: false,
+      reasons: ['invalid_pack_signature'],
+    });
+    const forgedSummary = structuredClone(pack);
+    forgedSummary.supervision_summary.redacted_field_count = 0;
+    expect(verifySupervisorPackOffline(forgedSummary, key.publicKeyHex)).toEqual({
+      valid: false,
+      reasons: ['invalid_pack_signature'],
+    });
+    // Non-canonical supervision_summary value triggers canonicalBytes catch path
+    const nonCanonicalSummary = structuredClone(pack);
+    (nonCanonicalSummary.supervision_summary as Record<string, unknown>).bad = 1.5;
+    expect(verifySupervisorPackOffline(nonCanonicalSummary, key.publicKeyHex)).toEqual({
+      valid: false,
+      reasons: ['invalid_pack_signature'],
+    });
+
     // CSV tamper + SAR leakage + wrong tenant + wrong key
     const multiBad = structuredClone(pack);
     multiBad.csv += 'tampered\n';
@@ -303,6 +502,47 @@ describe('pure-TS offline WORM checkpoint and supervisor pack verifier', () => {
     headMismatch.entries[1].entry_hash = 'f'.repeat(64);
     expect(verifySupervisorPackOffline(headMismatch, key.publicKeyHex).reasons).toContain('head_hash_mismatch');
   });
+
+  it('rejects truncated or fabricated chains whose length differs from the signed checkpoint', () => {
+    const { key, pack } = buildValidPack();
+
+    // Truncation: drop the final entry and recompute the (unsigned) checksums.
+    const truncated = structuredClone(pack);
+    truncated.entries = truncated.entries.slice(0, 1);
+    truncated.checksums.entries_sha256 = createHash('sha256').update(canonicalBytes(truncated.entries)).digest('hex');
+    const truncatedRes = verifySupervisorPackOffline(truncated, key.publicKeyHex);
+    expect(truncatedRes.valid).toBe(false);
+    expect(truncatedRes.reasons).toEqual(expect.arrayContaining(['checkpoint_range_mismatch', 'head_hash_mismatch']));
+
+    // Fabrication: a self-consistent one-entry chain from genesis, paired with a genuine checkpoint.
+    const fakeHash = computeWormEntryHash({
+      tenant_id: pack.tenant_id,
+      sequence: 1,
+      prev_hash: GENESIS_WORM_HASH,
+      event_type: 'proof_issued',
+      actor_id: 'forger',
+      transfer_ref: 'tx-fake',
+      occurred_at: 1760000011,
+      metadata: {},
+    });
+    const fabricated = structuredClone(pack);
+    fabricated.entries = [
+      {
+        sequence: 1,
+        entry_id: 'fake-1',
+        prev_hash: GENESIS_WORM_HASH,
+        entry_hash: fakeHash,
+        event_type: 'proof_issued',
+        actor_id: 'forger',
+        transfer_ref: 'tx-fake',
+        occurred_at: 1760000011,
+        metadata: {},
+        metadata_redacted: false,
+      },
+    ];
+    fabricated.checksums.entries_sha256 = createHash('sha256').update(canonicalBytes(fabricated.entries)).digest('hex');
+    expect(verifySupervisorPackOffline(fabricated, key.publicKeyHex).valid).toBe(false);
+  });
 });
 
 describe('pure-TS offline TRP-v3 bilateral request and response verifiers', () => {
@@ -335,6 +575,14 @@ describe('pure-TS offline TRP-v3 bilateral request and response verifiers', () =
         now: 1760000100,
       }),
     ).toEqual({ valid: true, reasons: [] });
+
+    // A malformed clock (e.g. Number('abc') from a CLI flag) must fail closed, not skip the check.
+    for (const badNow of [Number.NaN, 1.5, -1]) {
+      expect(verifyBilateralRequestOffline(signedReq, sender.publicKeyHex, { now: badNow })).toEqual({
+        valid: false,
+        reasons: ['invalid_now'],
+      });
+    }
 
     expect(verifyBilateralRequestOffline(null, sender.publicKeyHex)).toEqual({ valid: false, reasons: ['invalid_schema'] });
     expect(
@@ -386,6 +634,11 @@ describe('pure-TS offline TRP-v3 bilateral request and response verifiers', () =
         now: 1760000105,
       }),
     ).toEqual({ valid: true, reasons: [] });
+
+    expect(verifyBilateralResponseOffline(signedRes, responder.publicKeyHex, { now: Number.NaN })).toEqual({
+      valid: false,
+      reasons: ['invalid_now'],
+    });
 
     expect(verifyBilateralResponseOffline(null, responder.publicKeyHex)).toEqual({ valid: false, reasons: ['invalid_schema'] });
     expect(

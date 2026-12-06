@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
+from eth_account import Account
 from fastapi import Depends, FastAPI
 
 from src.api.middleware import auth as middleware
@@ -19,6 +20,8 @@ async def client(monkeypatch):
     routes._nonce_limiter._requests.clear()
     monkeypatch.setattr(middleware, "AUTH_MODE", "siwe")
     monkeypatch.setenv("SIWE_DOMAIN", "wallet.example")
+    # Allowlist the deterministic signing account used by tests.unit.test_siwe_auth.signed().
+    monkeypatch.setenv("SIWE_ALLOWED_ADDRESSES", Account.from_key(b"\x11" * 32).address.lower())
     app = FastAPI()
     app.include_router(routes.router)
 

@@ -5,7 +5,7 @@ TypeScript SDK for Clearproof. Nothing in it is audited, and no production provi
 | Part | Functions | What they do |
 | --- | --- | --- |
 | Current pilot API clients (`pilot-transfer-v3`, 8 public signals) | `inspectCurrentProof`, `authorizeCurrentProof`, `createObservation`, `readObservation`, `listObservations`, `reportObservationCohort`, `requestPilotApi`, `requestReport`, `reportEndpoint`, `resolveReportPath`, `PILOT_AND_WALLET_ROUTES`, `GET_PILOT_AND_WALLET_ROUTES`, plus 25 typed control-plane wrappers (`upsertTrustProfile`, `activatePolicy`, `listProofJobs`, `sendBilateralEvidence`, `probeBilateralPeer`, `exportSupervisorPack`, `exportEvidenceBundle`, `publishQuorumRoots`, `getQuorumRootStatus`, `rescreenSanctionsDelta`, `createTenantApiKey`, `getPilotReadiness`, …) | HTTP clients covering all 50 authenticated `/pilot/*` and `/wallet/ownership/*` endpoints for an operator-run Clearproof API. They check response schemas, profiles and digests; the selected API is the trust boundary. |
-| Offline pure-TypeScript verifiers (`pilot-transfer-v3`, WORM packs, TRP-v3, N-of-M root quorum) | `parsePilotPublicSignals`, `verifyPilotProof`, `verifyWormCheckpointOffline`, `verifySupervisorPackOffline`, `verifyBilateralRequestOffline`, `verifyBilateralResponseOffline`, `verifyRootQuorumOffline`, `reconcileRootQuorumOffline`, `computeWormEntryHash`, `containsForbiddenSupervisorKeys`, `wormCheckpointKeyId`, `bilateralKeyId`, `rootKeyId` | Standalone Node/TypeScript verification with zero Python runtime required: `pilot-transfer-v3` Groth16 pairing + signal/domain/lifetime checks, FATF supervisor evidence pack verification (checksums, BSA § 5318(g)(2) SAR anti-tipping-off redaction, hash chain, Ed25519 checkpoint), signed TRP-v3 bilateral request/response verification, and N-of-M root quorum verification & disagreement halt reconciliation. |
+| Offline pure-TypeScript verifiers (`pilot-transfer-v3`, WORM packs, TRP-v3, N-of-M root quorum) | `parsePilotPublicSignals`, `verifyPilotProof`, `pilotVerificationKeySha256`, `verifyWormCheckpointOffline`, `verifySupervisorPackOffline`, `verifyBilateralRequestOffline`, `verifyBilateralResponseOffline`, `verifyRootQuorumOffline`, `reconcileRootQuorumOffline`, `computeWormEntryHash`, `containsForbiddenSupervisorKeys`, `wormCheckpointKeyId`, `bilateralKeyId`, `rootKeyId` | Standalone Node/TypeScript verification with zero Python runtime required: `pilot-transfer-v3` Groth16 pairing + signal/domain/lifetime checks, FATF supervisor evidence pack verification (checksums, BSA § 5318(g)(2) SAR anti-tipping-off redaction, hash chain, Ed25519 checkpoint), signed TRP-v3 bilateral request/response verification, and N-of-M root quorum verification & disagreement halt reconciliation. |
 | Legacy demo profile (16 public signals) | `generateProof`, `verifyProof` | Local Groth16 proving and verification with snarkjs, using artifacts the caller supplies. Not the current profile. |
 | Helpers | `DiscoveryClient`, `discoverVASP`, `canonicalBytes`, `recordDigest`, `parseCaip19Asset`, `isNativeEvmAsset`, `assetChainId`, `assetContractBigInt`, `NATIVE_EVM_ASSET_SENTINEL`, `walletOwnershipSigningMessage`, `siweWalletOwnershipMessage`, field and threshold helpers | Counterparty discovery, canonical encoding, EVM CAIP-19 ERC-20 + native `slip44:60` asset parsing, and wallet-ownership message text. |
 
@@ -25,12 +25,41 @@ authorization; PostgreSQL behind that API decides. See
 for server setup, request format, CLI usage and real-proof integration validation.
 Available from npm 0.5.0 and later.
 
+## Offline `pilot-transfer-v3` proof verification
+
+`verifyPilotProof(proof, publicSignals, verificationKey, options)` fails closed.
+`options.now`, `options.expectedChainId` and `options.expectedRegistry` are
+required; a missing value yields `valid: false` with `missing_now`,
+`missing_expected_chain_id` or `missing_expected_registry` (the domain signals
+have no in-circuit constraint, so skipping them would accept cross-chain or
+cross-registry replays). The verification key must be a snarkjs Groth16 key on
+`bn128` with `nPublic: 8` and 9 `IC` points, otherwise `invalid_vkey_shape`.
+Pin the trusted key with `expectedVkeySha256` (recommended): the SHA-256 of the
+key's canonical JSON, computed with `pilotVerificationKeySha256(trustedKey)`. A
+different key is rejected with `vkey_mismatch` before the pairing check. This
+digest covers the parsed key, not the raw bytes of the key file.
+
+```ts
+import { pilotVerificationKeySha256, verifyPilotProof } from '@clearproof/proof';
+
+const result = await verifyPilotProof(proof, publicSignals, vkey, {
+  now: Math.floor(Date.now() / 1000),
+  expectedChainId: 11155111,
+  expectedRegistry: '0x…', // PilotCurrentRegistry address
+  expectedVkeySha256: TRUSTED_VKEY_SHA256, // pilotVerificationKeySha256(trustedVkey), retained out of band
+});
+```
+
 ## Wallet-ownership signing text
 
 `walletOwnershipSigningMessage(challenge, expected)` validates a challenge against
 context you retained independently and returns the exact text to sign: the
 EIP-4361 (SIWE) message for `clearproof-wallet-challenge-v2` challenges, or the
-canonical v1 text. `siweWalletOwnershipMessage(challenge)` renders the v2 message
+canonical v1 text. For v2 challenges `expected.siweDomain` is required and must
+equal the challenge's `siwe_domain`; `siwe_resource` must equal
+`expected.siweResource` (default `urn:clearproof:credential:<credential_nonce>`);
+control characters and U+2028/U+2029 are rejected in both fields.
+`siweWalletOwnershipMessage(challenge)` renders the v2 message
 without validating context or time, for example to reproduce the signed text of
 a retained, expired challenge; do not use it to decide what to sign. The types
 `WalletOwnershipChallenge`, `WalletOwnershipChallengeV2` and

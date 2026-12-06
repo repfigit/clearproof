@@ -164,3 +164,97 @@ def test_cli_entry_verifies_isolated_artifact(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_path(builder.__file__, run_name="__main__")
     assert exit_info.value.code == 0
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "0x7F19720A857F834696350e8484600F000000000",  # 39 hex digits (the old Garantex typo)
+        "0x" + "ab" * 20 + "c",  # 41 hex digits
+        "0x" + "ab" * 21,  # 42 hex digits
+        "0x" + "zz" * 20,
+        "",
+    ],
+)
+def test_normalize_address_rejects_instead_of_padding_or_truncating(token):
+    with pytest.raises(ValueError):
+        legacy.normalize_address(token)
+    assert legacy._looks_like_eth_address(token) is False
+
+
+def test_hardcoded_lists_contain_only_well_formed_addresses():
+    from src.registry import sanctions_list
+
+    for address in [*legacy.KNOWN_OFAC_ADDRESSES, *sanctions_list.KNOWN_SANCTIONED_ADDRESSES]:
+        assert legacy.normalize_address(address) == address.lower()
+
+
+async def test_fetch_aborts_without_writing_when_a_feed_fails(tmp_path, monkeypatch, capsys):
+    async def ok(client):
+        return [B], {"fetched": True, "error": None}
+
+    async def broken(client):
+        return [], {"fetched": False, "error": "timeout"}
+
+    monkeypatch.setattr(legacy, "fetch_ofac_sdn_xml", ok)
+    monkeypatch.setattr(legacy, "fetch_ofac_consolidated_xml", broken)
+    monkeypatch.setattr(legacy, "fetch_eu_sanctions_xml", ok)
+    output = tmp_path / "pilot.json"
+    assert await builder.main(["--fetch", "--output", str(output)]) == 1
+    assert not output.exists()
+    assert "ofac_consolidated_xml" in capsys.readouterr().err
+
+
+async def test_legacy_input_with_failed_source_is_refused(tmp_path, capsys):
+    source = legacy_artifact(
+        tmp_path / "legacy.json", [A, B], sources={"eu_sanctions_xml": {"fetched": True, "error": "bad gateway"}}
+    )
+    output = tmp_path / "pilot.json"
+    assert await builder.main(["--input", str(source), "--output", str(output)]) == 1
+    assert not output.exists()
+    assert "eu_sanctions_xml" in capsys.readouterr().err
+
+
+async def test_large_drop_is_refused_unless_explicitly_allowed(tmp_path, capsys):
+    many = ["0x" + f"{i:040x}" for i in range(1, 11)]
+    output = tmp_path / "pilot.json"
+    assert (
+        await builder.main(["--input", str(legacy_artifact(tmp_path / "full.json", many)), "--output", str(output)])
+        == 0
+    )
+    before = output.read_text()
+    capsys.readouterr()
+
+    shrunk = legacy_artifact(tmp_path / "shrunk.json", many[:4])
+    assert await builder.main(["--input", str(shrunk), "--output", str(output)]) == 1
+    captured = capsys.readouterr()
+    assert "dropped more than 50%" in captured.err
+    assert "removed 6" in captured.out
+    assert output.read_text() == before
+
+    assert await builder.main(["--input", str(shrunk), "--output", str(output), "--allow-large-drop"]) == 0
+    assert json.loads(output.read_text())["address_count"] == 4
+
+
+@pytest.mark.parametrize(
+    "provenance,expected",
+    [
+        ({}, []),
+        ({"sources": None}, []),
+        ({"sources": ["ofac"]}, ["<malformed sources>"]),
+        ({"sources": {"ofac": "ok", "eu": {"fetched": True}}}, ["ofac"]),
+        ({"sources": {"b": {"error": "timeout"}, "a": {"fetched": False}}}, ["a", "b"]),
+    ],
+)
+def test_failed_sources_flags_errors_unfetched_and_malformed_metadata(provenance, expected):
+    assert builder.failed_sources(provenance) == expected
+
+
+@pytest.mark.parametrize("previous", [[], {"sorted_addresses": "0x1"}, {}])
+async def test_unusable_previous_artifact_refuses_instead_of_skipping_the_drop_check(tmp_path, capsys, previous):
+    output = tmp_path / "pilot.json"
+    output.write_text(json.dumps(previous))
+    source = legacy_artifact(tmp_path / "legacy.json", ["0x" + "1" * 40])
+    assert await builder.main(["--input", str(source), "--output", str(output)]) == 1
+    assert "no sorted_addresses list" in capsys.readouterr().err
+    assert json.loads(output.read_text()) == previous
