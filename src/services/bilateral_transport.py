@@ -256,7 +256,7 @@ class BilateralTransportService:
                     follow_redirects=False,
                     timeout=self.config.timeout_seconds,
                 ) as client:
-                    async with client.stream(
+                    stream_ctx = client.stream(
                         "POST",
                         peer.endpoint,
                         content=signed_req.canonical_bytes(),
@@ -265,7 +265,8 @@ class BilateralTransportService:
                             "Accept": "application/json",
                             "Accept-Encoding": "identity",
                         },
-                    ) as http_response:
+                    )
+                    async with stream_ctx as http_response:
                         if http_response.status_code != 200:
                             raise BilateralTransportError(
                                 f"Bilateral counterparty rejected delivery with HTTP {http_response.status_code}"

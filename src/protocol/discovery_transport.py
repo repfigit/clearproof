@@ -164,12 +164,13 @@ async def fetch_document(
                 max_connections=1,
                 max_keepalive_connections=0,
             ) as pool:
-                async with pool.stream(
+                stream_ctx = pool.stream(
                     "GET",
                     target.url,
                     headers={"Accept": "application/json", "Accept-Encoding": "identity"},
                     extensions={"timeout": dict.fromkeys(("connect", "read", "write", "pool"), timeout)},
-                ) as response:
+                )
+                async with stream_ctx as response:
                     body = await _discovery_response_body(response)
 
         def reject_constant(value):
