@@ -211,6 +211,7 @@ class ProofAuthorizationService(ProofInspectionService):
                 decision_signer.authority.not_after,
                 credential.expires_at,
                 self._inputs["transfer"].expires_at,
+                self._inputs["transfer"].created_at + self._context.max_transfer_age_seconds + 1,
                 recipient_authority.not_after,
                 policy.effective_until,
                 *(source.valid_until for source in policy.sources),
