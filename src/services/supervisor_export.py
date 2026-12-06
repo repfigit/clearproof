@@ -14,7 +14,6 @@ from pydantic import Field
 
 from src.auth.principal import Principal
 from src.protocol.canonical import canonical_bytes
-from src.protocol.discovery_profile import parse_target
 from src.protocol.transfer import Record
 from src.registry.poseidon import BN254_SCALAR_FIELD
 from src.storage.database import Database
@@ -139,25 +138,15 @@ SYSTEM_TRUSTED_DIGEST_REF_EVENTS = frozenset(SYSTEM_EVENT_EXPORT_METADATA_KEYS) 
     "root_quorum_disagreement_halt",
 }
 
-# Strict structured allowlist for caller-authored and legacy entries: only typed hashes, DIDs,
-# enums, and positive integer revisions survive; nested containers and arbitrary text are stripped.
-CALLER_EXPORT_METADATA_KEYS = frozenset(
-    {
-        "delegated_by",
-        "event_id",
-        "issuer_did",
-        "outcome",
-        "policy_digest",
-        "recipient_key_id",
-        "revision",
-    }
-)
+# Strict structured allowlist for caller-authored and legacy entries: only closed-set
+# enums and positive integer revisions survive; caller-supplied hex strings, digests,
+# DIDs, identifiers, nested containers, and arbitrary text are stripped.
+CALLER_EXPORT_METADATA_KEYS = frozenset({"outcome", "revision"})
 ALLOWED_EXPORT_METADATA_KEYS = SYSTEM_EXPORT_METADATA_KEYS
 
 SAFE_TRANSFER_REF_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
 SYSTEM_QUORUM_SCOPE_REF_RE = re.compile(r"^(issuance-root|issuer-root|sanctions-root):[1-9][0-9]{0,18}$")
 HEX32_RE = re.compile(r"^[0-9a-f]{64}$")
-OPAQUE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SCALAR_RE = re.compile(r"^(0|[1-9][0-9]{0,77})$")
 ALLOWED_OUTCOME_VALUES = frozenset(
     {"ALLOW", "DENY", "INDETERMINATE", "accepted", "rejected", "information-requested", "pending", "timeout"}
@@ -183,15 +172,6 @@ ALLOWED_REVOCATION_REASON_CODES = frozenset(
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
-def _is_canonical_did_web(value: Any) -> bool:
-    if not isinstance(value, str) or not value.startswith("did:web:"):
-        return False
-    try:
-        return parse_target(value).did == value
-    except Exception:
-        return False
-
-
 def _is_bn254_scalar(value: Any) -> bool:
     return isinstance(value, str) and bool(SCALAR_RE.fullmatch(value)) and int(value) < BN254_SCALAR_FIELD
 
@@ -199,12 +179,6 @@ def _is_bn254_scalar(value: Any) -> bool:
 def _is_safe_caller_metadata_value(key: str, value: Any) -> bool:
     if key == "outcome":
         return isinstance(value, str) and value in ALLOWED_OUTCOME_VALUES
-    if key in ("policy_digest", "recipient_key_id", "event_id"):
-        return isinstance(value, str) and bool(HEX32_RE.fullmatch(value))
-    if key == "issuer_did":
-        return _is_canonical_did_web(value)
-    if key == "delegated_by":
-        return isinstance(value, str) and bool(OPAQUE_ID_RE.fullmatch(value))
     return type(value) is int and 1 <= value < 2**53
 
 

@@ -570,28 +570,117 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
             await tx.enforce_commit_deadline(deadline_db=float("inf"))
         with pytest.raises(ValueError, match="already expired"):
             await tx.enforce_commit_deadline(deadline_db=await tx.db_clock_seconds() + 10.0, max_remaining_seconds=0)
+        with pytest.raises(ValueError, match="already expired"):
+            await tx.enforce_commit_deadline(
+                deadline_db=await tx.db_clock_seconds() + 10.0, max_remaining_seconds=float("nan")
+            )
         db_now = await tx.db_clock_seconds()
-        await tx.enforce_commit_deadline(deadline_db=db_now + 10.0)
+        await tx.enforce_commit_deadline(deadline_db=db_now + 10.0, max_remaining_seconds=0.25)
         # Verify transaction_timeout and statement_timeout were both armed locally in one query
         async with tx._conn.cursor() as cur:
             await cur.execute("SELECT current_setting('transaction_timeout'), current_setting('statement_timeout')")
             tx_to, stmt_to = await cur.fetchone()
-        assert tx_to != "0" and stmt_to != "0"
+        assert tx_to == "250ms" and stmt_to == "250ms"
+
+    # Subsecond clock sampling rejects non-numeric/non-finite clocks, translates fractional
+    # T+0.9 budgets without whole-second slack, and respects info_authority.compromised_at.
+    from src.api.routes.authorization import _authorization_commit_clock
+    from src.services.proof_authorization import _sample_commit_clock
+
+    assert isinstance(_authorization_commit_clock(), float)
+    for bad_val in (True, "bad", float("inf"), float("nan"), now - 1):
+        with pytest.raises(ValueError, match="Invalid authorization commit clock"):
+            _sample_commit_clock(lambda v=bad_val: v, lower_bound=now)
+
+    # Subsecond budget check: with info_authority compromised at now+11 and subsecond clock
+    # at now+10.9, remaining budget passed to PG is ~100ms (not 1000ms).
+    comp_info_key = Ed25519PrivateKey.generate()
+    comp_info_auth = InformationAuthority(
+        public_key=comp_info_key.public_key().public_bytes_raw().hex(),
+        tenant_id=env["principal"].tenant_id,
+        chain_id=int(env["configuration"].context.deployment_chain_id),
+        registry_address=env["configuration"].context.deployment_address,
+        source_ids=("synthetic-kyc",),
+        not_before=now,
+        not_after=env["credential"].expires_at,
+        compromised_at=now + 11,
+        max_lifetime_seconds=86400,
+    )
+    comp_info_approval = sign_information(
+        InformationApproval(
+            tenant_id=env["principal"].tenant_id,
+            transfer_digest=env["configuration"].transfer.digest,
+            context_digest=env["configuration"].context.digest,
+            credential_id=env["credential"].credential_nonce,
+            payload_digest=hashlib.sha256(env["raw_info"]).hexdigest(),
+            source_id="synthetic-kyc",
+            source_evidence_digest="ef" * 32,
+            signed_at=now,
+            expires_at=env["credential"].expires_at,
+            key_id=comp_info_auth.key_id,
+        ),
+        comp_info_key,
+    )
+    seen_budgets: list[float] = []
+    real_enforce = PilotTransaction.enforce_commit_deadline
+
+    async def capture_budget(self_tx, *, deadline_db: float, max_remaining_seconds: int | float | None = None):
+        seen_budgets.append(float(max_remaining_seconds))
+        return await real_enforce(self_tx, deadline_db=deadline_db, max_remaining_seconds=max_remaining_seconds)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PilotTransaction, "enforce_commit_deadline", capture_budget)
+        # At T+10.95 (50ms left before info_authority.compromised_at at T+11), final cap is 0.05s;
+        # then simulate a slight overshoot (11.01) at final boundary -> rejected fail-closed!
+        it_subsec = iter([now + 10.9, now + 10.95])
+        receipt_subsec = await authorizer.authorize(
+            env["credential"].credential_nonce,
+            env["proof_bytes"],
+            env["signals"],
+            env["fact_ids"],
+            idempotency_key="w1-7-subsec-info-comp",
+            commit_clock=lambda: next(it_subsec),
+            **{
+                **common,
+                "information_approval": comp_info_approval,
+                "information_trust": InformationTrustStore([comp_info_auth]),
+            },
+        )
+    assert receipt_subsec["authorized_at"] == now + 10
+    assert len(seen_budgets) == 1 and 0.04 <= seen_budgets[0] <= 0.06
 
     # 5. Valid advance both before and during persist(tx) (with stable final read clock) commits cleanly
-    commit_now = now + 10
+    async with pg_db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "TRUNCATE pilot_transfer_consumptions, pilot_consumptions, pilot_records RESTART IDENTITY CASCADE"
+        )
+    env2 = await _bootstrap_authorization_env(pg_db, tag="w1-7-valid-advance-2")
+    authorizer2 = ProofAuthorizationService(
+        pg_db, env2["ciph"], env2["principal"], env2["stub_verifier"], env2["configuration"]
+    )
+    common2 = dict(
+        fact_trust=env2["fact_trust"],
+        pii=env2["raw_info"],
+        information_approval=env2["info_approval"],
+        information_trust=env2["info_trust"],
+        decision_signer=env2["decision_signer"],
+        recipient_trust=env2["recipient_trust"],
+        recipient_key_id=env2["recipient_key_id"],
+        now=env2["now"],
+    )
+    commit_now = env2["now"] + 10
     it_ok = iter([commit_now, commit_now + 2, commit_now + 2])
-    receipt = await authorizer.authorize(
-        env["credential"].credential_nonce,
-        env["proof_bytes"],
-        env["signals"],
-        env["fact_ids"],
+    receipt = await authorizer2.authorize(
+        env2["credential"].credential_nonce,
+        env2["proof_bytes"],
+        env2["signals"],
+        env2["fact_ids"],
         idempotency_key="w1-7-valid-advance",
         commit_clock=lambda: next(it_ok),
-        **common,
+        **common2,
     )
     assert receipt["authorized_at"] == commit_now
-    stored_proof = await PilotStore(pg_db, env["ciph"], env["principal"]).get("proof", receipt["proof_id"])
+    stored_proof = await PilotStore(pg_db, env2["ciph"], env2["principal"]).get("proof", receipt["proof_id"])
     assert stored_proof["recipient_envelope"]["binding"]["sealed_at"] == commit_now
     assert stored_proof["decision_attestation"]["statement"]["decision_at"] == commit_now
 

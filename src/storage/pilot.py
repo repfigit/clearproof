@@ -199,12 +199,19 @@ class PilotTransaction:
             row = await cur.fetchone()
         return float(row[0])
 
-    async def enforce_commit_deadline(self, *, deadline_db: float, max_remaining_seconds: int | None = None) -> None:
+    async def enforce_commit_deadline(
+        self, *, deadline_db: float, max_remaining_seconds: int | float | None = None
+    ) -> None:
         """Atomically assert remaining budget on PG ``clock_timestamp()`` and arm ``transaction_timeout``."""
         self._check_open()
         if not isinstance(deadline_db, (int, float)) or isinstance(deadline_db, bool) or not math.isfinite(deadline_db):
             raise ValueError("Commit deadline must be a finite epoch timestamp")
-        if max_remaining_seconds is not None and (type(max_remaining_seconds) is not int or max_remaining_seconds < 1):
+        if max_remaining_seconds is not None and (
+            not isinstance(max_remaining_seconds, (int, float))
+            or isinstance(max_remaining_seconds, bool)
+            or not math.isfinite(max_remaining_seconds)
+            or max_remaining_seconds <= 0.0
+        ):
             raise ValueError("Commit deadline already expired")
         cap = float(max_remaining_seconds) if max_remaining_seconds is not None else None
         async with self._conn.cursor() as cur:

@@ -98,6 +98,6 @@ async def test_pg_worm_audit_trigger_and_supervisor_pack(pg_db):
     pack = await SupervisorExportService(pg_db, ciph, principal_a).export_pack(signer, exported_at=1788650030)
     assert verify_supervisor_pack(pack, signer.public_key()) == {"valid": True, "reasons": []}
     assert pack["supervision_summary"]["entry_count"] == 3
-    assert pack["supervision_summary"]["redacted_field_count"] == 5
+    assert pack["supervision_summary"]["redacted_field_count"] == 6
     assert "DO-NOT-EXPORT" not in json.dumps(pack)
     assert "sar_review_flag" not in json.dumps(pack)

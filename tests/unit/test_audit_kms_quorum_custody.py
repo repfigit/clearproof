@@ -233,10 +233,10 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
             "outcome": "ALLOW",
             "a": 1,
             "sar_filed": True,
-            "policy_digest": [{"originator_name": "Alice", "revision": 2}],
+            "revision": [{"originator_name": "Alice", "revision": 2}],
         }
     )
-    assert count == 3 and cleaned == {"outcome": "ALLOW", "policy_digest": [{"revision": 2}]}
+    assert count == 3 and cleaned == {"outcome": "ALLOW", "revision": [{"revision": 2}]}
     assert _contains_forbidden_keys([{"sar_review_flag": True}]) is True
     assert _contains_forbidden_keys({"ok": [1, "x"]}) is False
 

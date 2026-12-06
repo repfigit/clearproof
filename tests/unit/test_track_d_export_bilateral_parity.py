@@ -89,43 +89,36 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         req = WormAuditAppendRequest(event_type="external_review_note", transfer_ref=ok_ref, occurred_at=1000)
         assert req.transfer_ref == ok_ref
 
-    # W1-#5: redact_sar_metadata strict caller schema strips unknown keys, invalid types, nested containers & bad DIDs
+    # W1-#5: redact_sar_metadata strict caller schema strips unknown keys, caller-supplied hex IDs/DIDs,
+    # invalid types, and nested containers; only closed-set outcome enums and positive integer revisions survive.
     cleaned_caller, removed_caller = redact_sar_metadata(
         {
             "outcome": "ALLOW",
             "policy_digest": "a" * 64,
+            "event_id": "b" * 64,
             "issuer_did": "did:web:issuer.example",
             "delegated_by": "admin-1",
             "revision": 2,
             "reason": "SAR filed for Alice Smith",
             "sar_case_id": "SAR-2026-001",
             "customer_ssn": "123-45-6789",
-            "credential_id": "not-hex",
-            "event_id": {"nested": "sneaky"},
+            "credential_id": "c" * 64,
+            "recipient_key_id": {"nested": "sneaky"},
         },
         allowed_keys=CALLER_EXPORT_METADATA_KEYS,
         strict_caller_schema=True,
     )
     assert cleaned_caller == {
         "outcome": "ALLOW",
-        "policy_digest": "a" * 64,
-        "issuer_did": "did:web:issuer.example",
-        "delegated_by": "admin-1",
         "revision": 2,
     }
-    assert removed_caller == 5
+    assert removed_caller == 9
     bad_caller, bad_removed = redact_sar_metadata(
-        {"outcome": "free-text-sar", "issuer_did": "did:web:localhost", "revision": True},
+        {"outcome": "free-text-sar", "revision": True},
         allowed_keys=CALLER_EXPORT_METADATA_KEYS,
         strict_caller_schema=True,
     )
-    assert bad_caller == {} and bad_removed == 3
-    bad_did_non_str, bad_did_removed = redact_sar_metadata(
-        {"issuer_did": 123},
-        allowed_keys=CALLER_EXPORT_METADATA_KEYS,
-        strict_caller_schema=True,
-    )
-    assert bad_did_non_str == {} and bad_did_removed == 1
+    assert bad_caller == {} and bad_removed == 2
     sys_clean, sys_removed = redact_sar_metadata(
         {"kind": "sanctions-root", "conflicting_roots": ["123", "not-a-scalar"], "delegated_by": {"nested": 1}},
         allowed_keys=SYSTEM_EXPORT_METADATA_KEYS,
@@ -248,6 +241,7 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
                 "sar_case_id": "SAR-SECRET-99",
                 "reason": "must-strip-on-caller",
                 "policy_digest": "not-a-hex-digest",
+                "event_id": "9" * 64,
             },
         )
     )
@@ -339,7 +333,7 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
     assert pack["entries"][7]["transfer_ref"] == f"ref:{legacy_entry_id[:16]}"
     assert pack["entries"][7]["metadata"] == {"outcome": "ALLOW"}
     assert pack["entries"][7]["metadata_redacted"] is True
-    assert pack["supervision_summary"]["redacted_field_count"] == 11
+    assert pack["supervision_summary"]["redacted_field_count"] == 12
 
     dumped = json.dumps(pack)
     for secret in (
@@ -347,6 +341,7 @@ async def test_w1_5_and_w1_6_allowlist_export_transfer_ref_and_csv_neutralizatio
         "f" * 64,
         "e" * 64,
         "d" * 64,
+        "9" * 64,
         "alice-smith-wire-42",
         "SAR-SECRET-99",
         "must-strip-on-caller",

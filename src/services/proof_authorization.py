@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import math
 import time
 from collections.abc import Callable
 
@@ -22,6 +23,20 @@ class AuthorizationRejected(ValueError):
     """Current verified evidence did not yield ALLOW; nothing was retained."""
 
 
+def _sample_commit_clock(clock: Callable[[], int | float], *, lower_bound: int) -> tuple[int, float]:
+    """Read an integer or subsecond float epoch clock and return ``(floor_epoch_int, exact_float)``."""
+    raw = clock()
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError("Invalid authorization commit clock")
+    exact = float(raw)
+    if not math.isfinite(exact):
+        raise ValueError("Invalid authorization commit clock")
+    floored = int(math.floor(exact))
+    if not lower_bound <= floored < 2**53:
+        raise ValueError("Invalid authorization commit clock")
+    return floored, exact
+
+
 class ProofAuthorizationService(ProofInspectionService):
     async def authorize(
         self,
@@ -39,7 +54,7 @@ class ProofAuthorizationService(ProofInspectionService):
         recipient_key_id: str,
         idempotency_key: str,
         now: int,
-        commit_clock: Callable[[], int] | None = None,
+        commit_clock: Callable[[], int | float] | None = None,
     ) -> dict:
         """Consume once after current inspection and ALLOW in the same transaction.
 
@@ -53,10 +68,10 @@ class ProofAuthorizationService(ProofInspectionService):
         if type(now) is not int or not 0 <= now < 2**53:
             raise ValueError("Invalid authorization clock")
         started_monotonic = time.monotonic()
-        effective_commit_clock: Callable[[], int] = (
+        effective_commit_clock: Callable[[], int | float] = (
             commit_clock
             if commit_clock is not None
-            else (lambda: now + int(max(0.0, time.monotonic() - started_monotonic)))
+            else (lambda: float(now) + max(0.0, time.monotonic() - started_monotonic))
         )
         if type(pii) is not bytes or not 1 <= len(pii) <= MAX_PAYLOAD_BYTES:
             raise ValueError("Expected 1–32768 payload bytes")
@@ -111,9 +126,7 @@ class ProofAuthorizationService(ProofInspectionService):
             # live clock at commit (and again after all writes, including the idempotency
             # insert) so proof, approval, root, valuation, fact, policy, recipient, and
             # decision-authority validity are enforced through transaction commit.
-            commit_now = effective_commit_clock()
-            if type(commit_now) is not int or not now <= commit_now < 2**53:
-                raise ValueError("Invalid authorization commit clock")
+            commit_now, commit_now_float = _sample_commit_clock(effective_commit_clock, lower_bound=now)
             if commit_now >= int(signals[5]):
                 raise AuthorizationRejected("Proof expired before the authorization committed")
             commit_state["commit_now"] = commit_now
@@ -130,7 +143,7 @@ class ProofAuthorizationService(ProofInspectionService):
                 credential_id=credential_id,
                 now=commit_now,
             )
-            external, credential = await self._revalidate_evaluation_state(
+            external, facts_valid_until, credential = await self._revalidate_evaluation_state_with_validity(
                 tx, credential_id, fact_ids, fact_trust=fact_trust, now=commit_now
             )
             expected = expected_current_signals(
@@ -169,6 +182,13 @@ class ProofAuthorizationService(ProofInspectionService):
                 proof_digest=request["proof_digest"],
                 now=commit_now,
             )
+            valuation_valid_until = self._inputs["valuation_trust"].current_valid_until(
+                self._inputs["valuation_approval"],
+                self._inputs["transfer"],
+                self._inputs["registry"],
+                tenant_id=self._principal.tenant_id,
+                now=commit_now,
+            )
             deadlines = [
                 int(signals[5]),
                 information_approval.approval.expires_at,
@@ -176,13 +196,20 @@ class ProofAuthorizationService(ProofInspectionService):
                 credential.expires_at,
                 self._inputs["transfer"].expires_at,
                 recipient_authority.not_after,
+                policy.effective_until,
+                *(source.valid_until for source in policy.sources),
+                valuation_valid_until,
+                facts_valid_until,
                 *(self._inputs[name].snapshot.expires_at for name in ("issuance", "issuers", "sanctions")),
             ]
             if decision_signer.authority.compromised_at is not None:
                 deadlines.append(decision_signer.authority.compromised_at)
+            info_authority = information_trust._keys[information_approval.approval.key_id]
+            if info_authority.compromised_at is not None:
+                deadlines.append(info_authority.compromised_at)
             deadline_epoch = min(deadlines)
             commit_state["deadline_epoch"] = deadline_epoch
-            commit_state["deadline_db"] = commit_state["tx_start_db"] + (deadline_epoch - commit_now)
+            commit_state["deadline_db"] = commit_state["tx_start_db"] + (float(deadline_epoch) - commit_now_float)
             envelope_digest = record_digest("clearproof/pilot-envelope/v1", envelope)
             proof_id = record_digest("clearproof/authorized-proof/v1", {**request, "envelope_digest": envelope_digest})
             receipt = {
@@ -245,9 +272,7 @@ class ProofAuthorizationService(ProofInspectionService):
             commit_now = commit_state["commit_now"]
             committed_receipt = commit_state["receipt"]
             committed_decision = commit_state["attested_decision"]
-            final_now = effective_commit_clock()
-            if type(final_now) is not int or not commit_now <= final_now < 2**53:
-                raise ValueError("Invalid authorization commit clock")
+            final_now, final_now_float = _sample_commit_clock(effective_commit_clock, lower_bound=commit_now)
             if final_now >= int(signals[5]):
                 raise AuthorizationRejected("Proof expired before the authorization committed")
             decision_authority = decision_signer.authority
@@ -283,16 +308,17 @@ class ProofAuthorizationService(ProofInspectionService):
                 recipient_trust.select(recipient_key_id, self._inputs["transfer"], self._context, now=final_now)
                 # No awaits remain after this check; fail closed if the clock ticked
                 # during the final awaited revalidation reads before PostgreSQL commits.
-                post_read_now = effective_commit_clock()
-                if type(post_read_now) is not int or post_read_now != final_now:
+                post_read_now, post_read_float = _sample_commit_clock(effective_commit_clock, lower_bound=final_now)
+                if post_read_now != final_now:
                     raise AuthorizationRejected("Authorization clock advanced during final revalidation")
-            # Database-side commit boundary: atomically assert remaining validity budget against
-            # PostgreSQL clock_timestamp() (anchored once at tx start so elapsed time is never
-            # double-subtracted) and arm transaction-local transaction_timeout + statement_timeout.
+                final_now_float = post_read_float
+            # Database-side commit boundary: atomically assert remaining subsecond validity budget
+            # against PostgreSQL clock_timestamp() (anchored once to paired subsecond commit time)
+            # and arm transaction-local transaction_timeout + statement_timeout.
             try:
                 await tx.enforce_commit_deadline(
                     deadline_db=commit_state["deadline_db"],
-                    max_remaining_seconds=commit_state["deadline_epoch"] - final_now,
+                    max_remaining_seconds=float(commit_state["deadline_epoch"]) - final_now_float,
                 )
             except (TimeoutError, ValueError):
                 raise AuthorizationRejected("Proof or authority deadline expired at database commit boundary") from None
