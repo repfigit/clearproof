@@ -214,6 +214,24 @@ class WalletOwnershipService:
             return "delegation indicator is malformed"
         return None
 
+    @staticmethod
+    def _effective_delegation(attestation, entries: list) -> dict | None:
+        """Recover the authoritative delegation status from log history and initial attestation.
+
+        If a pre-upgrade log appended ``checked=False`` after an earlier checked
+        observation (for example a delegation hold), the most recent ``checked=True``
+        entry remains authoritative until a subsequent checked clean probe succeeds.
+        """
+        for entry in reversed(entries):
+            if isinstance(entry, dict) and entry.get("checked") is True:
+                return dict(entry)
+        initial = getattr(attestation, "delegation", None)
+        if isinstance(initial, dict):
+            if initial.get("checked") is True:
+                return dict(initial)
+            return dict(entries[-1]) if entries else dict(initial)
+        return dict(entries[-1]) if entries else None
+
     async def _recheck_delegation(self, attestation, now: int, *, force: bool = False) -> dict:
         """Re-run the delegation probe, when stale or forced, outside the tenant advisory lock.
 
@@ -248,7 +266,7 @@ class WalletOwnershipService:
                 async with self.store.transaction() as tx:
                     log_record = await tx.read("wallet-delegation-log", attestation.attestation_id)
                     entries = self._delegation_log_entries(log_record.value if log_record else None)
-                    latest = entries[-1] if entries else fresh_cached["delegation"]
+                    latest = self._effective_delegation(attestation, entries)
                     return {"delegation": latest, "history": entries}
             return fresh_cached
 
@@ -259,21 +277,15 @@ class WalletOwnershipService:
             log_record = await tx.read("wallet-delegation-log", attestation.attestation_id)
             current_rev = log_record.revision if log_record else None
             entries = self._delegation_log_entries(log_record.value if log_record else None)
-            existing_head = (
-                entries[-1]
-                if entries
-                else (
-                    dict(attestation.delegation) if isinstance(getattr(attestation, "delegation", None), dict) else None
-                )
-            )
+            existing_head = self._effective_delegation(attestation, entries)
             existing_needs_review = existing_head is not None and self._delegation_review(existing_head) is not None
             fresh_needs_review = self._delegation_review(fresh_status) is not None
             # A failed/unchecked probe can never clear an existing delegation review hold.
             if existing_needs_review and not fresh_status.get("checked"):
                 return {"delegation": existing_head, "history": entries}
             if current_rev != expected_revision and entries:
-                latest = entries[-1]
-                latest_needs_review = self._delegation_review(latest) is not None
+                latest = self._effective_delegation(attestation, entries)
+                latest_needs_review = latest is not None and self._delegation_review(latest) is not None
                 # An overlapping clean observation can never clear a concurrent delegation hold, regardless of TTL.
                 if latest_needs_review and not fresh_needs_review:
                     return {"delegation": latest, "history": entries}
@@ -467,12 +479,12 @@ class WalletOwnershipService:
         return attestation
 
     async def _latest_delegation(self, tx, attestation) -> dict | None:
-        """Return the most recent delegation status (re-check log if present, else initial)."""
+        """Return the authoritative delegation status (most recent checked entry if any)."""
         if not isinstance(attestation, WalletAttestationV2):
             return None
         log = await tx.get("wallet-delegation-log", attestation.attestation_id)
         entries = self._delegation_log_entries(log)
-        return dict(entries[-1]) if entries else dict(attestation.delegation)
+        return self._effective_delegation(attestation, entries)
 
     async def status(self, attestation_id: str, *, now: int | None = None) -> dict:
         async with self.store.transaction() as tx:

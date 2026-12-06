@@ -120,6 +120,147 @@ async def test_assert_rpc_chain_id_and_wallet_account_chain_guard():
     with pytest.raises(WalletAccountChainMismatchError):
         await verify_signature(w3_wrong, "0x" + "11" * 20, b"\x01" * 32, erc6492_sig, expected_chain_id=31337)
 
+    # Non-batching client mid-call network switch (chain changes between pre-check and post-check) fails closed!
+    chain_seq = iter([31337, 1])
+
+    class _SwitchEth:
+        @property
+        def chain_id(self):
+            async def _next():
+                return next(chain_seq)
+
+            return _next()
+
+        @staticmethod
+        async def get_code(_addr):
+            return b""
+
+    with pytest.raises(WalletAccountChainMismatchError):
+        await account_code(SimpleNamespace(eth=_SwitchEth()), "0x" + "11" * 20, expected_chain_id=31337)
+
+    # Non-batching client revert & error handling with expected_chain_id
+    from web3 import AsyncHTTPProvider, AsyncWeb3
+    from web3.exceptions import ContractLogicError, Web3RPCError
+
+    class _ErrEth:
+        def __init__(self, exc):
+            self._exc = exc
+
+        @property
+        def chain_id(self):
+            async def _cid():
+                return 31337
+
+            return _cid()
+
+        async def get_code(self, _addr):
+            raise self._exc
+
+        async def call(self, _tx):
+            raise self._exc
+
+    assert await verify_signature(
+        SimpleNamespace(eth=_ErrEth(ContractLogicError("reverted"))),
+        "0x" + "11" * 20,
+        b"\x01" * 32,
+        erc6492_sig,
+        expected_chain_id=31337,
+    ) == (False, "erc-6492")
+    with pytest.raises(WalletAccountChainIdError.__mro__[1], match="eth_getCode failed"):
+        await account_code(
+            SimpleNamespace(eth=_ErrEth(Web3RPCError({"code": -32000, "message": "err"}))),
+            "0x" + "11" * 20,
+            expected_chain_id=31337,
+        )
+    with pytest.raises(WalletAccountChainIdError.__mro__[1], match="eth_getCode failed"):
+        await account_code(
+            SimpleNamespace(eth=_ErrEth(RuntimeError("socket reset"))),
+            "0x" + "11" * 20,
+            expected_chain_id=31337,
+        )
+
+    # Real AsyncWeb3 JSON-RPC batch mode: [eth_chainId, eth_getCode / eth_call] in one single HTTP batch!
+    real_w3 = AsyncWeb3(AsyncHTTPProvider("http://127.0.0.1:8545"))
+    seen_batches = []
+
+    async def _batch_ok(reqs):
+        seen_batches.append(reqs)
+        method = reqs[1][0]
+        res = "0x6000" if method == "eth_getCode" else "0x1626ba7e" + "00" * 28
+        return [{"jsonrpc": "2.0", "id": 1, "result": "0x7a69"}, {"jsonrpc": "2.0", "id": 2, "result": res}]
+
+    batch_handler = [_batch_ok]
+
+    async def _dispatch_batch(reqs):
+        return await batch_handler[0](reqs)
+
+    async def _single_chain(_method, _params):
+        return {"jsonrpc": "2.0", "id": 1, "result": "0x7a69"}
+
+    real_w3.provider.make_batch_request = _dispatch_batch
+    real_w3.provider.make_request = _single_chain
+    assert await account_code(real_w3, "0x" + "11" * 20, expected_chain_id=31337) == "0x6000"
+    assert await verify_signature(
+        real_w3, "0x" + "11" * 20, b"\x01" * 32, "0x" + "ab" * 64, expected_chain_id=31337
+    ) == (
+        True,
+        "erc-1271",
+    )
+    assert seen_batches[0][0][0] == "eth_chainId" and seen_batches[0][1][0] == "eth_getCode"
+
+    # Batch wrong chain_id fails closed with WalletAccountChainMismatchError
+    async def _batch_wrong_chain(_reqs):
+        return [{"jsonrpc": "2.0", "id": 1, "result": "0x1"}, {"jsonrpc": "2.0", "id": 2, "result": "0x"}]
+
+    batch_handler[0] = _batch_wrong_chain
+    with pytest.raises(WalletAccountChainMismatchError):
+        await account_code(real_w3, "0x" + "11" * 20, expected_chain_id=31337)
+
+    # Batch revert verifies eth_chainId and maps to False for eth_call / RPC error for eth_getCode
+    async def _batch_revert(_reqs):
+        return [
+            {"jsonrpc": "2.0", "id": 1, "result": "0x7a69"},
+            {"jsonrpc": "2.0", "id": 2, "error": {"code": 3, "message": "execution reverted"}},
+        ]
+
+    batch_handler[0] = _batch_revert
+    assert await verify_signature(real_w3, "0x" + "11" * 20, b"\x01" * 32, erc6492_sig, expected_chain_id=31337) == (
+        False,
+        "erc-6492",
+    )
+    with pytest.raises(WalletAccountChainIdError.__mro__[1], match="eth_getCode failed"):
+        await account_code(real_w3, "0x" + "11" * 20, expected_chain_id=31337)
+
+    # Batch transport error and malformed response fail closed with WalletAccountChainIdError
+    async def _batch_transport_err(_reqs):
+        raise ConnectionError("network drop")
+
+    batch_handler[0] = _batch_transport_err
+    with pytest.raises(WalletAccountChainIdError, match="Chain-bound RPC batch failed"):
+        await account_code(real_w3, "0x" + "11" * 20, expected_chain_id=31337)
+
+    class _ShortBatchW3:
+        def batch_requests(self):
+            class _B:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *a):
+                    return False
+
+                def add(self, _x):
+                    pass
+
+                async def async_execute(self):
+                    return [31337]
+
+            return _B()
+
+        eth = SimpleNamespace(chain_id=None, get_code=lambda _a: None)
+
+    with pytest.raises(WalletAccountChainIdError, match="Malformed chain-bound RPC batch response"):
+        await account_code(_ShortBatchW3(), "0x" + "11" * 20, expected_chain_id=31337)
+
 
 @pytest.mark.asyncio
 async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
@@ -523,6 +664,42 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
     kept = await svc_fail_probe._recheck_delegation(att_v2, now=1030, force=True)
     assert kept["delegation"]["delegated"] is True
     assert len(kept["history"]) == 1
+
+    # Pre-upgrade log with [delegated=True, checked=False] still recovers the earlier hold!
+    race_rows[("wallet-delegation-log", att_v2.attestation_id)] = (
+        2,
+        {
+            "entries": [
+                {
+                    "checked": True,
+                    "delegated": True,
+                    "delegate": "0x" + "55" * 20,
+                    "checked_at": 1001,
+                    "reason": None,
+                },
+                {
+                    "checked": False,
+                    "delegated": None,
+                    "delegate": None,
+                    "checked_at": 1005,
+                    "reason": "delegation check failed: timeout",
+                },
+            ]
+        },
+    )
+    st_preupgrade = await svc_fail_probe.status(att_v2.attestation_id, now=1040)
+    assert st_preupgrade["wallet_ownership_verified"] is False
+    assert st_preupgrade["delegation"]["delegated"] is True
+    assert st_preupgrade["delegation"]["delegate"] == "0x" + "55" * 20
+    with pytest.raises(WalletDelegationReview):
+        await svc_fail_probe.issue_extension(att_v2.attestation_id, now=1040)
+
+    # _effective_delegation with unchecked initial attestation + entries and with non-delegation attestation
+    unchecked_att = SimpleNamespace(
+        delegation={"checked": False, "delegated": None, "delegate": None, "checked_at": 1000, "reason": "none"}
+    )
+    assert WalletOwnershipService._effective_delegation(unchecked_att, [])["checked"] is False
+    assert WalletOwnershipService._effective_delegation(SimpleNamespace(), []) is None
 
     # Failed status() returns the exact delegation evidence that caused the review error,
     # even if the log is later cleared before status() finishes returning.

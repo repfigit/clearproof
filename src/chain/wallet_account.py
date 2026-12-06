@@ -85,6 +85,7 @@ magic value or revert — maps to a boolean result. ``eth_call`` reverts
 *invalidity*, not RPC failure.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 from eth_abi import decode as abi_decode
@@ -209,19 +210,74 @@ def _normalize_hex(value: str, label: str) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-async def assert_rpc_chain_id(w3: Any, expected_chain_id: int) -> int:
-    """Verify ``eth_chainId`` matches ``expected_chain_id``, failing closed on mismatch or RPC error."""
+def _validate_expected_chain_id(expected_chain_id: int) -> None:
     if type(expected_chain_id) is not int or expected_chain_id <= 0:
         raise ValueError("Expected chain ID must be a positive integer")
-    try:
-        actual = await w3.eth.chain_id
-    except Exception as exc:  # transport/RPC failure — fail closed
-        raise WalletAccountChainIdError(f"eth_chainId failed: {exc}") from exc
+
+
+def _check_chain_id_value(actual: Any, expected_chain_id: int) -> int:
     if type(actual) is not int or actual != expected_chain_id:
         raise WalletAccountChainMismatchError(
             f"Wallet ownership RPC chain_id {actual!r} does not match expected chain_id {expected_chain_id}"
         )
     return actual
+
+
+async def assert_rpc_chain_id(w3: Any, expected_chain_id: int) -> int:
+    """Verify ``eth_chainId`` matches ``expected_chain_id``, failing closed on mismatch or RPC error."""
+    _validate_expected_chain_id(expected_chain_id)
+    try:
+        actual = await w3.eth.chain_id
+    except Exception as exc:  # transport/RPC failure — fail closed
+        raise WalletAccountChainIdError(f"eth_chainId failed: {exc}") from exc
+    return _check_chain_id_value(actual, expected_chain_id)
+
+
+async def _run_chain_bound_rpc(
+    w3: Any,
+    expected_chain_id: int,
+    *,
+    build_op: Callable[[Any], Any],
+    call_error_label: str,
+    revert_is_none: bool = False,
+) -> Any:
+    """Bind ``eth_getCode`` / ``eth_call`` to ``expected_chain_id`` against mid-call chain switches.
+
+    Uses a single JSON-RPC batch ``[eth_chainId, op]`` when ``w3`` supports
+    ``batch_requests()`` so both RPC methods share one upstream HTTP request;
+    otherwise brackets ``op`` with pre- and post-call ``eth_chainId`` checks.
+    """
+    _validate_expected_chain_id(expected_chain_id)
+    if callable(getattr(w3, "batch_requests", None)):
+        try:
+            async with w3.batch_requests() as batch:
+                batch.add(w3.eth.chain_id)
+                batch.add(build_op(w3))
+                responses = await batch.async_execute()
+        except (ContractLogicError, Web3RPCError) as exc:
+            await assert_rpc_chain_id(w3, expected_chain_id)
+            if revert_is_none:
+                return None
+            raise WalletAccountRPCError(f"{call_error_label}: {exc}") from exc
+        except Exception as exc:  # transport/RPC failure — fail closed
+            raise WalletAccountChainIdError(f"Chain-bound RPC batch failed ({call_error_label}): {exc}") from exc
+        if not isinstance(responses, list) or len(responses) != 2:
+            raise WalletAccountChainIdError(f"Malformed chain-bound RPC batch response ({call_error_label})")
+        _check_chain_id_value(responses[0], expected_chain_id)
+        return responses[1]
+
+    await assert_rpc_chain_id(w3, expected_chain_id)
+    try:
+        raw = await build_op(w3)
+    except (ContractLogicError, Web3RPCError) as exc:
+        if revert_is_none:
+            await assert_rpc_chain_id(w3, expected_chain_id)
+            return None
+        raise WalletAccountRPCError(f"{call_error_label}: {exc}") from exc
+    except Exception as exc:  # transport/RPC failure — fail closed
+        raise WalletAccountRPCError(f"{call_error_label}: {exc}") from exc
+    await assert_rpc_chain_id(w3, expected_chain_id)
+    return raw
 
 
 async def account_code(w3: Any, address: str, *, expected_chain_id: int | None = None) -> str:
@@ -232,7 +288,13 @@ async def account_code(w3: Any, address: str, *, expected_chain_id: int | None =
     """
     normalized = _normalize_address(address)
     if expected_chain_id is not None:
-        await assert_rpc_chain_id(w3, expected_chain_id)
+        raw = await _run_chain_bound_rpc(
+            w3,
+            expected_chain_id,
+            build_op=lambda client: client.eth.get_code(normalized),
+            call_error_label=f"eth_getCode failed for {normalized}",
+        )
+        return "0x" + bytes(raw).hex()
     try:
         raw = await w3.eth.get_code(normalized)
     except Exception as exc:  # transport/RPC failure — fail closed
@@ -345,9 +407,20 @@ def _is_magic_value(raw: bytes) -> bool:
     return raw == _MAGIC_VALUE_BYTES
 
 
-async def _call_is_valid_signature(w3: Any, target: str, call_data: str) -> bool:
+async def _call_is_valid_signature(
+    w3: Any, target: str, call_data: str, *, expected_chain_id: int | None = None
+) -> bool:
     """Run the ERC-1271 call; map reverts to invalid, transport errors to raise."""
     tx: dict = {"to": target, "data": "0x" + call_data}
+    if expected_chain_id is not None:
+        raw = await _run_chain_bound_rpc(
+            w3,
+            expected_chain_id,
+            build_op=lambda client: client.eth.call(tx),
+            call_error_label=f"eth_call isValidSignature failed for {target}",
+            revert_is_none=True,
+        )
+        return False if raw is None else _is_magic_value(bytes(raw))
     try:
         raw = await w3.eth.call(tx)
     except (ContractLogicError, Web3RPCError):
@@ -359,10 +432,26 @@ async def _call_is_valid_signature(w3: Any, target: str, call_data: str) -> bool
 
 
 async def _call_erc6492_validator(
-    w3: Any, signer: str, digest: bytes, factory: str, factory_calldata: bytes, inner_signature: bytes
+    w3: Any,
+    signer: str,
+    digest: bytes,
+    factory: str,
+    factory_calldata: bytes,
+    inner_signature: bytes,
+    *,
+    expected_chain_id: int | None = None,
 ) -> bool:
     """Run the deployless ERC-6492 eth_call without state_override."""
     tx: dict = {"data": _encode_erc6492_deployless_call(signer, digest, factory, factory_calldata, inner_signature)}
+    if expected_chain_id is not None:
+        raw = await _run_chain_bound_rpc(
+            w3,
+            expected_chain_id,
+            build_op=lambda client: client.eth.call(tx),
+            call_error_label=f"eth_call ERC-6492 validation failed for {signer}",
+            revert_is_none=True,
+        )
+        return False if raw is None else bytes(raw) == _ERC6492_VALID_RETURN
     try:
         raw = await w3.eth.call(tx)
     except (ContractLogicError, Web3RPCError):
@@ -401,20 +490,23 @@ async def verify_signature(
     except ValueError:
         return False, "erc-6492"
 
-    if expected_chain_id is not None:
-        await assert_rpc_chain_id(w3, expected_chain_id)
-
     if wrapper is not None:
         factory_calldata = _normalize_hex(wrapper["factory_calldata"], "factory_calldata")
         inner_sig = _normalize_hex(wrapper["inner_signature"], "inner_signature")
         valid = await _call_erc6492_validator(
-            w3, normalized, digest_bytes, wrapper["factory"], factory_calldata, inner_sig
+            w3,
+            normalized,
+            digest_bytes,
+            wrapper["factory"],
+            factory_calldata,
+            inner_sig,
+            expected_chain_id=expected_chain_id,
         )
         return valid, "erc-6492"
 
-    code = await account_code(w3, normalized)
+    code = await account_code(w3, normalized, expected_chain_id=expected_chain_id)
     if code == "0x":
         raise EoaVerificationRequired(f"{normalized} has no account code; caller must verify via ecrecover (EOA path)")
     call_data = _encode_is_valid_signature_call(digest_bytes, signature_bytes)
-    valid = await _call_is_valid_signature(w3, normalized, call_data)
+    valid = await _call_is_valid_signature(w3, normalized, call_data, expected_chain_id=expected_chain_id)
     return valid, "erc-1271"
