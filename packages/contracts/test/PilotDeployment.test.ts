@@ -211,4 +211,35 @@ describe("Pilot deployment script (local Hardhat network)", function () {
       .to.be.rejectedWith(/does not match the operator-pinned manifest digest/);
     expect(fs.existsSync(deployments)).to.equal(false);
   });
+
+  it("reconciles pre-broadcast intent without deployTxHash and refuses duplicate broadcast (W2-#11)", async function () {
+    await deployPilot(await context());
+    const saved = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    const { address, deployNonce, constructorArguments } = saved.contracts.PilotRootCheckpoint;
+    expect(deployNonce).to.be.a("number");
+
+    // 1. Interrupted right after pre-broadcast persist (no deployTxHash) where tx DID mine -> reconciles without redeploy
+    saved.contracts.PilotRootCheckpoint = { address, deployNonce, constructorArguments };
+    saved.status = "in-progress";
+    fs.writeFileSync(manifestPath, JSON.stringify(saved));
+    const block = await ethers.provider.getBlockNumber();
+    const resumed = await deployPilot(await context({ confirm: async () => { throw new Error("must not prompt"); } }));
+    expect(await ethers.provider.getBlockNumber()).to.equal(block);
+    expect(resumed.status).to.equal("complete");
+    expect(resumed.contracts.PilotRootCheckpoint!.runtimeCodeHash)
+      .to.equal(ethers.keccak256(await ethers.provider.getCode(address)));
+
+    // 2. Interrupted pre-broadcast intent where NO code was deployed at predicted address -> fails closed (no duplicate deploy)
+    const unmined = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    unmined.contracts.PilotRootCheckpoint = {
+      address: "0x000000000000000000000000000000000000dEaD",
+      deployNonce,
+      constructorArguments,
+    };
+    unmined.status = "in-progress";
+    fs.writeFileSync(manifestPath, JSON.stringify(unmined));
+    const blockBefore = await ethers.provider.getBlockNumber();
+    await expect(deployPilot(await context())).to.be.rejectedWith(/pre-broadcast intent/);
+    expect(await ethers.provider.getBlockNumber()).to.equal(blockBefore);
+  });
 });

@@ -222,3 +222,27 @@ CHECK (kind IN ('credential','proof','transfer','receipt','event','bilateral-int
                'wallet-extension','wallet-revocation','enrollment-inventory','wallet-delegation-log',
                'trust-profile','transfer-session','root-quorum','root-quorum-halt'));
 """
+
+# Audited abandonment for expired, unbroadcast publication intents (broadcast_attempts = 0):
+# releases the (chain_id, sender, nonce) and (tenant_id, receipt_id, phase) active slots via
+# partial unique indexes while retaining the abandoned intent row and ciphertext permanently.
+PUBLICATION_ABANDONMENT_MIGRATION = """
+ALTER TABLE pilot_publications
+    ADD COLUMN IF NOT EXISTS abandoned_at BIGINT
+        CHECK (abandoned_at IS NULL OR abandoned_at BETWEEN 0 AND 9007199254740991),
+    ADD COLUMN IF NOT EXISTS abandoned_reason TEXT
+        CHECK (
+            abandoned_reason IS NULL
+            OR (length(abandoned_reason) BETWEEN 1 AND 256 AND abandoned_reason ~ '^[ -~]+$')
+        );
+ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publication_abandon_unbroadcast;
+ALTER TABLE pilot_publications
+    ADD CONSTRAINT pilot_publication_abandon_unbroadcast
+    CHECK (abandoned_at IS NULL OR (NOT broadcast_claimed AND broadcast_attempts = 0 AND abandoned_reason IS NOT NULL));
+ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publications_chain_id_sender_nonce_key;
+ALTER TABLE pilot_publications DROP CONSTRAINT IF EXISTS pilot_publications_tenant_id_receipt_id_phase_key;
+CREATE UNIQUE INDEX IF NOT EXISTS pilot_publications_active_nonce_idx
+    ON pilot_publications (chain_id, sender, nonce) WHERE abandoned_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS pilot_publications_active_phase_idx
+    ON pilot_publications (tenant_id, receipt_id, phase) WHERE abandoned_at IS NULL;
+"""

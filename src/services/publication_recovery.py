@@ -90,3 +90,39 @@ class PublicationRecoveryService:
         return await journal.rebroadcast_once(
             identity, expected_attempts=expected_attempts, revalidate=preflight, send_raw=web3.eth.send_raw_transaction
         )
+
+    async def abandon_expired_unbroadcast(
+        self, identity: str, *, now: int, reason: str = "expired_unbroadcast"
+    ) -> dict:
+        """Observe chain absence, verify nonce is unused, and audit-abandon an expired unbroadcast intent."""
+        async with asyncio.timeout(30):
+            return await self._abandon_expired_unbroadcast(identity, now=now, reason=reason)
+
+    async def _abandon_expired_unbroadcast(self, identity: str, *, now: int, reason: str) -> dict:
+        from web3 import Web3
+
+        from src.storage.pilot import RecordConflict
+        from src.storage.publication_journal import PublicationBinding
+
+        journal, web3 = self.reconciler.journal, self.reconciler.web3
+        journal._require()
+        retained = await journal.inspect(identity)
+        if retained is None:
+            raise ValueError("Publication intent is unavailable")
+        if retained["abandoned_at"] is not None:
+            return await journal.abandon_unbroadcast(identity, now=now, reason=reason)
+        if retained["broadcast_claimed"] or retained["broadcast_attempts"] != 0:
+            raise RecordConflict("Cannot abandon a publication intent that was already claimed for broadcast")
+        binding = PublicationBinding.model_validate(retained["binding"])
+        if type(now) is not int or now < binding.expires_at:
+            raise RecordConflict("Cannot abandon a publication intent before its validity expires")
+        observed = await self.observe(identity, now=now)
+        if observed["observation"]["status"] != "not-found":
+            raise RecordConflict("Transaction was observed on-chain or pending; reconcile instead of abandoning")
+        sender = Web3.to_checksum_address(binding.sender)
+        for tag in (observed["observation"]["anchor_number"], "pending"):
+            if await web3.eth.get_transaction_count(sender, tag) > retained["account_nonce"]:
+                raise RecordConflict(
+                    "Account nonce was already consumed or is pending on-chain; reconcile instead of abandoning"
+                )
+        return await journal.abandon_unbroadcast(identity, now=now, reason=reason)

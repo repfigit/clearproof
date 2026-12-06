@@ -151,15 +151,25 @@ class QuorumRootService:
         issuer_did: str | None,
         now: int,
     ) -> None:
+        merged_roots = tuple(sorted(set(conflicting_roots)))
+        merged_digests = tuple(sorted(set(conflicting_digests)))
+        first_halted_at = now
+        if existing_halt is not None and existing_halt.value.get("halted"):
+            merged_roots = tuple(sorted(set(existing_halt.value.get("conflicting_roots", ())) | set(merged_roots)))
+            merged_digests = tuple(
+                sorted(set(existing_halt.value.get("conflicting_digests", ())) | set(merged_digests))
+            )
+            first_halted_at = existing_halt.value.get("first_halted_at", existing_halt.value.get("halted_at", now))
         payload: dict[str, Any] = {
             "halted": True,
             "kind": self._policy.kind,
             "chain_id": self._policy.chain_id,
             "registry_address": self._policy.registry_address,
+            "first_halted_at": first_halted_at,
             "halted_at": now,
             "revision": revision,
-            "conflicting_roots": list(conflicting_roots),
-            "conflicting_digests": list(conflicting_digests),
+            "conflicting_roots": list(merged_roots),
+            "conflicting_digests": list(merged_digests),
         }
         if issuer_did is not None:
             payload["issuer_did"] = issuer_did

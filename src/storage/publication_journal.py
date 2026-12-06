@@ -1,6 +1,7 @@
 """Encrypted write-ahead transaction identity. Source approval and finality remain writer responsibilities."""
 
 import hashlib
+import re
 from typing import Literal
 
 from eth_account import Account
@@ -14,6 +15,8 @@ from web3 import Web3
 from src.protocol.canonical import record_digest
 from src.protocol.transfer import Address, Epoch, Hex32, Record
 from src.storage.pilot import PilotStore, RecordConflict
+
+_PRINTABLE_ASCII_RE = re.compile(r"^[ -~]{1,256}$")
 
 
 class PublicationBinding(Record):
@@ -102,6 +105,8 @@ class PublicationJournal:
             if existing:
                 if self._open(identity, existing) != value:
                     raise RecordConflict("Publication intent differs from retained transaction")
+                if existing["abandoned_at"] is not None:
+                    raise RecordConflict("Publication intent was previously abandoned")
                 return identity
             sealed = self.cipher.seal(tx.tenant_id, "publication-intent", identity, 1, value)
             try:
@@ -179,7 +184,48 @@ class PublicationJournal:
                 "broadcast_claimed": row["broadcast_claimed"],
                 "broadcast_attempts": row["broadcast_attempts"],
                 "account_nonce": row["nonce"],
+                "abandoned_at": row["abandoned_at"],
+                "abandoned_reason": row["abandoned_reason"],
                 "chain_outcome": "not-established",
+            }
+
+    async def abandon_unbroadcast(self, identity: str, *, now: int, reason: str = "expired_unbroadcast") -> dict:
+        """Audit-abandon an expired intent that was never claimed for broadcast, freeing its nonce/phase slot."""
+        self._require()
+        if type(now) is not int or not 0 <= now < 2**53:
+            raise ValueError("Invalid publication abandonment clock")
+        if type(reason) is not str or not _PRINTABLE_ASCII_RE.fullmatch(reason):
+            raise ValueError("Abandonment reason must be 1-256 printable ASCII characters")
+        async with self.store.transaction() as tx:
+            row = await self._row(tx, identity)
+            if row is None:
+                raise ValueError("Publication intent is unavailable")
+            value = self._open(identity, row)
+            binding = PublicationBinding.model_validate(value["binding"])
+            if row["abandoned_at"] is not None:
+                return {
+                    "intent_id": identity,
+                    "status": "abandoned",
+                    "abandoned_at": row["abandoned_at"],
+                    "abandoned_reason": row["abandoned_reason"],
+                    "account_nonce": row["nonce"],
+                }
+            if row["broadcast_claimed"] or row["broadcast_attempts"] != 0:
+                raise RecordConflict("Cannot abandon a publication intent that was already claimed for broadcast")
+            if now < binding.expires_at:
+                raise RecordConflict("Cannot abandon a publication intent before its validity expires")
+            await tx._conn.execute(
+                "UPDATE pilot_publications SET abandoned_at=%s, abandoned_reason=%s "
+                "WHERE tenant_id=%s AND intent_id=%s AND NOT broadcast_claimed "
+                "AND broadcast_attempts=0 AND abandoned_at IS NULL",
+                (now, reason, tx.tenant_id, identity),
+            )
+            return {
+                "intent_id": identity,
+                "status": "abandoned",
+                "abandoned_at": now,
+                "abandoned_reason": reason,
+                "account_nonce": row["nonce"],
             }
 
     async def broadcast_once(self, identity, *, revalidate, send_raw):
@@ -199,6 +245,8 @@ class PublicationJournal:
         observed = await self.inspect(identity)
         if observed is None:
             raise ValueError("Publication intent is unavailable")
+        if observed["abandoned_at"] is not None:
+            raise RecordConflict("Publication intent was abandoned")
         if observed["broadcast_attempts"] != expected_attempts:
             raise RecordConflict("Publication was already claimed; reconcile its transaction hash")
         # Independent writer rechecks source evidence, destination/code, clock and chain state here.
@@ -206,6 +254,8 @@ class PublicationJournal:
         async with self.store.transaction() as tx:
             row = await self._row(tx, identity)
             value = self._open(identity, row)
+            if row["abandoned_at"] is not None:
+                raise RecordConflict("Publication intent was abandoned")
             if row["broadcast_attempts"] != expected_attempts:
                 raise RecordConflict("Publication was already claimed; reconcile its transaction hash")
             await tx._conn.execute(

@@ -1304,7 +1304,7 @@ asyncio.run(main())
     assert len((await service.investigate(source.scope, now=152)).timeline) == 1
 
 
-async def test_fireblocks_verified_bytes_retained_atomically_and_private(db):
+async def test_fireblocks_verified_bytes_retained_atomically_and_private(db, monkeypatch):
     import base64
     import hashlib
     import json
@@ -1366,13 +1366,18 @@ async def test_fireblocks_verified_bytes_retained_atomically_and_private(db):
     assert all([await other.get("provider-evidence", ref) is None for ref in persisted["evidence_records"]])
     with pytest.raises(FireblocksError):
         await intake.ingest(raw + b" ", signature, binding, now_ms=now)
-    # Same source timestamp but new identity: evidence is written first, then the
+    # Sequence-index conflict with a new identity: evidence is written first, then the
     # unique sequence index rejects. All new chunks/manifest must roll back.
+    from src.adapters import fireblocks as fb_mod
+
+    first_seq = verifier.verify(bytes(restored), signature, binding, now_ms=now).source_sequence
     altered = json.loads(raw)
     altered["id"] = "44444444-4444-4444-8444-444444444444"
     conflict = json.dumps(altered).encode()
-    with pytest.raises(RecordConflict):
-        await intake.ingest(conflict, fixture["sign"](conflict, key), binding, now_ms=now)
+    with monkeypatch.context() as patch:
+        patch.setattr(fb_mod, "fireblocks_source_sequence", lambda **_kw: first_seq)
+        with pytest.raises(RecordConflict):
+            await intake.ingest(conflict, fixture["sign"](conflict, key), binding, now_ms=now)
     async with db.connection() as conn:
         assert before == (await (await conn.execute("SELECT count(*) FROM pilot_records")).fetchone())[0]
 

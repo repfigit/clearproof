@@ -46,7 +46,7 @@ from eth_account import Account  # noqa: E402
 from web3 import HTTPProvider, Web3  # noqa: E402
 
 from src.chain.pilot_checkpoint import tenant_checkpoint_hash  # noqa: E402
-from src.chain.pilot_quorum import PILOT_QUORUM_CHECKPOINT_ABI, quorum_attestation_input  # noqa: E402
+from src.chain.pilot_quorum import PILOT_QUORUM_CHECKPOINT_ABI, quorum_attestation_input, quorum_proposal_key  # noqa: E402
 from src.chain.pilot_sanctions_head import (  # noqa: E402
     CHECKPOINT_ABI,
     REGISTRY_ABI,
@@ -84,6 +84,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--runtime-sha256", required=True, help="Pinned SHA-256 of the approved runtime bytecode")
     parser.add_argument("--dry-run", action="store_true", help="Print the plan without sending")
+    parser.add_argument(
+        "--allow-pending",
+        action="store_true",
+        help="Exit 0 when a quorum attestation is recorded on-chain before threshold is reached",
+    )
     return parser
 
 
@@ -198,7 +203,16 @@ def plan_publication(args, web3, tree, signed, trust, *, clock: Callable[[], flo
     return {"plan": plan, "call": call, "verify": (contract, tenant, scope)}
 
 
-def _verify_published(target, contract, tenant, scope, snapshot, receipt) -> None:
+def _verify_published(
+    target,
+    contract,
+    tenant,
+    scope,
+    snapshot,
+    receipt,
+    *,
+    quorum_context: tuple[str, int, int] | None = None,
+) -> str:
     number = receipt["blockNumber"]
     if target == "registry":
         digest, value, _, _, _, _, enabled = contract.functions.head(tenant, SANCTIONS_KIND, scope).call(
@@ -208,12 +222,28 @@ def _verify_published(target, contract, tenant, scope, snapshot, receipt) -> Non
     elif target == "quorum":
         if contract.functions.halted(tenant).call(block_identifier=number):
             raise PublishError("Quorum checkpoint entered disagreement halt during attestation")
-        return
+        digest, root, revision, *_ = contract.functions.head(tenant, scope).call(block_identifier=number)
+        if bytes(digest).hex() == snapshot.digest and root == int(snapshot.root) and revision == snapshot.revision:
+            return "published"
+        if quorum_context is None:
+            raise PublishError("Quorum checkpoint head was not updated after attestation")
+        operator, config_epoch, expected_revision = quorum_context
+        proposal_key = quorum_proposal_key(
+            tenant,
+            scope,
+            config_epoch=config_epoch,
+            expected_revision=expected_revision,
+            approval_revision=snapshot.revision,
+        )
+        if not contract.functions.hasAttested(proposal_key, operator).call(block_identifier=number):
+            raise PublishError("Quorum attestation was neither finalized nor recorded on-chain")
+        return "pending"
     else:
         digest, root, revision, *_ = contract.functions.head(tenant, scope).call(block_identifier=number)
         matches = root == int(snapshot.root) and revision == snapshot.revision
     if not matches or bytes(digest).hex() != snapshot.digest:
         raise PublishError("Published head does not match the approval after inclusion")
+    return "published"
 
 
 def main(
@@ -245,11 +275,13 @@ def main(
         if not key:
             raise PublishError("PILOT_PUBLISHER_PRIVATE_KEY is required to broadcast")
         account = Account.from_key(key)
+        quorum_context: tuple[str, int, int] | None = None
         if args.target == "quorum":
             contract, tenant, _scope = prepared["verify"]
             epoch = contract.functions.configEpochs(tenant).call(block_identifier=plan["block"])
             if not contract.functions.isOperator(tenant, epoch, account.address).call(block_identifier=plan["block"]):
                 raise PublishError("Signing key is not an active quorum operator for this tenant")
+            quorum_context = (account.address, epoch, plan["current_revision"])
         elif account.address.lower() != plan["publisher"]:
             raise PublishError("Signing key is not the configured tenant publisher")
         if environ.get("SKIP_CONFIRM") != "1" and prompt("Type 'publish' to broadcast: ").strip() != "publish":
@@ -267,7 +299,15 @@ def main(
         receipt = web3.eth.wait_for_transaction_receipt(tx_hash, timeout=180)
         if receipt["status"] != 1:
             raise PublishError("Publication transaction reverted")
-        _verify_published(args.target, *prepared["verify"], signed.snapshot, receipt)
+        outcome = _verify_published(
+            args.target, *prepared["verify"], signed.snapshot, receipt, quorum_context=quorum_context
+        )
+        if outcome == "pending":
+            print(
+                f"Recorded pending quorum attestation in block {receipt['blockNumber']} "
+                f"(tx 0x{bytes(tx_hash).hex()}); quorum threshold not yet reached, sanctions head not updated"
+            )
+            return 0 if args.allow_pending else 2
         print(f"Published sanctions head in block {receipt['blockNumber']} (tx 0x{bytes(tx_hash).hex()})")
         return 0
     except (OSError, ValueError, PublishError) as exc:

@@ -22,7 +22,7 @@
 import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { AbiCoder, ZeroAddress, getAddress, isAddress, keccak256 } from "ethers";
+import { AbiCoder, ZeroAddress, getAddress, getCreateAddress, isAddress, keccak256 } from "ethers";
 import { NETWORKS } from "./networks";
 
 export const PILOT_PROFILE = "pilot-transfer-v3";
@@ -59,7 +59,10 @@ export interface PilotArtifacts {
 
 export interface PilotContractRecord {
   address: string;
-  deployTxHash: string;
+  /** Transaction hash; absent only if interrupted between pre-broadcast persistence and RPC receipt of hash. */
+  deployTxHash?: string;
+  /** Deployer account nonce reserved before broadcasting so interrupted runs can reconcile deterministically. */
+  deployNonce?: number;
   constructorArguments: unknown[];
   /** Absent while the deployment transaction is recorded but not yet confirmed. */
   blockNumber?: number;
@@ -338,6 +341,29 @@ export async function deployPilot(context: PilotDeployContext): Promise<PilotDep
   };
   /** Records the receipt and runtime code hashes of a deployment transaction already in the manifest. */
   const finalize = async (name: PilotContractName, entry: PilotContractRecord) => {
+    if (!entry.deployTxHash) {
+      const code = await ethers.provider.getCode(entry.address);
+      if (code !== "0x") {
+        Object.assign(entry, runtimeHashes(code));
+        save();
+        log(`  ${name}: ${entry.address} (reconciled pre-broadcast intent from on-chain code)`);
+        return;
+      }
+      if (entry.deployNonce !== undefined) {
+        const pendingNonce = await ethers.provider.getTransactionCount(manifest.deployer, "pending");
+        if (pendingNonce > entry.deployNonce) {
+          throw new Error(
+            `${name} pre-broadcast intent at ${entry.address} (nonce ${entry.deployNonce}) is recorded in ` +
+              `${manifestPath} and that nonce is already pending or used on-chain without code at ${entry.address}. ` +
+              "Reconcile before retrying; nothing was redeployed."
+          );
+        }
+      }
+      throw new Error(
+        `${name} pre-broadcast intent at ${entry.address} is recorded in ${manifestPath} without a transaction hash ` +
+          "and no code is deployed yet. Inspect deployer nonce/history before retrying; nothing was redeployed."
+      );
+    }
     const receipt = await ethers.provider.getTransactionReceipt(entry.deployTxHash);
     const code = receipt ? await ethers.provider.getCode(entry.address) : "0x";
     if (!receipt || receipt.status !== 1 || receipt.contractAddress?.toLowerCase() !== entry.address.toLowerCase() ||
@@ -398,13 +424,22 @@ export async function deployPilot(context: PilotDeployContext): Promise<PilotDep
           : name === "PilotCurrentRegistry"
             ? [config.registryAdmin, (manifest.contracts.PilotGroth16Verifier as PilotContractRecord).address]
             : [config.checkpointAdmin];
-      const factory = await ethers.getContractFactory(name, deployer);
-      const contract = await factory.deploy(...constructorArguments);
-      const entry: PilotContractRecord = { address: await contract.getAddress(),
-        deployTxHash: contract.deploymentTransaction()!.hash, constructorArguments };
-      // Persist the pending transaction first so an interrupted run resumes it instead of redeploying.
+      const deployNonce = await ethers.provider.getTransactionCount(deployer.address, "pending");
+      const predictedAddress = getCreateAddress({ from: deployer.address, nonce: deployNonce });
+      const entry: PilotContractRecord = {
+        address: predictedAddress,
+        deployNonce,
+        constructorArguments,
+      };
+      // Persist deterministic pre-broadcast intent BEFORE sending any transaction so a crash
+      // during RPC submission never causes a silent duplicate deployment on retry.
       manifest.contracts[name] = entry;
       manifest.status = "in-progress";
+      save();
+      const factory = await ethers.getContractFactory(name, deployer);
+      const contract = await factory.deploy(...constructorArguments, { nonce: deployNonce });
+      entry.address = await contract.getAddress();
+      entry.deployTxHash = contract.deploymentTransaction()!.hash;
       save();
       await contract.waitForDeployment();
       await finalize(name, entry);

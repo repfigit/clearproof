@@ -7,7 +7,13 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from src.adapters.fireblocks import FireblocksBinding, FireblocksError, FireblocksVerifier, b64encode
+from src.adapters.fireblocks import (
+    FireblocksBinding,
+    FireblocksError,
+    FireblocksVerifier,
+    b64encode,
+    fireblocks_source_sequence,
+)
 from src.reconciliation.events import TransferEvent, TransferScope, reconcile
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/fireblocks/transaction-status-v2.json"
@@ -46,7 +52,13 @@ def test_signed_fixture_maps_custody_without_finality_or_private_fields(setup):
     raw = FIXTURE.read_bytes()
     event = verifier.verify(raw, sign(raw, key), binding, now_ms=NOW)
     assert event.state == "completed" and event.dimension == "custody"
-    assert event.source_sequence == 1700000000000 and event.occurred_at == 1700000000
+    expected_seq = fireblocks_source_sequence(
+        created_at_ms=1700000000000,
+        event_type="transaction.status.updated",
+        status="COMPLETED",
+        event_id="11111111-1111-4111-8111-111111111111",
+    )
+    assert event.source_sequence == expected_seq and event.occurred_at == 1700000000
     assert "synthetic-private-marker" not in event.model_dump_json()
     report = reconcile(binding.scope, (TransferEvent(**event.model_dump(), ingested_at=NOW // 1000),), now=NOW // 1000)
     assert report.states["chain"] == report.states["compliance"] == "unknown"

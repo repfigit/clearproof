@@ -106,7 +106,7 @@ async def test_malformed_ofac_xml_keeps_raw_digest_but_reports_parse_failure():
     ) as client:
         addresses, metadata = await builder.fetch_ofac_sdn_xml(client)
     assert addresses == []
-    assert metadata["fetched"] is True
+    assert metadata["fetched"] is False
     assert metadata["sha256"] == hashlib.sha256(payload).hexdigest()
     assert metadata["error"]
     assert "addresses_found" not in metadata

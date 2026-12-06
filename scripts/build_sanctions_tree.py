@@ -196,7 +196,6 @@ async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict
         print(f"  Fetching OFAC SDN XML from {OFAC_SDN_XML_URL} ...")
         resp = await client.get(OFAC_SDN_XML_URL, timeout=HTTP_TIMEOUT)
         resp.raise_for_status()
-        meta["fetched"] = True
         meta["status_code"] = resp.status_code
         meta["content_length"] = len(resp.content)
         meta["sha256"] = sha256_bytes(resp.content)
@@ -227,6 +226,7 @@ async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict
             if _looks_like_eth_address(token):
                 addresses.append(token)
 
+        meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
         print(f"    Found {meta['addresses_found']} addresses in OFAC SDN XML")
 
@@ -251,7 +251,6 @@ async def fetch_ofac_consolidated_xml(client: httpx.AsyncClient) -> tuple[list[s
         print(f"  Fetching OFAC consolidated XML from {OFAC_CONS_ADVANCED_XML_URL} ...")
         resp = await client.get(OFAC_CONS_ADVANCED_XML_URL, timeout=HTTP_TIMEOUT)
         resp.raise_for_status()
-        meta["fetched"] = True
         meta["status_code"] = resp.status_code
         meta["content_length"] = len(resp.content)
         meta["sha256"] = sha256_bytes(resp.content)
@@ -282,6 +281,7 @@ async def fetch_ofac_consolidated_xml(client: httpx.AsyncClient) -> tuple[list[s
             if _looks_like_eth_address(token):
                 addresses.append(token)
 
+        meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
         print(f"    Found {meta['addresses_found']} addresses in OFAC consolidated XML")
 
@@ -300,17 +300,18 @@ async def fetch_eu_sanctions_xml(client: httpx.AsyncClient) -> tuple[list[str], 
         print(f"  Fetching EU sanctions XML from {EU_SANCTIONS_URL} ...")
         resp = await client.get(EU_SANCTIONS_URL, timeout=HTTP_TIMEOUT, follow_redirects=True)
         resp.raise_for_status()
-        meta["fetched"] = True
         meta["status_code"] = resp.status_code
         meta["content_length"] = len(resp.content)
         meta["sha256"] = sha256_bytes(resp.content)
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
-        for token in resp.text.split():
-            token = token.strip("\"'<>")
-            if _looks_like_eth_address(token):
-                addresses.append(token)
+        root = ET.fromstring(resp.content)
+        for elem in root.iter():
+            for text in (elem.text, elem.tail, *elem.attrib.values()):
+                if text and _ETH_ADDRESS_PREFIX in text.lower():
+                    addresses.extend(_extract_eth_addresses_from_text(text))
 
+        meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
         print(f"    Found {meta['addresses_found']} addresses in EU sanctions XML")
 

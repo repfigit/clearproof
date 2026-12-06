@@ -20,7 +20,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { ZeroAddress, getAddress, isAddress } from "ethers";
+import { ZeroAddress, getAddress, getCreateAddress, isAddress, keccak256 } from "ethers";
 import { LOCAL_NETWORKS, assertPilotNetwork, pilotChainId } from "./pilot-deployment";
 
 export const PILOT_GOVERNED_MANIFEST_SCHEMA = "clearproof-pilot-governed-deployment-v1";
@@ -29,11 +29,22 @@ export const PILOT_GOVERNED_CONTRACTS = [
   "PilotQuorumCheckpoint",
   "PilotGovernedRegistry",
 ] as const;
+export type PilotGovernedContractName = (typeof PILOT_GOVERNED_CONTRACTS)[number];
+
+export interface GovernedContractRecord {
+  address: string;
+  deployNonce?: number;
+  deployTxHash?: string;
+  blockNumber?: number;
+  runtimeCodeHash?: string;
+}
 
 export interface GovernedDeploymentManifest {
   schema: typeof PILOT_GOVERNED_MANIFEST_SCHEMA;
+  status?: "in-progress" | "complete";
   network: string;
   chainId: string;
+  deployer?: string;
   admin: string;
   minTimelockSeconds: number;
   contracts: {
@@ -41,6 +52,7 @@ export interface GovernedDeploymentManifest {
     PilotQuorumCheckpoint: string;
     PilotGovernedRegistry: string;
   };
+  deploymentRecords?: Partial<Record<PilotGovernedContractName, GovernedContractRecord>>;
 }
 
 export interface GovernedDeployOptions {
@@ -69,6 +81,25 @@ function resolveAdmin(networkName: string, admin: string | undefined, deployer: 
   return getAddress(admin);
 }
 
+function writeManifestAtomic(filePath: string, payload: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const data = JSON.stringify(payload, null, 2) + "\n";
+  try {
+    const fd = fs.openSync(tempPath, "wx", 0o600);
+    try {
+      fs.writeSync(fd, data, 0, "utf8");
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tempPath, filePath);
+  } catch (err) {
+    fs.rmSync(tempPath, { force: true });
+    throw err;
+  }
+}
+
 export async function deployPilotGoverned(
   ethersLib: typeof import("hardhat").ethers,
   options: GovernedDeployOptions
@@ -86,51 +117,160 @@ export async function deployPilotGoverned(
     throw new Error("minTimelockSeconds must be a positive integer");
   }
 
-  log("Governed pilot deployment (development-unapproved)");
-  log(`  network:   ${options.networkName} (chain ${chainId})`);
-  log(`  deployer:  ${deployer.address}`);
-  log(`  admin:     ${admin}`);
-  log(`  timelock:  ${minTimelockSeconds}s`);
-  log(`  contracts: ${PILOT_GOVERNED_CONTRACTS.join(", ")}`);
-  if (!options.skipConfirm) {
-    if (!options.confirm) {
-      throw new Error("Aborted: no confirm callback was given and skipConfirm is not set; no transaction was sent.");
+  let manifest: GovernedDeploymentManifest;
+  if (options.manifestOutPath && fs.existsSync(options.manifestOutPath)) {
+    const existing = JSON.parse(fs.readFileSync(options.manifestOutPath, "utf8")) as GovernedDeploymentManifest;
+    if (
+      existing.schema !== PILOT_GOVERNED_MANIFEST_SCHEMA ||
+      existing.network !== options.networkName ||
+      existing.chainId !== String(chainId) ||
+      existing.admin !== admin ||
+      existing.minTimelockSeconds !== minTimelockSeconds
+    ) {
+      throw new Error(
+        `Existing governed deployment manifest ${options.manifestOutPath} does not match target parameters`
+      );
     }
-    if ((await options.confirm('Type "deploy" to send these deployment transactions: ')).trim() !== "deploy") {
-      throw new Error("Aborted: deployment was not confirmed; no transaction was sent.");
+    if (existing.deployer && existing.deployer !== deployer.address) {
+      throw new Error(
+        `Existing governed deployment manifest ${options.manifestOutPath} was started by ${existing.deployer}; ` +
+          `resume with that deployer (now ${deployer.address}).`
+      );
     }
+    manifest = {
+      ...existing,
+      deployer: existing.deployer ?? deployer.address,
+      deploymentRecords: existing.deploymentRecords ?? {},
+    };
+  } else {
+    manifest = {
+      schema: PILOT_GOVERNED_MANIFEST_SCHEMA,
+      status: "in-progress",
+      network: options.networkName,
+      chainId: String(chainId),
+      deployer: deployer.address,
+      admin,
+      minTimelockSeconds,
+      contracts: {
+        PilotVerifierRouter: "",
+        PilotQuorumCheckpoint: "",
+        PilotGovernedRegistry: "",
+      },
+      deploymentRecords: {},
+    };
   }
 
-  const Router = await ethersLib.getContractFactory("PilotVerifierRouter", deployer);
-  const router = await Router.deploy(admin, minTimelockSeconds);
-  await router.waitForDeployment();
-  const routerAddr = await router.getAddress();
-
-  const Quorum = await ethersLib.getContractFactory("PilotQuorumCheckpoint", deployer);
-  const quorum = await Quorum.deploy(admin);
-  await quorum.waitForDeployment();
-  const quorumAddr = await quorum.getAddress();
-
-  const Registry = await ethersLib.getContractFactory("PilotGovernedRegistry", deployer);
-  const registry = await Registry.deploy(admin, routerAddr, quorumAddr);
-  await registry.waitForDeployment();
-  const registryAddr = await registry.getAddress();
-
-  const manifest: GovernedDeploymentManifest = {
-    schema: PILOT_GOVERNED_MANIFEST_SCHEMA,
-    network: options.networkName,
-    chainId: String(chainId),
-    admin,
-    minTimelockSeconds,
-    contracts: {
-      PilotVerifierRouter: routerAddr,
-      PilotQuorumCheckpoint: quorumAddr,
-      PilotGovernedRegistry: registryAddr,
-    },
+  const save = () => {
+    if (options.manifestOutPath) {
+      writeManifestAtomic(options.manifestOutPath, manifest);
+    }
   };
-  if (options.manifestOutPath) {
-    fs.mkdirSync(path.dirname(options.manifestOutPath), { recursive: true });
-    fs.writeFileSync(options.manifestOutPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+
+  const finalize = async (name: PilotGovernedContractName, record: GovernedContractRecord) => {
+    if (!record.deployTxHash) {
+      const code = await ethersLib.provider.getCode(record.address);
+      if (code !== "0x") {
+        record.runtimeCodeHash = keccak256(code);
+        manifest.contracts[name] = record.address;
+        save();
+        return;
+      }
+      if (record.deployNonce !== undefined) {
+        const pendingNonce = await ethersLib.provider.getTransactionCount(manifest.deployer!, "pending");
+        if (pendingNonce > record.deployNonce) {
+          throw new Error(
+            `${name} pre-broadcast intent at ${record.address} (nonce ${record.deployNonce}) is pending or used ` +
+              "on-chain without deployed code; reconcile before retrying."
+          );
+        }
+      }
+      throw new Error(
+        `${name} pre-broadcast intent at ${record.address} has no transaction hash and no on-chain code; ` +
+          "inspect deployer nonce before retrying."
+      );
+    }
+    const receipt = await ethersLib.provider.getTransactionReceipt(record.deployTxHash);
+    const code = receipt ? await ethersLib.provider.getCode(record.address) : "0x";
+    if (!receipt || receipt.status !== 1 || receipt.contractAddress?.toLowerCase() !== record.address.toLowerCase() || code === "0x") {
+      throw new Error(
+        `${name} deployment ${record.deployTxHash} is recorded but not confirmed with code at ${record.address}; ` +
+          "retry once mined without redeploying."
+      );
+    }
+    record.blockNumber = receipt.blockNumber;
+    record.runtimeCodeHash = keccak256(code);
+    manifest.contracts[name] = record.address;
+    save();
+  };
+
+  const missing: PilotGovernedContractName[] = [];
+  for (const name of PILOT_GOVERNED_CONTRACTS) {
+    const existingRecord = manifest.deploymentRecords?.[name];
+    const existingAddr = manifest.contracts[name];
+    if (existingRecord) {
+      if (!existingRecord.runtimeCodeHash) {
+        await finalize(name, existingRecord);
+      } else {
+        const liveHash = keccak256(await ethersLib.provider.getCode(existingRecord.address));
+        if (liveHash !== existingRecord.runtimeCodeHash) {
+          throw new Error(`${name} runtime code hash at ${existingRecord.address} differs from manifest`);
+        }
+        manifest.contracts[name] = existingRecord.address;
+      }
+    } else if (existingAddr) {
+      const code = await ethersLib.provider.getCode(existingAddr);
+      if (code === "0x") {
+        throw new Error(`${name} address ${existingAddr} in manifest has no deployed code`);
+      }
+      manifest.deploymentRecords![name] = { address: existingAddr, runtimeCodeHash: keccak256(code) };
+    } else {
+      missing.push(name);
+    }
   }
+
+  if (missing.length > 0) {
+    log("Governed pilot deployment (development-unapproved)");
+    log(`  network:   ${options.networkName} (chain ${chainId})`);
+    log(`  deployer:  ${deployer.address}`);
+    log(`  admin:     ${admin}`);
+    log(`  timelock:  ${minTimelockSeconds}s`);
+    log(`  contracts: ${missing.join(", ")}`);
+    if (!options.skipConfirm) {
+      if (!options.confirm) {
+        throw new Error("Aborted: no confirm callback was given and skipConfirm is not set; no transaction was sent.");
+      }
+      if ((await options.confirm('Type "deploy" to send these deployment transactions: ')).trim() !== "deploy") {
+        throw new Error("Aborted: deployment was not confirmed; no transaction was sent.");
+      }
+    }
+
+    for (const name of missing) {
+      const ctorArgs: unknown[] =
+        name === "PilotVerifierRouter"
+          ? [admin, minTimelockSeconds]
+          : name === "PilotQuorumCheckpoint"
+            ? [admin]
+            : [admin, manifest.contracts.PilotVerifierRouter, manifest.contracts.PilotQuorumCheckpoint];
+      const deployNonce = await ethersLib.provider.getTransactionCount(deployer.address, "pending");
+      const predictedAddress = getCreateAddress({ from: deployer.address, nonce: deployNonce });
+      const record: GovernedContractRecord = { address: predictedAddress, deployNonce };
+      // Persist deterministic pre-broadcast intent atomically BEFORE sending the transaction.
+      manifest.deploymentRecords![name] = record;
+      manifest.contracts[name] = predictedAddress;
+      manifest.status = "in-progress";
+      save();
+      const Factory = await ethersLib.getContractFactory(name, deployer);
+      const contract = await Factory.deploy(...ctorArgs, { nonce: deployNonce });
+      record.address = await contract.getAddress();
+      record.deployTxHash = contract.deploymentTransaction()!.hash;
+      manifest.contracts[name] = record.address;
+      save();
+      await contract.waitForDeployment();
+      await finalize(name, record);
+    }
+  }
+
+  manifest.status = "complete";
+  save();
   return manifest;
 }

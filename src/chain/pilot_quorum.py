@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from eth_abi import encode as abi_encode
 from web3 import Web3
 
 from src.chain.pilot_checkpoint import tenant_checkpoint_hash
@@ -108,7 +109,36 @@ PILOT_QUORUM_CHECKPOINT_ABI = [
         "stateMutability": "view",
         "type": "function",
     },
+    {
+        "inputs": [
+            {"internalType": "bytes32", "name": "proposalKey", "type": "bytes32"},
+            {"internalType": "address", "name": "operator", "type": "address"},
+        ],
+        "name": "hasAttested",
+        "outputs": [{"internalType": "bool", "name": "", "type": "bool"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
 ]
+
+
+def quorum_proposal_key(
+    tenant_hash: bytes,
+    root_scope: bytes,
+    *,
+    config_epoch: int,
+    expected_revision: int,
+    approval_revision: int,
+) -> bytes:
+    """Compute ``PilotQuorumCheckpoint`` pending proposal key for ``hasAttested(key, operator)``."""
+    return bytes(
+        Web3.keccak(
+            abi_encode(
+                ["bytes32", "bytes32", "uint64", "uint64", "uint64"],
+                [tenant_hash, root_scope, config_epoch, expected_revision, approval_revision],
+            )
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -131,17 +161,24 @@ def read_quorum_checkpoint(
     *,
     tenant_id: str,
     root_scope_id: str,
+    block_identifier: int | str = "latest",
 ) -> OnChainQuorumHead:
-    """Read current N-of-M quorum root checkpoint and disagreement-halt status from EVM."""
+    """Read current N-of-M quorum root checkpoint and halt status pinned to a single block."""
     checksum = Web3.to_checksum_address(contract_address)
     contract = w3.eth.contract(address=checksum, abi=PILOT_QUORUM_CHECKPOINT_ABI)
     t_hash = tenant_checkpoint_hash(tenant_id)
     s_hash = bytes.fromhex(root_scope_id)
     if len(s_hash) != 32:
         raise ValueError("root_scope_id must be a 32-byte hex digest")
-    raw = contract.functions.head(t_hash, s_hash).call()
-    current = bool(contract.functions.isCurrent(t_hash, s_hash).call())
-    is_halted = bool(contract.functions.halted(t_hash).call())
+    block = w3.eth.get_block(block_identifier)
+    pin = block["number"]
+    block_hash = bytes(block["hash"])
+    raw = contract.functions.head(t_hash, s_hash).call(block_identifier=pin)
+    current = bool(contract.functions.isCurrent(t_hash, s_hash).call(block_identifier=pin))
+    is_halted = bool(contract.functions.halted(t_hash).call(block_identifier=pin))
+    confirmed = w3.eth.get_block(pin)
+    if bytes(confirmed["hash"]) != block_hash:
+        raise ValueError("Quorum checkpoint block changed during read")
     return OnChainQuorumHead(
         snapshot_digest=bytes(raw[0]).hex(),
         root=str(int(raw[1])),

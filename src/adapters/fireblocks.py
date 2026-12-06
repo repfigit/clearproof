@@ -26,6 +26,31 @@ STATUS = {
     "CANCELLED": "cancelled",
 }
 
+_FIREBLOCKS_STAGE_RANK = {
+    ("transaction.created", "SUBMITTED"): 0,
+    ("transaction.status.updated", "SUBMITTED"): 1,
+    ("transaction.created", "BROADCASTING"): 2,
+    ("transaction.status.updated", "BROADCASTING"): 2,
+    ("transaction.created", "CONFIRMING"): 3,
+    ("transaction.status.updated", "CONFIRMING"): 3,
+    ("transaction.created", "COMPLETED"): 4,
+    ("transaction.status.updated", "COMPLETED"): 4,
+    ("transaction.created", "FAILED"): 5,
+    ("transaction.status.updated", "FAILED"): 5,
+    ("transaction.created", "CANCELLED"): 6,
+    ("transaction.status.updated", "CANCELLED"): 6,
+}
+# 42-bit millisecond ceiling (year 2109) leaves 11 bits (2048 deterministic intra-ms slots)
+# inside JavaScript/PostgreSQL safe-integer source_sequence <= 2**53 - 1.
+_MAX_CREATED_AT_MS = (1 << 42) - 1
+
+
+def fireblocks_source_sequence(*, created_at_ms: int, event_type: str, status: str, event_id: str) -> int:
+    """Derive a deterministic, causally ordered, collision-resistant sequence within 1..2**53-1."""
+    stage = _FIREBLOCKS_STAGE_RANK[(event_type, status)]
+    tiebreak = hashlib.sha256(f"clearproof/fireblocks-seq/v1\0{event_id}".encode("utf-8")).digest()[0]
+    return created_at_ms * 2048 + stage * 256 + tiebreak
+
 
 class FireblocksError(ValueError):
     pass
@@ -126,7 +151,7 @@ class FireblocksVerifier:
         created = value["createdAt"]
         if (
             type(created) is not int
-            or not 1 <= created <= now_ms
+            or not 1 <= created <= min(now_ms, _MAX_CREATED_AT_MS)
             or now_ms - created > self.max_age_ms
             or created < self.valid_from
             or type(data) is not dict
@@ -138,13 +163,22 @@ class FireblocksVerifier:
             or data.get("operation") != "TRANSFER"
         ):
             raise ValueError("Notification does not match the authorized transaction")
+        event_id = value["id"]
+        status = data["status"]
+        if type(event_id) is not str or not event_id:
+            raise ValueError("Notification is missing canonical event identifier")
         return SourceEvent(
             scope=binding.scope,
             source_id=binding.source_id,
-            source_event_id=value["id"],
-            source_sequence=created,
+            source_event_id=event_id,
+            source_sequence=fireblocks_source_sequence(
+                created_at_ms=created,
+                event_type=value["eventType"],
+                status=status,
+                event_id=event_id,
+            ),
             dimension="custody",
-            state=STATUS[data["status"]],
+            state=STATUS[status],
             occurred_at=created // 1000,
             evidence_digest=hashlib.sha256(raw).hexdigest(),
         )
