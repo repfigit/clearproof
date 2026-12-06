@@ -36,6 +36,10 @@ class WalletChallengeLimit(WalletOwnershipError):
 class WalletDelegationReview(WalletOwnershipError):
     """Delegated or malformed-indicator wallet: evidence stays, eligibility pauses."""
 
+    def __init__(self, message: str, *, delegation: dict | None = None):
+        super().__init__(message)
+        self.delegation = dict(delegation) if isinstance(delegation, dict) else None
+
 
 class WalletOwnershipService:
     # Hard, per-tenant daily bound, enforced under the same transaction lock as
@@ -257,7 +261,11 @@ class WalletOwnershipService:
             entries = self._delegation_log_entries(log_record.value if log_record else None)
             if current_rev != expected_revision and entries:
                 latest = entries[-1]
-                if latest.get("checked") and now - latest.get("checked_at", 0) < self.delegation_recheck_seconds:
+                if (
+                    latest.get("checked")
+                    and now - latest.get("checked_at", 0) < self.delegation_recheck_seconds
+                    and self._delegation_review(fresh_status) == self._delegation_review(latest)
+                ):
                     return {"delegation": latest, "history": entries}
             entries.append(fresh_status)
             await tx.put(
@@ -419,7 +427,7 @@ class WalletOwnershipService:
         if delegation is not None:
             review = self._delegation_review(delegation)
             if review:
-                raise WalletDelegationReview(f"Wallet delegation review required: {review}")
+                raise WalletDelegationReview(f"Wallet delegation review required: {review}", delegation=delegation)
         return delegation
 
     async def _active_outside_lock(self, attestation_id, now):
@@ -432,7 +440,10 @@ class WalletOwnershipService:
             if result["delegation"] is not None:
                 review = self._delegation_review(result["delegation"])
                 if review:
-                    raise WalletDelegationReview(f"Wallet delegation review required: {review}")
+                    raise WalletDelegationReview(
+                        f"Wallet delegation review required: {review}",
+                        delegation=self._delegation_status(result["delegation"]),
+                    )
             # Re-verify revocation/credential/expiry/delegation under the tenant lock.
             async with self.store.transaction() as tx:
                 attestation, _ = await self._check_active_state(tx, attestation_id, now)
@@ -457,6 +468,9 @@ class WalletOwnershipService:
                 attestation, _ = await self._check_active_state(tx, attestation_id, now)
                 delegation = await self._check_delegation_on_tx(tx, attestation)
             active, reason = True, None
+        except WalletDelegationReview as exc:
+            active, reason = False, str(exc)
+            delegation = exc.delegation
         except (WalletOwnershipError, EnrollmentIneligible) as exc:
             active, reason = False, str(exc)
             async with self.store.transaction() as tx:

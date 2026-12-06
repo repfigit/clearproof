@@ -433,6 +433,66 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
             await svc_race2.issue_extension(att_v2.attestation_id, now=1010)
     assert ("wallet-extension", att_v2.attestation_id) not in race_rows
 
+    # Overlapping live rechecks: an earlier non-delegated commit never causes a conflicting
+    # delegated observation to be discarded.
+    race_rows.pop(("wallet-delegation-log", att_v2.attestation_id), None)
+
+    async def _probe_with_concurrent_clean(_addr):
+        race_rows[("wallet-delegation-log", att_v2.attestation_id)] = (
+            1,
+            {
+                "entries": [
+                    {
+                        "checked": True,
+                        "delegated": False,
+                        "delegate": None,
+                        "checked_at": 1009,
+                        "reason": None,
+                    }
+                ]
+            },
+        )
+        return {"delegated": True, "delegate": "0x" + "77" * 20, "indicator_malformed": False, "has_code": True}
+
+    svc_overlap = WalletOwnershipService(
+        SimpleNamespace(),
+        cipher,
+        principal,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        account_probe=_probe_with_concurrent_clean,
+        delegation_recheck_seconds=3600,
+    )
+    svc_overlap.store = _RaceStore()
+    overlap_res = await svc_overlap._recheck_delegation(att_v2, now=1010, force=True)
+    assert overlap_res["delegation"]["delegated"] is True
+    assert len(overlap_res["history"]) == 2
+    assert overlap_res["history"][-1]["delegated"] is True
+
+    # Failed status() returns the exact delegation evidence that caused the review error,
+    # even if the log is later cleared before status() finishes returning.
+    async def _recheck_delegated_then_cleared(*_args, **_kwargs):
+        race_rows[("wallet-delegation-log", att_v2.attestation_id)] = (
+            3,
+            {"entries": [{"checked": True, "delegated": False, "delegate": None, "checked_at": 1012, "reason": None}]},
+        )
+        return {
+            "delegation": {
+                "checked": True,
+                "delegated": True,
+                "delegate": "0x" + "77" * 20,
+                "checked_at": 1011,
+                "reason": None,
+            },
+            "history": [],
+        }
+
+    with patch.object(svc_overlap, "_recheck_delegation", side_effect=_recheck_delegated_then_cleared):
+        st_consistent = await svc_overlap.status(att_v2.attestation_id, now=1012)
+    assert st_consistent["wallet_ownership_verified"] is False
+    assert st_consistent["delegation"]["delegated"] is True
+    assert st_consistent["delegation"]["delegate"] == "0x" + "77" * 20
+
 
 def test_validate_retained_authorized_proof_rejects_malformed_and_mismatched():
     with pytest.raises(ValueError, match="missing required fields"):
