@@ -260,8 +260,10 @@ async def test_two_vasp_lost_ack_recovery_and_outbound_intent_over_pg(pg_db, mon
         await svc_a.send(send_req, now=now)
     assert attempts == 1
 
-    # Attempt 2: Retry with same delivery_id recovers VASP-B's persisted signed response cleanly!
-    recovered = await svc_a.send(send_req, now=now)
+    # Attempt 2: Retry with same delivery_id AFTER receipt expiry STILL recovers VASP-B's persisted signed ack!
+    post_expiry_now = b["receipt"]["expires_at"] + 60
+    monkeypatch.setattr(bilateral_route, "bilateral_time", lambda: post_expiry_now)
+    recovered = await svc_a.send(send_req, now=post_expiry_now)
     assert attempts == 2
     assert recovered["outcome"] == "accepted"
 

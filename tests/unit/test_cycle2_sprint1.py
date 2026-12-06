@@ -206,11 +206,31 @@ async def test_bilateral_receiver_uses_durable_replay_store():
     resp_json = resp.canonical_bytes().decode("utf-8")
 
     # Second call: exact authenticated retry recovers the exact persisted signed response from cache
+    # — even AFTER receipt["expires_at"] has passed!
     replay_store.get_cached_response = AsyncMock(
         return_value={"sender_did": b["sender_did"], "request_digest": retry_binding, "response_json": resp_json}
     )
-    recovered = await svc.receive(req, now=b["now"])
+    expired_retry_now = b["receipt"]["expires_at"] + 60
+    expired_retry_req = sign_bilateral_request(
+        payload,
+        sender_did=b["sender_did"],
+        recipient_did=b["recipient_did"],
+        sent_at=expired_retry_now,
+        signing_key=b["sender_key"],
+    )
+    recovered = await svc.receive(expired_retry_req, now=expired_retry_now)
     assert recovered == resp
+
+    # Cached row hit when payload lacks string receipt_id (early_binding is None) -> rejected
+    no_rid_req = sign_bilateral_request(
+        {"profile": "clearproof-trp-pilot-v3"},
+        sender_did=b["sender_did"],
+        recipient_did=b["recipient_did"],
+        sent_at=b["now"],
+        signing_key=b["sender_key"],
+    )
+    with pytest.raises(BilateralProtocolError, match="Duplicate bilateral request_id replay rejected"):
+        await svc.receive(no_rid_req, now=b["now"])
 
     # Third call: mismatched or legacy (response_json=None) or corrupted cached row rejects replay
     for bad_cached in (
@@ -303,18 +323,22 @@ async def test_declarative_bilateral_receivers_senders_and_evidence_recipients()
     assert isinstance(receivers[b["recipient_did"]].replay_store, BilateralReplayStore)
     assert receivers[b["recipient_did"]].seen_request_ids is None
 
-    # Without db or with use_durable_replay=False falls back to seen_request_ids set
-    receivers_mem = load_declarative_bilateral_receivers(None, recv_env)
-    assert receivers_mem[b["recipient_did"]].replay_store is None
-    assert receivers_mem[b["recipient_did"]].seen_request_ids == set()
+    # Without db or with use_durable_replay=False fails closed (durable ack recovery required)
+    with pytest.raises(ValueError, match="durable PostgreSQL replay storage"):
+        load_declarative_bilateral_receivers(None, recv_env)
 
-    # No transfers -> transfers_by_digest is None
-    no_tx_spec = {**receiver_spec, "transfers": [], "use_durable_replay": False}
+    # No transfers -> transfers_by_digest is None; use_durable_replay=False rejected
+    no_tx_spec = {**receiver_spec, "transfers": [], "use_durable_replay": True}
     receivers_no_tx = load_declarative_bilateral_receivers(
         db, {"PILOT_BILATERAL_RECEIVERS": json.dumps({"receivers": [no_tx_spec]})}
     )
     assert receivers_no_tx[b["recipient_did"]].transfers_by_digest is None
-    assert receivers_no_tx[b["recipient_did"]].replay_store is None
+    assert isinstance(receivers_no_tx[b["recipient_did"]].replay_store, BilateralReplayStore)
+    with pytest.raises(ValueError, match="use_durable_replay=true"):
+        load_declarative_bilateral_receivers(
+            db,
+            {"PILOT_BILATERAL_RECEIVERS": json.dumps({"receivers": [{**receiver_spec, "use_durable_replay": False}]})},
+        )
 
     # Duplicate receiver DID rejected
     with pytest.raises(ValueError, match="Duplicate bilateral receiver DID"):

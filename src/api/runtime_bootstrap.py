@@ -209,8 +209,12 @@ def load_declarative_bilateral_receivers(
     strict_json(raw_bytes, limit=262144)
     parsed = DeclarativeBilateralReceiversConfig.model_validate_json(raw_bytes)
     receivers: dict[str, BilateralReceiverConfig] = {}
-    replay_store = BilateralReplayStore(db) if db is not None else None
+    if db is None:
+        raise ValueError("Bilateral receivers require durable PostgreSQL replay storage for ack recovery")
+    replay_store = BilateralReplayStore(db)
     for item in parsed.receivers:
+        if not item.use_durable_replay:
+            raise ValueError("Bilateral receivers require durable PostgreSQL replay storage (use_durable_replay=true)")
         if item.recipient_did in receivers:
             raise ValueError("Duplicate bilateral receiver DID")
         private_keys: dict[str, bytes] = {}
@@ -232,8 +236,8 @@ def load_declarative_bilateral_receivers(
             private_keys=private_keys,
             source_id=item.source_id,
             transfers_by_digest=transfers_by_digest,
-            replay_store=replay_store if item.use_durable_replay else None,
-            seen_request_ids=set() if (not item.use_durable_replay or replay_store is None) else None,
+            replay_store=replay_store,
+            seen_request_ids=None,
         )
     return receivers
 

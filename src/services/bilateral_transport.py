@@ -369,11 +369,40 @@ class BilateralReceiverService:
         now: int,
         source_sequence: int = 1,
     ) -> SignedBilateralResponse:
-        # Authenticate recipient and sender signature BEFORE resolver work or replay-cache access.
+        # Authenticate recipient and sender signature BEFORE replay-cache access or resolver work.
         signed_request = SignedBilateralRequest.model_validate(signed_request)
         if signed_request.recipient_did != self.config.recipient_did:
             raise BilateralProtocolError("Bilateral request recipient DID mismatch")
         self.config.peer_trust.verify_request(signed_request, now=now)
+
+        # Recover persisted signed acknowledgment on authenticated exact retry BEFORE receipt-expiry
+        # enforcement so a lost ack can still be recovered after receipt["expires_at"] passes.
+        raw_receipt_id = signed_request.payload.get("receipt_id") if isinstance(signed_request.payload, dict) else None
+        early_binding = (
+            record_digest(
+                "clearproof/bilateral-retry-binding/v3",
+                {
+                    "sender_did": signed_request.sender_did,
+                    "recipient_did": self.config.recipient_did,
+                    "request_id": signed_request.request_id,
+                    "receipt_id": raw_receipt_id,
+                },
+            )
+            if isinstance(raw_receipt_id, str)
+            else None
+        )
+        if self.config.replay_store is not None:
+            cached = await self.config.replay_store.get_cached_response(
+                self.config.recipient_did, signed_request.request_id
+            )
+            if cached is not None:
+                if early_binding is None:
+                    raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
+                return self._recover_cached_response(
+                    cached,
+                    expected_sender_did=signed_request.sender_did,
+                    expected_request_digest=early_binding,
+                )
 
         transfer, context = await self._resolve_transfer_and_context(signed_request)
         verified = verify_and_open_bilateral_request(
@@ -399,16 +428,6 @@ class BilateralReceiverService:
         )
         if self.config.seen_request_ids is not None and verified["request_id"] in self.config.seen_request_ids:
             raise BilateralProtocolError("Duplicate bilateral request_id replay rejected")
-        if self.config.replay_store is not None:
-            cached = await self.config.replay_store.get_cached_response(
-                self.config.recipient_did, verified["request_id"]
-            )
-            if cached is not None:
-                return self._recover_cached_response(
-                    cached,
-                    expected_sender_did=verified["sender_did"],
-                    expected_request_digest=retry_binding,
-                )
 
         if self.config.disposition_policy is not None:
             outcome, reason = self.config.disposition_policy(verified)
