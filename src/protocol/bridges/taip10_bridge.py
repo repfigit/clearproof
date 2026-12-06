@@ -112,16 +112,12 @@ class TAIP10Bridge:
         return signed
 
     @classmethod
-    def verify_verifiable_presentation(
+    def verify_verifiable_presentation_signature(
         cls,
         presentation: dict[str, Any],
         public_key: Ed25519PublicKey,
-        *,
-        receipt: dict[str, Any] | None = None,
-        context: Any = None,
-        authorization_request: dict[str, Any] | None = None,
     ) -> bool:
-        """Verify an Ed25519-signed TAIP-10 Verifiable Presentation and its pilot-transfer-v3 signals."""
+        """Verify only the Ed25519 signature and signal shape of a TAIP-10 VP (not bound to a receipt)."""
         proof = presentation.get("proof") if isinstance(presentation, dict) else None
         sig_hex = proof.get("proofValue") if isinstance(proof, dict) else None
         if not isinstance(sig_hex, str) or len(sig_hex) != 128:
@@ -131,7 +127,7 @@ class TAIP10Bridge:
             return False
         subject = credentials[0].get("credentialSubject")
         if not isinstance(subject, dict) or not _validate_taip10_subject_signals(
-            subject, receipt=receipt, context=context, authorization_request=authorization_request
+            subject, receipt=None, context=None, authorization_request=None
         ):
             return False
         try:
@@ -140,6 +136,24 @@ class TAIP10Bridge:
             return True
         except (ValueError, TypeError, InvalidSignature):
             return False
+
+    @classmethod
+    def verify_verifiable_presentation(
+        cls,
+        presentation: dict[str, Any],
+        public_key: Ed25519PublicKey,
+        *,
+        receipt: dict[str, Any],
+        context: Any,
+        authorization_request: dict[str, Any],
+    ) -> bool:
+        """Verify an Ed25519-signed TAIP-10 VP AND bind all signals and digests to a retained authorization."""
+        if not cls.verify_verifiable_presentation_signature(presentation, public_key):
+            return False
+        subject = presentation["verifiableCredential"][0]["credentialSubject"]
+        return _validate_taip10_subject_signals(
+            subject, receipt=receipt, context=context, authorization_request=authorization_request
+        )
 
     def build_pilot_verifiable_presentation(
         self,

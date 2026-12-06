@@ -239,8 +239,13 @@ export function verifyRootQuorumOffline(
   bundle: unknown,
   policy: unknown,
   now: number,
+  verifiedAt?: number,
 ): OfflineRootQuorumResult {
   if (!isNonNegativeSafeInt(now)) {
+    return { valid: false, validSigners: 0, threshold: 0, root: null, reasons: ['invalid_clock'] };
+  }
+  const reviewAt = verifiedAt === undefined ? now : verifiedAt;
+  if (!isNonNegativeSafeInt(reviewAt) || reviewAt < now) {
     return { valid: false, validSigners: 0, threshold: 0, root: null, reasons: ['invalid_clock'] };
   }
   const parsedPolicy = parseQuorumPolicy(policy);
@@ -312,7 +317,7 @@ export function verifyRootQuorumOffline(
     // only. Authority validity is judged against the signed snapshot's `issued_at` and the verifier clock.
     if (
       !(auth.notBefore <= issuedAt && now < auth.notAfter) ||
-      (auth.compromisedAt !== null && auth.compromisedAt <= now) ||
+      (auth.compromisedAt !== null && auth.compromisedAt <= reviewAt) ||
       (snap.kind === 'issuance-root' && (typeof snap.issuer_did !== 'string' || !auth.issuerDids.includes(snap.issuer_did)))
     ) {
       continue;
@@ -338,6 +343,7 @@ export function reconcileRootQuorumOffline(
   bundles: unknown,
   policy: unknown,
   now: number,
+  verifiedAt?: number,
 ): OfflineRootQuorumReconcileResult {
   if (!Array.isArray(bundles) || bundles.length === 0) {
     return { valid: false, root: null, conflictingRoots: [], reasons: ['empty_bundles'] };
@@ -346,7 +352,7 @@ export function reconcileRootQuorumOffline(
   const digests = new Set<string>();
   const roots = new Set<string>();
   for (const bundle of bundles) {
-    const res = verifyRootQuorumOffline(bundle, policy, now);
+    const res = verifyRootQuorumOffline(bundle, policy, now, verifiedAt);
     if (!res.valid || res.root === null) {
       return { valid: false, root: null, conflictingRoots: [], reasons: res.reasons };
     }

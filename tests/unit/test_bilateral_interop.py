@@ -816,25 +816,35 @@ def test_taip10_bridge_ed25519_signing_and_pilot_vp():
 
     unsigned_vp = bridge.build_pilot_verifiable_presentation(b["receipt"], b["record"], b["sender_did"])
     assert unsigned_vp["proof"]["proofValue"] == ""
-    assert TAIP10Bridge.verify_verifiable_presentation(unsigned_vp, signing_key.public_key()) is False
+    assert TAIP10Bridge.verify_verifiable_presentation_signature(unsigned_vp, signing_key.public_key()) is False
 
     signed_vp = bridge.build_pilot_verifiable_presentation(
         b["receipt"], b["record"], b["sender_did"], signing_key=signing_key
     )
     assert len(signed_vp["proof"]["proofValue"]) == 128
     assert signed_vp["verifiableCredential"][0]["credentialSubject"]["proof_profile"] == "pilot-transfer-v3"
-    assert TAIP10Bridge.verify_verifiable_presentation(signed_vp, signing_key.public_key()) is True
-    assert TAIP10Bridge.verify_verifiable_presentation(signed_vp, wrong_key.public_key()) is False
+    assert TAIP10Bridge.verify_verifiable_presentation_signature(signed_vp, signing_key.public_key()) is True
+    assert TAIP10Bridge.verify_verifiable_presentation_signature(signed_vp, wrong_key.public_key()) is False
+    assert (
+        TAIP10Bridge.verify_verifiable_presentation(
+            signed_vp,
+            signing_key.public_key(),
+            receipt=b["receipt"],
+            context=b["context"],
+            authorization_request=b["record"],
+        )
+        is True
+    )
 
     # Tampered VP fails verification
     tampered = json.loads(json.dumps(signed_vp))
     tampered["holder"] = "did:web:evil.example"
-    assert TAIP10Bridge.verify_verifiable_presentation(tampered, signing_key.public_key()) is False
+    assert TAIP10Bridge.verify_verifiable_presentation_signature(tampered, signing_key.public_key()) is False
 
     # Malformed signature / missing proof block
     bad_hex = json.loads(json.dumps(signed_vp))
     bad_hex["proof"]["proofValue"] = "z" * 128
-    assert TAIP10Bridge.verify_verifiable_presentation(bad_hex, signing_key.public_key()) is False
+    assert TAIP10Bridge.verify_verifiable_presentation_signature(bad_hex, signing_key.public_key()) is False
     with pytest.raises(ValueError, match="missing proof block"):
         TAIP10Bridge._signing_bytes({"holder": b["sender_did"]})
 

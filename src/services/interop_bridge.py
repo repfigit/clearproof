@@ -114,11 +114,11 @@ class UnifiedBilateralAdapter:
         presentation: dict[str, Any],
         *,
         public_key: Ed25519PublicKey,
-        receipt: dict[str, Any] | None = None,
-        context: Any = None,
-        authorization_request: dict[str, Any] | None = None,
+        receipt: dict[str, Any],
+        context: Any,
+        authorization_request: dict[str, Any],
     ) -> bool:
-        """Verify an Ed25519-signed TAIP-10 Verifiable Presentation and optional authorization bindings."""
+        """Verify an Ed25519-signed TAIP-10 Verifiable Presentation bound to a retained authorization."""
         return self._taip10.verify_verifiable_presentation(
             presentation,
             public_key,

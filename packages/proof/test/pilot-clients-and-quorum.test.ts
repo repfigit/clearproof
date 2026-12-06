@@ -581,5 +581,18 @@ describe('verifyRootQuorumOffline and reconcileRootQuorumOffline', () => {
     const omittedBundleSchema = { ...fullBundle } as Record<string, unknown>;
     delete omittedBundleSchema.schema_version;
     expect(verifyRootQuorumOffline(omittedBundleSchema, policy, 2100).valid).toBe(true);
+
+    // Separate historical review clock (verifiedAt) enforces compromise cutoffs identically to Python
+    const histCompPolicy = makePolicy({
+      authorities: [
+        policy.authorities[0],
+        { ...policy.authorities[1], compromised_at: 2500 },
+        policy.authorities[2],
+      ],
+    });
+    expect(verifyRootQuorumOffline(fullBundle, histCompPolicy, 2100, 2099).reasons).toEqual(['invalid_clock']);
+    expect(verifyRootQuorumOffline(fullBundle, histCompPolicy, 2100, 2499).valid).toBe(true);
+    expect(verifyRootQuorumOffline(fullBundle, histCompPolicy, 2100, 2500).reasons).toEqual(['insufficient_quorum']);
+    expect(reconcileRootQuorumOffline([fullBundle], histCompPolicy, 2100, 2500).reasons).toEqual(['insufficient_quorum']);
   });
 });

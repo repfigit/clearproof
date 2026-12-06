@@ -486,9 +486,65 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
         is None
     )
 
-    # 5. Valid advance both before and during persist(tx) commits using commit_now across receipt, envelope, and WORM
+    # Decision authority expiry and scheduled compromise taking effect before final_now roll back cleanly
+    short_dec_key = Ed25519PrivateKey.generate()
+    short_dec_auth = DecisionAuthority(
+        tenant_id=env["principal"].tenant_id,
+        chain_id=int(env["configuration"].context.deployment_chain_id),
+        registry_address=env["configuration"].context.deployment_address,
+        public_key=short_dec_key.public_key().public_bytes_raw().hex(),
+        not_before=now,
+        not_after=now + 12,
+    )
+    it_dec_exp = iter([now + 5, now + 12])
+    with pytest.raises(AuthorizationRejected, match="Decision authority expired"):
+        await authorizer.authorize(
+            env["credential"].credential_nonce,
+            env["proof_bytes"],
+            env["signals"],
+            env["fact_ids"],
+            idempotency_key="w1-7-final-decision-expired",
+            commit_clock=lambda: next(it_dec_exp),
+            **{**common, "decision_signer": DecisionSigner(short_dec_auth, short_dec_key)},
+        )
+
+    comp_dec_auth = DecisionAuthority(
+        tenant_id=env["principal"].tenant_id,
+        chain_id=int(env["configuration"].context.deployment_chain_id),
+        registry_address=env["configuration"].context.deployment_address,
+        public_key=short_dec_key.public_key().public_bytes_raw().hex(),
+        not_before=now,
+        not_after=env["credential"].expires_at,
+        compromised_at=now + 8,
+    )
+    it_dec_comp = iter([now + 5, now + 9])
+    with pytest.raises(ValueError, match="not trusted"):
+        await authorizer.authorize(
+            env["credential"].credential_nonce,
+            env["proof_bytes"],
+            env["signals"],
+            env["fact_ids"],
+            idempotency_key="w1-7-final-decision-compromised",
+            commit_clock=lambda: next(it_dec_comp),
+            **{**common, "decision_signer": DecisionSigner(comp_dec_auth, short_dec_key)},
+        )
+
+    # Clock advancing during the final awaited revalidation reads rolls back fail-closed
+    it_tick_during_final = iter([now + 5, now + 8, now + 9])
+    with pytest.raises(AuthorizationRejected, match="clock advanced during final revalidation"):
+        await authorizer.authorize(
+            env["credential"].credential_nonce,
+            env["proof_bytes"],
+            env["signals"],
+            env["fact_ids"],
+            idempotency_key="w1-7-tick-during-final-read",
+            commit_clock=lambda: next(it_tick_during_final),
+            **common,
+        )
+
+    # 5. Valid advance both before and during persist(tx) (with stable final read clock) commits cleanly
     commit_now = now + 10
-    it_ok = iter([commit_now, commit_now + 2])
+    it_ok = iter([commit_now, commit_now + 2, commit_now + 2])
     receipt = await authorizer.authorize(
         env["credential"].credential_nonce,
         env["proof_bytes"],

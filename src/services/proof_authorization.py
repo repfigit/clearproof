@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 from src.policy.fact_approval import FactTrustStore
 from src.protocol.canonical import record_digest
-from src.protocol.decision_attestation import DecisionSigner
+from src.protocol.decision_attestation import DecisionSigner, DecisionTrustStore
 from src.protocol.information_approval import InformationTrustStore, SignedInformationApproval
 from src.protocol.transfer_information import validate_transfer_information
 from src.prover.pilot_current import expected_current_signals
@@ -104,7 +104,7 @@ class ProofAuthorizationService(ProofInspectionService):
         if not inspection.cryptographic_valid or pre_decision is None or pre_decision.outcome != "ALLOW":
             raise AuthorizationRejected("Current proof and policy must yield ALLOW")
 
-        commit_state: dict[str, int] = {}
+        commit_state: dict[str, object] = {}
 
         async def persist(tx):
             # ``now`` was captured before pairing and the tenant-lock wait. Re-read the
@@ -189,6 +189,8 @@ class ProofAuthorizationService(ProofInspectionService):
             }
             receipt_id = record_digest("clearproof/local-authorization/v1", receipt)
             attested_decision = decision_signer.sign(receipt, self._context)
+            commit_state["receipt"] = receipt
+            commit_state["attested_decision"] = attested_decision
             await tx.put(
                 "proof",
                 proof_id,
@@ -221,13 +223,21 @@ class ProofAuthorizationService(ProofInspectionService):
         async def verify_final_deadline(tx):
             # Final persistence-boundary check executed AFTER the idempotency insert
             # and immediately before PostgreSQL commits, including full fact-authority
-            # observation-age and compromise reauthentication at ``final_now``.
+            # observation-age/compromise and decision-authority cutoffs.
             commit_now = commit_state["commit_now"]
+            committed_receipt = commit_state["receipt"]
+            committed_decision = commit_state["attested_decision"]
             final_now = effective_commit_clock()
             if type(final_now) is not int or not commit_now <= final_now < 2**53:
                 raise ValueError("Invalid authorization commit clock")
             if final_now >= int(signals[5]):
                 raise AuthorizationRejected("Proof expired before the authorization committed")
+            decision_authority = decision_signer.authority
+            if final_now >= decision_authority.not_after:
+                raise AuthorizationRejected("Decision authority expired before the authorization committed")
+            DecisionTrustStore([decision_authority]).verify(
+                committed_decision, committed_receipt, self._context, verified_at=final_now
+            )
             if final_now > commit_now:
                 information_trust.verify(
                     information_approval,
@@ -253,6 +263,11 @@ class ProofAuthorizationService(ProofInspectionService):
                 if final_decision is None or final_decision.outcome != "ALLOW":
                     raise AuthorizationRejected("Current proof and policy must yield ALLOW")
                 recipient_trust.select(recipient_key_id, self._inputs["transfer"], self._context, now=final_now)
+                # No awaits remain after this check; fail closed if the clock ticked
+                # during the final awaited revalidation reads before PostgreSQL commits.
+                post_read_now = effective_commit_clock()
+                if type(post_read_now) is not int or post_read_now != final_now:
+                    raise AuthorizationRejected("Authorization clock advanced during final revalidation")
 
         # Payload fingerprints stay inside the encrypted idempotency request digest;
         # public identifiers bind randomized ciphertext, never a guessable PII hash.

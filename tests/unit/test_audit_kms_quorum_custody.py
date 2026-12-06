@@ -175,15 +175,22 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
     with pytest.raises(ValueError, match="Invalid audit range"):
         await ledger.list_entries(after_sequence=-1)
 
-    # Append two entries (first uses 64-hex transfer_ref; second includes forbidden & unknown keys)
-    r1 = await ledger.append(
-        WormAuditAppendRequest(
-            event_type="proof-authorized",
-            transfer_ref="a" * 64,
-            occurred_at=1000,
-            metadata={"outcome": "ALLOW", "revision": 1},
+    # Append two entries (first is a structured system entry; second is a caller entry with forbidden & unknown keys)
+    from src.storage.worm_audit import append_worm_entry_on_conn
+
+    async with db.connection() as conn:
+        r1 = await append_worm_entry_on_conn(
+            conn,
+            ciph,
+            principal,
+            WormAuditAppendRequest(
+                event_type="policy_activated",
+                transfer_ref="a" * 64,
+                occurred_at=1000,
+                metadata={"policy_digest": "b" * 64, "revision": 1},
+            ),
+            origin="system",
         )
-    )
     assert r1["sequence"] == 1 and r1["prev_hash"] == GENESIS_HASH
 
     r2 = await ledger.append(
@@ -239,7 +246,7 @@ async def test_worm_audit_ledger_and_supervisor_export_full_branches():
         await exporter.export_pack(signing_key, exported_at=-1)
 
     pack = await exporter.export_pack(signing_key, exported_at=1020)
-    assert pack["supervision_summary"]["redacted_field_count"] == 2
+    assert pack["supervision_summary"]["redacted_field_count"] == 3
     assert "raw_pii" not in json.dumps(pack)
     assert "sar_review_flag" not in json.dumps(pack)
     assert verify_supervisor_pack(pack, signing_key.public_key()) == {"valid": True, "reasons": []}
@@ -399,7 +406,7 @@ def test_audit_routes_http_end_to_end_and_error_mappings(monkeypatch):
     r_ver = client.post("/pilot/audit/verify")
     assert r_ver.status_code == 200 and r_ver.json()["valid"] is True
     r_exp1 = client.post("/pilot/audit/export")
-    assert r_exp1.status_code == 200 and r_exp1.json()["supervision_summary"]["redacted_field_count"] == 1
+    assert r_exp1.status_code == 200 and r_exp1.json()["supervision_summary"]["redacted_field_count"] == 2
     assert r_exp1.json()["entries"][0]["entry_origin"] == "caller"
     r_exp2 = client.post("/pilot/audit/export", json={"max_entries": 10})
     assert r_exp2.status_code == 200

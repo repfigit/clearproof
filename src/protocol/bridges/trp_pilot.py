@@ -118,7 +118,7 @@ class BilateralPeerTrustStore:
             or not peer.not_before <= timestamp <= now + max_clock_skew_seconds
             or not timestamp < peer.not_after
             or not now < peer.not_after
-            or (peer.compromised_at is not None and peer.compromised_at <= now)
+            or (peer.compromised_at is not None and (peer.compromised_at <= now or peer.compromised_at <= timestamp))
         ):
             raise BilateralProtocolError("Bilateral signer is outside active peer authority")
         try:

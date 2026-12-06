@@ -91,7 +91,10 @@ class DecisionTrustStore:
             or (authority.tenant_id, authority.chain_id, authority.registry_address)
             != (statement.tenant_id, statement.chain_id, statement.registry_address)
             or not authority.not_before <= statement.decision_at < authority.not_after
-            or (authority.compromised_at is not None and authority.compromised_at <= verified_at)
+            or (
+                authority.compromised_at is not None
+                and (authority.compromised_at <= verified_at or authority.compromised_at <= statement.decision_at)
+            )
         ):
             raise DecisionTrustError("Decision signer is not trusted for this historical claim")
         if (

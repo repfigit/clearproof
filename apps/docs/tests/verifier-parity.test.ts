@@ -171,6 +171,25 @@ describe('cross-language verifier parity (Browser WebCrypto)', () => {
     const omittedBundleSchema = { ...q.bundle_a } as Record<string, unknown>;
     delete omittedBundleSchema.schema_version;
     expect((await verifyRootQuorumInBrowser(JSON.stringify(omittedBundleSchema), policyJson, q.valid_now)).valid).toBe(true);
+
+    // Separate historical review clock (verifiedAt) enforces compromise cutoffs identically to Python and Node
+    const histCompPolicy = {
+      ...q.policy,
+      authorities: q.policy.authorities.map((a: Record<string, unknown>, i: number) =>
+        i === 1 ? { ...a, compromised_at: q.valid_now + 500 } : a,
+      ),
+    };
+    const histPolicyJson = JSON.stringify(histCompPolicy);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), histPolicyJson, q.valid_now, q.valid_now - 1)).reasons)
+      .toEqual(['invalid_clock']);
+    expect((await reconcileRootQuorumInBrowser(JSON.stringify([q.bundle_a]), histPolicyJson, q.valid_now, q.valid_now - 1)).reasons)
+      .toEqual(['invalid_clock']);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), histPolicyJson, q.valid_now, q.valid_now + 499)).valid)
+      .toBe(true);
+    expect((await verifyRootQuorumInBrowser(JSON.stringify(q.bundle_a), histPolicyJson, q.valid_now, q.valid_now + 500)).reasons)
+      .toEqual(['insufficient_quorum']);
+    expect((await reconcileRootQuorumInBrowser(JSON.stringify([q.bundle_a]), histPolicyJson, q.valid_now, q.valid_now + 500)).reasons)
+      .toEqual(['insufficient_quorum']);
   });
 
   it('matches Python and Node supervisor pack verification', async () => {

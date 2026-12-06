@@ -129,6 +129,13 @@ SYSTEM_EVENT_EXPORT_METADATA_KEYS: dict[str, frozenset[str]] = {
 }
 
 SYSTEM_EXPORT_METADATA_KEYS = frozenset().union(*SYSTEM_EVENT_EXPORT_METADATA_KEYS.values())
+# System events whose transfer_ref is a trusted internal cryptographic digest produced by
+# Clearproof (excludes externally supplied transfer_ids on transfer_event_ingested and
+# scope-formatted refs on root_quorum_disagreement_halt).
+SYSTEM_TRUSTED_DIGEST_REF_EVENTS = frozenset(SYSTEM_EVENT_EXPORT_METADATA_KEYS) - {
+    "transfer_event_ingested",
+    "root_quorum_disagreement_halt",
+}
 
 # Strict structured allowlist for caller-authored and legacy entries: only typed hashes, DIDs,
 # enums, and positive integer revisions survive; nested containers and arbitrary text are stripped.
@@ -361,8 +368,16 @@ class SupervisorExportService:
                     strict_caller_schema=True,
                 )
             raw_ref = entry["transfer_ref"]
-            if isinstance(raw_ref, str) and (
-                HEX32_RE.fullmatch(raw_ref) or (is_system and SYSTEM_QUORUM_SCOPE_REF_RE.fullmatch(raw_ref))
+            if (
+                is_system
+                and isinstance(raw_ref, str)
+                and (
+                    (entry["event_type"] in SYSTEM_TRUSTED_DIGEST_REF_EVENTS and HEX32_RE.fullmatch(raw_ref))
+                    or (
+                        entry["event_type"] == "root_quorum_disagreement_halt"
+                        and SYSTEM_QUORUM_SCOPE_REF_RE.fullmatch(raw_ref)
+                    )
+                )
             ):
                 exported_ref = raw_ref
             else:

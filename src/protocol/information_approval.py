@@ -142,7 +142,10 @@ class InformationTrustStore:
             or not transfer.created_at <= approval.signed_at <= now + max_clock_skew_seconds
             or not now < approval.expires_at <= transfer.expires_at
             or authority is None
-            or (authority.compromised_at is not None and authority.compromised_at <= verified_at)
+            or (
+                authority.compromised_at is not None
+                and (authority.compromised_at <= verified_at or authority.compromised_at <= approval.signed_at)
+            )
             or authority.tenant_id != transfer.tenant_id
             or authority.chain_id != int(context.deployment_chain_id)
             or authority.registry_address != context.deployment_address

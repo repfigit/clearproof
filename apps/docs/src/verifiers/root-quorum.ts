@@ -246,6 +246,7 @@ async function verifyParsedQuorumBundle(
   bundle: unknown,
   parsedPolicy: ParsedBrowserQuorumPolicy,
   now: number,
+  reviewAt: number,
 ): Promise<{ valid: boolean; validSigners: number; root: string | null; snapshotDigest: string | null; reasons: string[] }> {
   if (
     !isPlainObject(bundle) ||
@@ -311,7 +312,7 @@ async function verifyParsedQuorumBundle(
     if (
       !auth ||
       !(auth.notBefore <= issuedAt && now < auth.notAfter) ||
-      (auth.compromisedAt !== null && auth.compromisedAt <= now) ||
+      (auth.compromisedAt !== null && auth.compromisedAt <= reviewAt) ||
       (snap.kind === 'issuance-root' &&
         (typeof snap.issuer_did !== 'string' || !auth.issuerDids.includes(snap.issuer_did)))
     ) {
@@ -336,6 +337,7 @@ export async function verifyRootQuorumInBrowser(
   bundleJson: string,
   policyJson: string,
   now: number,
+  verifiedAt?: number,
 ): Promise<BrowserRootQuorumResult> {
   const started = performance.now();
   const done = (
@@ -354,6 +356,8 @@ export async function verifyRootQuorumInBrowser(
     elapsed_ms: Math.max(0, Math.round(performance.now() - started)),
   });
   if (!isSafeNonNegativeInt(now)) return done(false, 0, 0, null, ['invalid_clock']);
+  const reviewAt = verifiedAt === undefined ? now : verifiedAt;
+  if (!isSafeNonNegativeInt(reviewAt) || reviewAt < now) return done(false, 0, 0, null, ['invalid_clock']);
   let bundle: unknown;
   let policy: unknown;
   try {
@@ -364,7 +368,7 @@ export async function verifyRootQuorumInBrowser(
   }
   const parsedPolicy = await parseBrowserQuorumPolicy(policy);
   if (parsedPolicy === null) return done(false, 0, 0, null, ['invalid_policy']);
-  const res = await verifyParsedQuorumBundle(bundle, parsedPolicy, now);
+  const res = await verifyParsedQuorumBundle(bundle, parsedPolicy, now, reviewAt);
   return done(res.valid, res.validSigners, parsedPolicy.threshold, res.root, res.reasons);
 }
 
@@ -377,6 +381,7 @@ export async function reconcileRootQuorumInBrowser(
   bundlesJson: string,
   policyJson: string,
   now: number,
+  verifiedAt?: number,
 ): Promise<BrowserRootQuorumResult> {
   const started = performance.now();
   const done = (
@@ -396,6 +401,8 @@ export async function reconcileRootQuorumInBrowser(
     elapsed_ms: Math.max(0, Math.round(performance.now() - started)),
   });
   if (!isSafeNonNegativeInt(now)) return done(false, 0, 0, null, [], ['invalid_clock']);
+  const reviewAt = verifiedAt === undefined ? now : verifiedAt;
+  if (!isSafeNonNegativeInt(reviewAt) || reviewAt < now) return done(false, 0, 0, null, [], ['invalid_clock']);
   let bundles: unknown;
   let policy: unknown;
   try {
@@ -414,7 +421,7 @@ export async function reconcileRootQuorumInBrowser(
   const roots = new Set<string>();
   let minSigners = Number.MAX_SAFE_INTEGER;
   for (const bundle of bundles) {
-    const res = await verifyParsedQuorumBundle(bundle, parsedPolicy, now);
+    const res = await verifyParsedQuorumBundle(bundle, parsedPolicy, now, reviewAt);
     if (!res.valid || res.root === null || res.snapshotDigest === null) {
       return done(false, res.validSigners, parsedPolicy.threshold, null, [], res.reasons);
     }
