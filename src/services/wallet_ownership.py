@@ -264,7 +264,7 @@ class WalletOwnershipService:
                 if (
                     latest.get("checked")
                     and now - latest.get("checked_at", 0) < self.delegation_recheck_seconds
-                    and self._delegation_review(fresh_status) == self._delegation_review(latest)
+                    and (self._delegation_review(latest) is not None or self._delegation_review(fresh_status) is None)
                 ):
                     return {"delegation": latest, "history": entries}
             entries.append(fresh_status)

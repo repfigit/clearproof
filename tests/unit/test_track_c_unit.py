@@ -469,6 +469,41 @@ async def test_wallet_routes_wire_expected_chain_id_and_service_fails_closed():
     assert len(overlap_res["history"]) == 2
     assert overlap_res["history"][-1]["delegated"] is True
 
+    # Symmetric overlap: a delayed clean probe MUST NOT overwrite/clear a concurrent delegated commit!
+    race_rows.pop(("wallet-delegation-log", att_v2.attestation_id), None)
+
+    async def _clean_probe_with_concurrent_delegation(_addr):
+        race_rows[("wallet-delegation-log", att_v2.attestation_id)] = (
+            1,
+            {
+                "entries": [
+                    {
+                        "checked": True,
+                        "delegated": True,
+                        "delegate": "0x" + "66" * 20,
+                        "checked_at": 1009,
+                        "reason": None,
+                    }
+                ]
+            },
+        )
+        return {"delegated": False, "delegate": None, "indicator_malformed": False, "has_code": False}
+
+    svc_sym = WalletOwnershipService(
+        SimpleNamespace(),
+        cipher,
+        principal,
+        chain_id=31337,
+        registry_address="0x" + "1" * 40,
+        account_probe=_clean_probe_with_concurrent_delegation,
+        delegation_recheck_seconds=3600,
+    )
+    svc_sym.store = _RaceStore()
+    sym_res = await svc_sym._recheck_delegation(att_v2, now=1010, force=True)
+    assert sym_res["delegation"]["delegated"] is True
+    assert len(sym_res["history"]) == 1
+    assert sym_res["history"][-1]["delegated"] is True
+
     # Failed status() returns the exact delegation evidence that caused the review error,
     # even if the log is later cleared before status() finishes returning.
     async def _recheck_delegated_then_cleared(*_args, **_kwargs):
