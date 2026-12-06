@@ -169,10 +169,10 @@ async def test_w2_6_and_w2_7_proof_jobs_kms_outage_and_post_lock_clock(pg_db, mo
         await conn.execute("UPDATE proof_jobs SET available_at=%s WHERE job_id=%s", (now_box[0] + 10, enq_fast.job_id))
     orig_defer = store._defer_kms_unavailable
 
-    async def _defer_arm(tid, jid):
+    async def _defer_arm(tid, jid, **kw):
         defer_clock_arm[0] = True
         try:
-            await orig_defer(tid, jid)
+            await orig_defer(tid, jid, **kw)
         finally:
             defer_clock_arm[0] = False
 

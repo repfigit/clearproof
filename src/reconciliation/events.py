@@ -143,17 +143,26 @@ def reconcile(
             return ev.source_sequence // 2048
         return ev.source_sequence
 
+    def _tiebreak_rank(ev: TransferEvent) -> int:
+        return _CUSTODY_TIEBREAK_RANK.get(ev.state, 0) if ev.source_id in allow_equal_sequence_sources else 0
+
     timeline = tuple(
         sorted(
             unique.values(),
-            key=lambda e: (e.occurred_at, e.source_id, _normalized_sequence(e), e.source_event_id),
+            key=lambda e: (
+                e.occurred_at,
+                e.source_id,
+                _normalized_sequence(e),
+                _tiebreak_rank(e),
+                e.ingested_at,
+                e.source_event_id,
+            ),
         )
     )
     latest = {}
 
     def _order_key(ev: TransferEvent) -> tuple[int, int, int, str]:
-        rank = _CUSTODY_TIEBREAK_RANK.get(ev.state, 0) if ev.source_id in allow_equal_sequence_sources else 0
-        return (_normalized_sequence(ev), rank, ev.ingested_at, ev.source_event_id)
+        return (_normalized_sequence(ev), _tiebreak_rank(ev), ev.ingested_at, ev.source_event_id)
 
     for event in timeline:
         stream = (event.dimension, event.source_id)

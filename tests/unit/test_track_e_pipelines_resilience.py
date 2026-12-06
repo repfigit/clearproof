@@ -629,6 +629,8 @@ def test_w2_13_custody_resigned_retry_and_fireblocks_same_millisecond_events():
         allow_equal_sequence_sources=frozenset({"fireblocks-simulator"}),
     )
     assert report.states["custody"] == "completed" and len(report.timeline) == 4
+    # Same-millisecond Fireblocks timeline orders by custody lifecycle rank (never completed before created/submitted!)
+    assert [e.state for e in report.timeline] == ["created", "submitted", "submitted", "completed"]
 
     # Historical scaled Fireblocks sequence (same-second older created_ms * 2048 + ...) must NOT outrank
     # a newer raw-ms event in EITHER custody state OR report.timeline ordering!

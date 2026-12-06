@@ -269,23 +269,26 @@ class ProofJobQueue:
                     None,
                 )
 
-    async def _defer_kms_unavailable(self, tenant_id: str, job_id: str) -> None:
-        """Commit a post-failure deferral in its own bounded transaction even if caller timed out."""
+    async def _defer_kms_unavailable(
+        self, tenant_id: str, job_id: str, *, expected_attempts: int, expected_available_at: int
+    ) -> None:
+        """Commit a fenced post-failure deferral in its own bounded transaction even if caller timed out."""
         async with asyncio.timeout(5):
             async with self._transaction() as cur:
                 post_now = await self._clock(cur)
                 await cur.execute(
                     """UPDATE proof_jobs
                     SET available_at=GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) + 35
-                    WHERE tenant_id=%s AND job_id=%s AND status='queued'""",
-                    (post_now, tenant_id, job_id),
+                    WHERE tenant_id=%s AND job_id=%s AND status='queued'
+                      AND attempts=%s AND available_at=%s""",
+                    (post_now, tenant_id, job_id, expected_attempts, expected_available_at),
                 )
 
     async def claim(self) -> JobClaim | None:
         """Trusted worker operation; serialized global control prevents overclaiming."""
         from src.storage.key_provider import KeyProviderUnavailableError
 
-        deferred_target: tuple[str, str] | None = None
+        deferred_target: tuple[str, str, int, int] | None = None
         deferred_error: KeyProviderUnavailableError | None = None
         cancelled = False
         try:
@@ -312,7 +315,7 @@ class ProofJobQueue:
                 try:
                     snapshot = self._snapshot(row)
                 except KeyProviderUnavailableError as exc:
-                    deferred_target = (row["tenant_id"], row["job_id"])
+                    deferred_target = (row["tenant_id"], row["job_id"], row["attempts"], row["available_at"])
                     deferred_error = exc
                 except RecordIntegrityError:
                     # Preserve encrypted evidence, quarantine this job, and allow
@@ -336,7 +339,12 @@ class ProofJobQueue:
             if deferred_target is None:
                 raise
             cancelled = True
-        defer_task = asyncio.ensure_future(self._defer_kms_unavailable(*deferred_target))
+        tid, jid, exp_attempts, exp_available_at = deferred_target
+        defer_task = asyncio.ensure_future(
+            self._defer_kms_unavailable(
+                tid, jid, expected_attempts=exp_attempts, expected_available_at=exp_available_at
+            )
+        )
         while not defer_task.done():
             try:
                 await asyncio.shield(defer_task)

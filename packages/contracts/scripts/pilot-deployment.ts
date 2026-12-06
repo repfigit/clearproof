@@ -242,10 +242,40 @@ const runtimeHashes = (code: string) => ({
   runtimeSha256: createHash("sha256").update(Buffer.from(code.slice(2), "hex")).digest("hex"),
 });
 
-/** Atomically writes JSON to disk via exclusive temp file + fsync + rename + parent directory fsync. */
+function fsyncDir(dirPath: string): void {
+  const dirFd = fs.openSync(dirPath, "r");
+  try {
+    fs.fsyncSync(dirFd);
+  } finally {
+    fs.closeSync(dirFd);
+  }
+}
+
+/** Creates missing directories and fsyncs every newly created directory entry up to its existing ancestor. */
+function ensureDirDurable(dirPath: string): void {
+  const resolved = path.resolve(dirPath);
+  const missing: string[] = [];
+  let cursor = resolved;
+  while (!fs.existsSync(cursor)) {
+    missing.push(cursor);
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (missing.length === 0) return;
+  fs.mkdirSync(resolved, { recursive: true });
+  for (const created of missing) {
+    fsyncDir(created);
+  }
+  if (fs.existsSync(cursor)) {
+    fsyncDir(cursor);
+  }
+}
+
+/** Atomically writes JSON to disk via exclusive temp file + fsync + rename + parent/ancestor directory fsync. */
 export function writeJsonAtomic(filePath: string, payload: unknown): void {
   const parentDir = path.dirname(filePath);
-  fs.mkdirSync(parentDir, { recursive: true });
+  ensureDirDurable(parentDir);
   const temporary = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   const data = JSON.stringify(payload, null, 2) + "\n";
   try {
@@ -257,12 +287,7 @@ export function writeJsonAtomic(filePath: string, payload: unknown): void {
       fs.closeSync(fd);
     }
     fs.renameSync(temporary, filePath);
-    const dirFd = fs.openSync(parentDir, "r");
-    try {
-      fs.fsyncSync(dirFd);
-    } finally {
-      fs.closeSync(dirFd);
-    }
+    fsyncDir(parentDir);
   } catch (error) {
     fs.rmSync(temporary, { force: true });
     throw error;
@@ -365,7 +390,7 @@ export function canonicalLockKeyPath(lockTarget: string): string {
  */
 export async function withDeploymentLock<T>(lockTarget: string, fn: () => Promise<T>): Promise<T> {
   const lockFile = canonicalLockKeyPath(lockTarget);
-  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  ensureDirDurable(path.dirname(lockFile));
   const lock = await acquireKernelFlock(lockTarget, lockFile);
   try {
     return await fn();
