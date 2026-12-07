@@ -3,10 +3,13 @@
 
 import asyncio
 import hashlib
+import hmac
 import os
+import stat
 import time
 import weakref
 from contextlib import suppress
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -71,6 +74,39 @@ class ReadinessReport(Record):
     production_eligible: Literal[False] = False
 
 
+def _check_pinned_regular_file(
+    path: Path,
+    expected_sha256: str,
+    *,
+    expected_size: int | None = None,
+    executable: bool = False,
+    label: str,
+) -> None:
+    """Validate a pinned regular file using O_NOFOLLOW + fstat + SHA-256 (matching PilotNativeProver)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise ValueError(f"Unavailable {label}") from None
+    try:
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode):
+            raise ValueError(f"Unavailable {label}")
+        if expected_size is not None and meta.st_size != expected_size:
+            raise ValueError(f"Unavailable {label}")
+        if executable and (
+            not meta.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH) or not os.access(path, os.X_OK)
+        ):
+            raise ValueError(f"Unavailable {label}")
+        digest = hashlib.sha256()
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            for chunk in iter(lambda: stream.read(262144), b""):
+                digest.update(chunk)
+        if not hmac.compare_digest(digest.hexdigest(), expected_sha256):
+            raise ValueError(f"Corrupted {label}")
+    finally:
+        os.close(fd)
+
+
 def _check_prover_runtime(prover) -> None:
     if not isinstance(prover, (PilotProver, PilotNativeProver)):
         raise ValueError("Unavailable prover configuration")
@@ -78,18 +114,21 @@ def _check_prover_runtime(prover) -> None:
     manifest = prover.verifier.artifacts.manifest
     for role in ("wasm", "proving_key"):
         artifact = getattr(manifest, role)
-        path = javascript.root / artifact.filename
-        if not path.is_file() or path.stat().st_size != artifact.size:
-            raise ValueError("Unavailable proving artifact")
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != artifact.sha256:
-                raise ValueError("Corrupted proving artifact")
+        _check_pinned_regular_file(
+            javascript.root / artifact.filename,
+            artifact.sha256,
+            expected_size=artifact.size,
+            label="proving artifact",
+        )
     if isinstance(prover, PilotNativeProver):
-        if not prover.binary.is_absolute() or not prover.binary.is_file() or not os.access(prover.binary, os.X_OK):
+        if not prover.binary.is_absolute():
             raise ValueError("Unavailable native runtime")
-        with prover.binary.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != prover.binary_sha256:
-                raise ValueError("Corrupted native runtime")
+        _check_pinned_regular_file(
+            prover.binary,
+            prover.binary_sha256,
+            executable=True,
+            label="native runtime",
+        )
 
 
 def _receiver_ready_for_tenant(cfg: object, tenant_id: str) -> bool:

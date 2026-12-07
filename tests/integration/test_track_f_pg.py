@@ -113,7 +113,8 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     # When NO queued job matches this worker across multiple batches, claim returns None cleanly.
     assert await queue.claim(can_claim=lambda _snap, _conn: False) is None
 
-    # Scan-budget cursor prevents starvation: budget-exhausted poll saves cursor and next poll resumes past prefix!
+    # Scan-budget cursor prevents starvation WITHOUT ever skipping an unevaluated candidate:
+    # 1. If budget expires BEFORE evaluating the first row (scan_budget_seconds=0.0), cursor_out stays empty.
     v3_req = RetainedProvingInput(
         target_id="target-v3",
         credential_id="cred-v3",
@@ -121,14 +122,6 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
         configuration_digest="3" * 64,
     ).model_dump(mode="json")
     v3_job = await queue.enqueue(principal, "idem-v3", v3_req, expires_at=now + 300)
-    # Without cursor_out, budget exhaustion returns None safely.
-    assert (
-        await queue.claim(
-            can_claim=lambda snap, _conn: snap.request["target_id"] == "target-v3",
-            scan_budget_seconds=0.0,
-        )
-        is None
-    )
     cursor_out: list = []
     assert (
         await queue.claim(
@@ -138,8 +131,26 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
         )
         is None
     )
+    assert cursor_out == []
+
+    # 2. If a row is definitively rejected and budget expires right after (or on the next row),
+    # cursor_out advances ONLY to the last definitively rejected row, so the next candidate gets a fresh budget!
+    def _reject_then_expire(snap, _conn):
+        if snap.request["target_id"] != "target-v3":
+            time.sleep(0.03)
+            return False
+        return True
+
+    assert (
+        await queue.claim(
+            can_claim=_reject_then_expire,
+            scan_budget_seconds=0.02,
+            cursor_out=cursor_out,
+        )
+        is None
+    )
     assert len(cursor_out) == 1
-    # Resuming from the saved cursor finds v3 behind the incompatible prefix without restarting at index 0.
+    # Resuming from the saved cursor finds v3 behind the rejected prefix without restarting at index 0.
     v3_claim = await queue.claim(
         can_claim=lambda snap, _conn: snap.request["target_id"] == "target-v3",
         after_cursor=cursor_out[0],
@@ -149,24 +160,35 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     assert cursor_out == []
     await queue.finish(v3_claim, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
 
-    # Slow async can_claim exceeding scan budget times out cleanly inside claim() and records cursor_out.
-    async def _slow_check(_snap, _conn):
+    # 3. Slow async can_claim timing out on row #2 preserves cursor of rejected row #1 (never skips row #2).
+    seen_ids: list[str] = []
+
+    async def _reject_first_then_slow(snap, _conn):
+        seen_ids.append(snap.job_id)
+        if len(seen_ids) == 1:
+            return False
         await __import__("asyncio").sleep(0.2)
-        return False
+        return True
 
     slow_cursor: list = []
-    assert await queue.claim(can_claim=_slow_check, scan_budget_seconds=0.03, cursor_out=slow_cursor) is None
-    assert len(slow_cursor) == 1
-    # Also cover TimeoutError without cursor_out and non-budget post-false timeout branch.
-    assert await queue.claim(can_claim=_slow_check, scan_budget_seconds=0.03) is None
+    assert (
+        await queue.claim(can_claim=_reject_first_then_slow, scan_budget_seconds=0.04, cursor_out=slow_cursor) is None
+    )
+    assert len(slow_cursor) == 1 and len(seen_ids) == 2
+    assert slow_cursor[0][2] == seen_ids[0] and slow_cursor[0][2] != seen_ids[1]
+    # Resuming from slow_cursor starts directly at row #2 (the previously timed-out row), never skipping it!
+    resumed_ids: list[str] = []
 
-    def _consume_budget(_snap, _conn):
-        time.sleep(0.03)
-        return False
+    def _claim_resumed(snap, _conn):
+        resumed_ids.append(snap.job_id)
+        return True
 
-    post_cursor: list = []
-    assert await queue.claim(can_claim=_consume_budget, scan_budget_seconds=0.02, cursor_out=post_cursor) is None
-    assert len(post_cursor) == 1
+    resumed_claim = await queue.claim(can_claim=_claim_resumed, after_cursor=slow_cursor[0], cursor_out=slow_cursor)
+    assert resumed_claim is not None and resumed_claim.snapshot.job_id == seen_ids[1]
+    assert resumed_ids == [seen_ids[1]] and slow_cursor == []
+    await queue.finish(resumed_claim, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
+    # Also cover without cursor_out.
+    assert await queue.claim(can_claim=lambda _s, _c: (time.sleep(0.03), False)[1], scan_budget_seconds=0.02) is None
 
     # Transient KMS error inside can_claim defers the job cleanly without burning an attempt.
     async def kms_fail(_snap, _conn):

@@ -646,6 +646,8 @@ def test_w3_11_sanctions_update_workflow_pins_base_sha_and_artifact_digests():
     )
     assert "sanctions-update/pending" in freshness_step["if"]
     assert "merge_group" in freshness_step["if"]
+    assert "--unshallow" in freshness_step["run"]
+    assert "CHANGED_SANCTIONS" in freshness_step["run"]
     assert "Sanctions-Base-SHA" in freshness_step["run"]
     assert 'sanctions_tree_diff.py --ref "$TARGET_MAIN_SHA"' in freshness_step["run"]
     branch_doc = (ROOT / ".github/BRANCH_PROTECTION.md").read_text("utf-8")

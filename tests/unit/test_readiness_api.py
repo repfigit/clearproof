@@ -344,7 +344,7 @@ async def test_unusable_proving_target_is_not_ready(api, failure):
     assert response.status_code == 503 and response.json()["checks"]["target_configuration"] is False
 
 
-@pytest.mark.parametrize("binary", ["valid", "relative", "missing", "permission", "corrupted"])
+@pytest.mark.parametrize("binary", ["valid", "relative", "missing", "permission", "corrupted", "symlink", "directory"])
 async def test_native_runtime_metadata_check_never_spawns_the_binary(api, binary, tmp_path):
     import hashlib
 
@@ -353,6 +353,13 @@ async def test_native_runtime_metadata_check_never_spawns_the_binary(api, binary
     expected_sha256 = hashlib.sha256(marker).hexdigest()
     if binary == "relative":
         path = Path("native")
+    elif binary == "directory":
+        path.mkdir()
+    elif binary == "symlink":
+        target_bin = tmp_path / "real-native"
+        target_bin.write_bytes(marker)
+        target_bin.chmod(0o700)
+        path.symlink_to(target_bin)
     elif binary != "missing":
         path.write_bytes(b"tampered executable content" if binary == "corrupted" else marker)
         path.chmod(0o700 if binary in ("valid", "corrupted") else 0o600)

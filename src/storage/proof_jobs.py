@@ -367,8 +367,6 @@ class ProofJobQueue:
                         if can_claim is not None:
                             remaining = scan_deadline - time.monotonic()
                             if remaining <= 0:
-                                if cursor_out is not None:
-                                    cursor_out[:] = [row_cursor]
                                 return None
                             try:
                                 eligible = can_claim(snapshot, cur.connection)
@@ -385,8 +383,6 @@ class ProofJobQueue:
                                 deferred_error = exc
                                 break
                             except TimeoutError:
-                                if cursor_out is not None:
-                                    cursor_out[:] = [row_cursor]
                                 return None
                             if not eligible:
                                 if cursor_out is not None:

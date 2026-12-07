@@ -43,16 +43,20 @@ jobs:
           MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            git fetch --no-tags --unshallow origin
+          fi
           if [ "$EVENT_NAME" = "merge_group" ]; then
             git fetch --no-tags origin "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA"
+            CHANGED_SANCTIONS=$(git diff --name-only "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA" -- artifacts/sanctions_tree.json artifacts/pilot_sanctions_tree.json)
             RECORDED_BASE_SHA=$(git log --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA" | tr -d '[:space:]')
-            if [ -z "$RECORDED_BASE_SHA" ]; then
+            if [ -z "$CHANGED_SANCTIONS" ] && [ -z "$RECORDED_BASE_SHA" ]; then
               exit 0
             fi
             TARGET_MAIN_SHA="$MERGE_BASE_SHA"
             CHECK_SHA="$MERGE_HEAD_SHA"
           else
-            git fetch --no-tags --depth=2 origin main "$PR_HEAD_SHA"
+            git fetch --no-tags origin main "$PR_HEAD_SHA"
             TARGET_MAIN_SHA=$(git rev-parse origin/main)
             RECORDED_BASE_SHA=$(git show -s --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$PR_HEAD_SHA" | tr -d '[:space:]')
             CHECK_SHA="$PR_HEAD_SHA"
