@@ -144,6 +144,21 @@ async def test_w3_5_can_claim_skips_mismatched_targets_and_propagates_kms_outage
     assert worker._claim_cursor is None
     assert seen_cursors == [None, (100, 100, "a" * 64)]
 
+    # If claim() times out after recording partial scan progress, run_once() preserves _claim_cursor.
+    class _TimeoutQueue:
+        async def claim(self, *, can_claim=None, after_cursor=None, cursor_out=None):
+            if after_cursor is None and cursor_out is not None:
+                cursor_out.append((200, 200, "b" * 64))
+            raise TimeoutError("claim budget exceeded")
+
+    worker.queue = _TimeoutQueue()
+    with pytest.raises(TimeoutError):
+        await worker.run_once()
+    assert worker._claim_cursor == (200, 200, "b" * 64)
+    with pytest.raises(TimeoutError):
+        await worker.run_once()
+    assert worker._claim_cursor == (200, 200, "b" * 64)
+
 
 async def test_w3_5_worker_serve_rejects_verifier_only_runtimes():
     fake_db = MagicMock()
@@ -321,7 +336,21 @@ def test_w3_9_runtime_prover_and_bilateral_receiver_readiness_checks(tmp_path):
     native_prover.javascript = js_prover
     native_prover.verifier = verifier
     native_prover.binary = tmp_path / "nonexistent-rapidsnark"
+    native_prover.binary_sha256 = hashlib.sha256(b"good-native").hexdigest()
     with pytest.raises(ValueError, match="native runtime"):
+        readiness_route.check_target(
+            req(pilot_runtimes={t_id: OperatorRuntime(verifier=verifier, prover=native_prover, sanctions=sanctions)}),
+            principal_a,
+            "runtime",
+            "prover",
+            1000,
+        )
+    # runtime/prover with executable native prover whose SHA-256 changed after load fails closed
+    native_bin = tmp_path / "rapidsnark-bin"
+    native_bin.write_bytes(b"tampered-binary")
+    native_bin.chmod(0o700)
+    native_prover.binary = native_bin
+    with pytest.raises(ValueError, match="Corrupted native runtime"):
         readiness_route.check_target(
             req(pilot_runtimes={t_id: OperatorRuntime(verifier=verifier, prover=native_prover, sanctions=sanctions)}),
             principal_a,
@@ -548,6 +577,33 @@ async def test_w3_10_readiness_runs_vault_off_event_loop_with_bounded_timeout_an
         with pytest.raises(KeyProviderUnavailableError, match="deadline exceeded"):
             provider.wrap_dek(bytes(range(32)), aad=b"probe")
     assert len(calls) == 0
+
+    # _run_bounded_probe holds its semaphore permit until the underlying worker thread actually exits.
+    gate = threading.Event()
+    started_thread = threading.Event()
+    sem = asyncio.Semaphore(1)
+
+    def _blocking_probe():
+        started_thread.set()
+        gate.wait(timeout=2.0)
+        raise RuntimeError("background failure after timeout")
+
+    with pytest.raises(TimeoutError):
+        await readiness_route._run_bounded_probe(sem, 0.04, _blocking_probe)
+    assert started_thread.is_set()
+    assert sem.locked()
+    with pytest.raises(TimeoutError):
+        await readiness_route._run_bounded_probe(sem, 0.03, lambda: True)
+    gate.set()
+    for _ in range(50):
+        if not sem.locked():
+            break
+        await asyncio.sleep(0.01)
+    assert not sem.locked()
+    assert await readiness_route._run_bounded_probe(sem, 0.5, lambda: "ok") == "ok"
+    with pytest.raises(TimeoutError):
+        await readiness_route._run_bounded_probe(sem, 0.0, lambda: "never")
+    assert not sem.locked()
     assert isinstance(LocalKeyringProvider(ring), KeyProvider)
 
 
@@ -581,16 +637,19 @@ def test_w3_11_sanctions_update_workflow_pins_base_sha_and_artifact_digests():
     assert "--base main" in script
 
     ci_wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
+    triggers = ci_wf.get("on", ci_wf.get(True))
+    assert "merge_group" in triggers
     freshness_step = next(
         s
         for s in ci_wf["jobs"]["lint"]["steps"]
         if s.get("name") == "Enforce sanctions PR base freshness against current main"
     )
-    assert (
-        freshness_step["if"] == "github.event_name == 'pull_request' && github.head_ref == 'sanctions-update/pending'"
-    )
+    assert "sanctions-update/pending" in freshness_step["if"]
+    assert "merge_group" in freshness_step["if"]
     assert "Sanctions-Base-SHA" in freshness_step["run"]
-    assert "sanctions_tree_diff.py --ref origin/main" in freshness_step["run"]
+    assert 'sanctions_tree_diff.py --ref "$TARGET_MAIN_SHA"' in freshness_step["run"]
+    branch_doc = (ROOT / ".github/BRANCH_PROTECTION.md").read_text("utf-8")
+    assert "strict: true" in branch_doc and "merge_group" in branch_doc
 
 
 # ---------------------------------------------------------------------------

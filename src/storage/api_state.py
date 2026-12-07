@@ -109,9 +109,7 @@ class PostgresRateLimitStore:
         }
         shed_retry_after: int | None = None
         async with self._db.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            # Fast path: increment an already-active bucket without namespace lock contention.
-            await cur.execute(
-                """
+            active_update_sql = """
                 UPDATE api_rate_limit_buckets AS b
                 SET bucket_namespace = %(bucket_namespace)s,
                     request_count = CASE
@@ -125,9 +123,9 @@ class PostgresRateLimitStore:
                 RETURNING
                     request_count,
                     EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp()))
-                """,
-                params,
-            )
+                """
+            # Fast path: increment an already-active bucket without namespace lock contention.
+            await cur.execute(active_update_sql, params)
             row = await cur.fetchone()
             if row is None:
                 # Brand-new or expired bucket: serialize admission per namespace so active
@@ -138,67 +136,72 @@ class PostgresRateLimitStore:
                     signed=True,
                 )
                 await cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
-                await cur.execute(
-                    """
-                    SELECT
-                        count(*),
-                        MIN(EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp())))
-                    FROM api_rate_limit_buckets
-                    WHERE bucket_namespace = %(bucket_namespace)s
-                      AND window_expires_at > clock_timestamp()
-                    """,
-                    {"bucket_namespace": namespace},
-                )
-                cap_row = await cur.fetchone()
-                active_count = int(cap_row[0])
-                if active_count >= max_clients:
-                    shed_retry_after = max(1, math.ceil(float(cap_row[1])))
-                else:
+                # Recheck this key under the namespace lock so concurrent first requests for the
+                # same client filling the final slot increment their own bucket instead of 429ing.
+                await cur.execute(active_update_sql, params)
+                row = await cur.fetchone()
+                if row is None:
                     await cur.execute(
                         """
-                        INSERT INTO api_rate_limit_buckets AS b (
-                            bucket_key,
-                            bucket_namespace,
-                            window_started_at,
-                            window_expires_at,
-                            request_count,
-                            updated_at
-                        )
-                        VALUES (
-                            %(bucket_key)s,
-                            %(bucket_namespace)s,
-                            clock_timestamp(),
-                            clock_timestamp() + make_interval(secs => %(window_seconds)s),
-                            1,
-                            clock_timestamp()
-                        )
-                        ON CONFLICT (bucket_key) DO UPDATE SET
-                            bucket_namespace = EXCLUDED.bucket_namespace,
-                            window_started_at = CASE
-                                WHEN b.window_expires_at <= clock_timestamp()
-                                    THEN clock_timestamp()
-                                ELSE b.window_started_at
-                            END,
-                            window_expires_at = CASE
-                                WHEN b.window_expires_at <= clock_timestamp()
-                                    THEN clock_timestamp() + make_interval(secs => %(window_seconds)s)
-                                ELSE b.window_expires_at
-                            END,
-                            request_count = CASE
-                                WHEN b.window_expires_at <= clock_timestamp()
-                                    THEN 1
-                                WHEN b.request_count <= %(max_requests)s
-                                    THEN b.request_count + 1
-                                ELSE b.request_count
-                            END,
-                            updated_at = clock_timestamp()
-                        RETURNING
-                            request_count,
-                            EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp()))
+                        SELECT
+                            count(*),
+                            MIN(EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp())))
+                        FROM api_rate_limit_buckets
+                        WHERE bucket_namespace = %(bucket_namespace)s
+                          AND window_expires_at > clock_timestamp()
                         """,
-                        params,
+                        {"bucket_namespace": namespace},
                     )
-                    row = await cur.fetchone()
+                    cap_row = await cur.fetchone()
+                    active_count = int(cap_row[0])
+                    if active_count >= max_clients:
+                        shed_retry_after = max(1, math.ceil(float(cap_row[1])))
+                    else:
+                        await cur.execute(
+                            """
+                            INSERT INTO api_rate_limit_buckets AS b (
+                                bucket_key,
+                                bucket_namespace,
+                                window_started_at,
+                                window_expires_at,
+                                request_count,
+                                updated_at
+                            )
+                            VALUES (
+                                %(bucket_key)s,
+                                %(bucket_namespace)s,
+                                clock_timestamp(),
+                                clock_timestamp() + make_interval(secs => %(window_seconds)s),
+                                1,
+                                clock_timestamp()
+                            )
+                            ON CONFLICT (bucket_key) DO UPDATE SET
+                                bucket_namespace = EXCLUDED.bucket_namespace,
+                                window_started_at = CASE
+                                    WHEN b.window_expires_at <= clock_timestamp()
+                                        THEN clock_timestamp()
+                                    ELSE b.window_started_at
+                                END,
+                                window_expires_at = CASE
+                                    WHEN b.window_expires_at <= clock_timestamp()
+                                        THEN clock_timestamp() + make_interval(secs => %(window_seconds)s)
+                                    ELSE b.window_expires_at
+                                END,
+                                request_count = CASE
+                                    WHEN b.window_expires_at <= clock_timestamp()
+                                        THEN 1
+                                    WHEN b.request_count <= %(max_requests)s
+                                        THEN b.request_count + 1
+                                    ELSE b.request_count
+                                END,
+                                updated_at = clock_timestamp()
+                            RETURNING
+                                request_count,
+                                EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp()))
+                            """,
+                            params,
+                        )
+                        row = await cur.fetchone()
 
         self._write_counter += 1
         if self._write_counter >= self._cleanup_interval_writes:

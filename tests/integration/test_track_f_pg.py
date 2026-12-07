@@ -149,6 +149,25 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     assert cursor_out == []
     await queue.finish(v3_claim, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
 
+    # Slow async can_claim exceeding scan budget times out cleanly inside claim() and records cursor_out.
+    async def _slow_check(_snap, _conn):
+        await __import__("asyncio").sleep(0.2)
+        return False
+
+    slow_cursor: list = []
+    assert await queue.claim(can_claim=_slow_check, scan_budget_seconds=0.03, cursor_out=slow_cursor) is None
+    assert len(slow_cursor) == 1
+    # Also cover TimeoutError without cursor_out and non-budget post-false timeout branch.
+    assert await queue.claim(can_claim=_slow_check, scan_budget_seconds=0.03) is None
+
+    def _consume_budget(_snap, _conn):
+        time.sleep(0.03)
+        return False
+
+    post_cursor: list = []
+    assert await queue.claim(can_claim=_consume_budget, scan_budget_seconds=0.02, cursor_out=post_cursor) is None
+    assert len(post_cursor) == 1
+
     # Transient KMS error inside can_claim defers the job cleanly without burning an attempt.
     async def kms_fail(_snap, _conn):
         raise KeyProviderUnavailableError("vault outage during session read")
@@ -496,3 +515,25 @@ async def test_w1_12_pg_rate_limit_sheds_overflow_and_preserves_active_counters(
     assert not c0_revive.allowed and c0_revive.retry_after >= 1
     assert await store.cleanup(bucket_namespace="SHED_NS") == 1
     assert await store.count(bucket_namespace="SHED_NS") == 2
+
+    # Concurrent first requests for the SAME new key filling the final slot MUST BOTH succeed
+    # (locked recheck under namespace advisory lock increments the newly inserted row instead of 429ing).
+    import asyncio
+
+    race_ns = "RACE_FINAL_SLOT"
+    assert (
+        await store.check_and_increment(
+            f"{race_ns}:slot-1", max_requests=5, window_seconds=60.0, max_clients=2, bucket_namespace=race_ns
+        )
+    ).allowed
+    r1, r2 = await asyncio.gather(
+        store.check_and_increment(
+            f"{race_ns}:slot-2", max_requests=5, window_seconds=60.0, max_clients=2, bucket_namespace=race_ns
+        ),
+        store.check_and_increment(
+            f"{race_ns}:slot-2", max_requests=5, window_seconds=60.0, max_clients=2, bucket_namespace=race_ns
+        ),
+    )
+    assert r1.allowed and r2.allowed
+    assert {r1.count, r2.count} == {1, 2}
+    assert await store.count(bucket_namespace=race_ns) == 2

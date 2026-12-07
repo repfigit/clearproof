@@ -54,15 +54,29 @@ compute_build_fingerprint() {
     fi
     read -r circom_hash _ < <(sha256sum "$circom_bin")
     read -r node_hash _ < <(sha256sum "$node_bin")
+    local profile_fingerprint
+    profile_fingerprint="$("$PYTHON" -c "from src.policy.model import POLICY_SCHEMA_DIGEST; from src.prover.pilot_compliance import PROFILE, PUBLIC_SIGNALS; print(PROFILE, POLICY_SCHEMA_DIGEST, ','.join(PUBLIC_SIGNALS))")"
     read -r digest _ < <(
         {
             printf 'ptau_sha256=%s\n' "$PTAU_SHA256"
+            printf 'profile_fingerprint=%s\n' "$profile_fingerprint"
             printf 'circom_version=%s\n' "$("$circom_bin" --version)"
             printf 'circom_bin=%s\n' "$circom_hash"
             printf 'node_version=%s\n' "$("$node_bin" --version)"
             printf 'node_bin=%s\n' "$node_hash"
             local f
-            for f in scripts/test_development_circuits.py scripts/generate_verifier.mjs package.json package-lock.json pyproject.toml uv.lock node_modules/snarkjs/build/cli.cjs; do
+            for f in \
+                scripts/test_development_circuits.py \
+                scripts/generate_verifier.mjs \
+                src/policy/model.py \
+                src/prover/pilot_compliance.py \
+                src/prover/generated_signals.py \
+                src/prover/pilot_artifacts.py \
+                package.json \
+                package-lock.json \
+                pyproject.toml \
+                uv.lock \
+                node_modules/snarkjs/build/cli.cjs; do
                 if [[ -f "$f" ]]; then
                     sha256sum "$f"
                 fi

@@ -4,6 +4,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
+    branches: [main]
 
 permissions:
   contents: read
@@ -31,23 +33,39 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check src tests scripts
       - name: Enforce sanctions PR base freshness against current main
-        if: github.event_name == 'pull_request' && github.head_ref == 'sanctions-update/pending'
+        if: >-
+          (github.event_name == 'pull_request' && github.head_ref == 'sanctions-update/pending') ||
+          github.event_name == 'merge_group'
         env:
+          EVENT_NAME: ${{ github.event_name }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=2 origin main "$PR_HEAD_SHA"
-          CURRENT_MAIN_SHA=$(git rev-parse origin/main)
-          RECORDED_BASE_SHA=$(git show -s --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$PR_HEAD_SHA" | tr -d '[:space:]')
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            git fetch --no-tags origin "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA"
+            RECORDED_BASE_SHA=$(git log --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA" | tr -d '[:space:]')
+            if [ -z "$RECORDED_BASE_SHA" ]; then
+              exit 0
+            fi
+            TARGET_MAIN_SHA="$MERGE_BASE_SHA"
+            CHECK_SHA="$MERGE_HEAD_SHA"
+          else
+            git fetch --no-tags --depth=2 origin main "$PR_HEAD_SHA"
+            TARGET_MAIN_SHA=$(git rev-parse origin/main)
+            RECORDED_BASE_SHA=$(git show -s --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$PR_HEAD_SHA" | tr -d '[:space:]')
+            CHECK_SHA="$PR_HEAD_SHA"
+          fi
           if ! [[ "$RECORDED_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "error: sanctions PR commit $PR_HEAD_SHA is missing a valid Sanctions-Base-SHA trailer" >&2
+            echo "error: sanctions PR commit $CHECK_SHA is missing a valid Sanctions-Base-SHA trailer" >&2
             exit 1
           fi
-          if [ "$RECORDED_BASE_SHA" != "$CURRENT_MAIN_SHA" ]; then
-            echo "error: sanctions PR was built against $RECORDED_BASE_SHA but origin/main is now $CURRENT_MAIN_SHA; re-run Update Sanctions Tree workflow" >&2
+          if [ "$RECORDED_BASE_SHA" != "$TARGET_MAIN_SHA" ]; then
+            echo "error: sanctions PR was built against $RECORDED_BASE_SHA but main base is now $TARGET_MAIN_SHA; re-run Update Sanctions Tree workflow" >&2
             exit 1
           fi
-          uv run python scripts/sanctions_tree_diff.py --ref origin/main
+          uv run python scripts/sanctions_tree_diff.py --ref "$TARGET_MAIN_SHA"
 
   pilot-root-checkpoint:
     runs-on: ubuntu-latest

@@ -6,6 +6,7 @@ import hashlib
 import os
 import time
 import weakref
+from contextlib import suppress
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -83,10 +84,12 @@ def _check_prover_runtime(prover) -> None:
         with path.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != artifact.sha256:
                 raise ValueError("Corrupted proving artifact")
-    if isinstance(prover, PilotNativeProver) and (
-        not prover.binary.is_absolute() or not prover.binary.is_file() or not os.access(prover.binary, os.X_OK)
-    ):
-        raise ValueError("Unavailable native runtime")
+    if isinstance(prover, PilotNativeProver):
+        if not prover.binary.is_absolute() or not prover.binary.is_file() or not os.access(prover.binary, os.X_OK):
+            raise ValueError("Unavailable native runtime")
+        with prover.binary.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != prover.binary_sha256:
+                raise ValueError("Corrupted native runtime")
 
 
 def _receiver_ready_for_tenant(cfg: object, tenant_id: str) -> bool:
@@ -125,6 +128,32 @@ def _probe_storage_key(cipher, tenant_id: str) -> bool:
     value = {"probe": "synthetic-readiness-v1"}
     row = {**cipher.seal(tenant_id, "readiness", "synthetic-probe", 1, value), "revision": 1}
     return cipher.open(tenant_id, "readiness", "synthetic-probe", row) == value
+
+
+async def _run_bounded_probe(sem: asyncio.Semaphore, timeout_seconds: float, fn, *args):
+    """Run ``fn(*args)`` off the event loop while holding ``sem`` until the thread finishes."""
+    deadline = time.monotonic() + timeout_seconds
+    async with asyncio.timeout(timeout_seconds):
+        await sem.acquire()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        sem.release()
+        raise TimeoutError("Readiness probe deadline exceeded")
+
+    def _run():
+        with kms_request_deadline(deadline):
+            return fn(*args)
+
+    task = asyncio.create_task(asyncio.to_thread(_run))
+
+    def _release(done_task: asyncio.Task) -> None:
+        with suppress(asyncio.CancelledError):
+            done_task.exception()
+        sem.release()
+
+    task.add_done_callback(_release)
+    async with asyncio.timeout(remaining):
+        return await asyncio.shield(task)
 
 
 def _check_extended_capability(
@@ -286,29 +315,26 @@ async def readiness(
         cipher = require_record_cipher(request)
         provider = getattr(cipher, "_key_provider", None)
         tested_key_provider = provider if isinstance(provider, KeyProvider) else None
-        probe_deadline = time.monotonic() + READINESS_PROBE_TIMEOUT_SECONDS
-        async with asyncio.timeout(READINESS_PROBE_TIMEOUT_SECONDS):
-            async with sem:
-                with kms_request_deadline(probe_deadline):
-                    checks["storage_key"] = await asyncio.to_thread(_probe_storage_key, cipher, principal.tenant_id)
+        checks["storage_key"] = await _run_bounded_probe(
+            sem, READINESS_PROBE_TIMEOUT_SECONDS, _probe_storage_key, cipher, principal.tenant_id
+        )
     except Exception:
         checks["storage_key"] = False
     now = int(time.time())
     try:
-        target_deadline = time.monotonic() + READINESS_PROBE_TIMEOUT_SECONDS
-        async with asyncio.timeout(READINESS_PROBE_TIMEOUT_SECONDS):
-            async with sem:
-                with kms_request_deadline(target_deadline):
-                    await asyncio.to_thread(
-                        check_target,
-                        request,
-                        principal,
-                        capability,
-                        target_id,
-                        now,
-                        tested_key_provider=tested_key_provider,
-                        storage_key_ok=checks["storage_key"],
-                    )
+        await _run_bounded_probe(
+            sem,
+            READINESS_PROBE_TIMEOUT_SECONDS,
+            lambda: check_target(
+                request,
+                principal,
+                capability,
+                target_id,
+                now,
+                tested_key_provider=tested_key_provider,
+                storage_key_ok=checks["storage_key"],
+            ),
+        )
         checks["target_configuration"] = True
     except Exception:
         checks["target_configuration"] = False

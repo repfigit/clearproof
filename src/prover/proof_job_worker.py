@@ -41,15 +41,20 @@ class ProofJobWorker:
         """True means one claim was handled; false means no runnable slot/job."""
         can_claim = getattr(self.service, "can_claim", None)
         next_cursor: list[tuple[int, int, str]] = []
-        async with asyncio.timeout(5):
-            if can_claim is not None:
-                claim = await self.queue.claim(
-                    can_claim=can_claim,
-                    after_cursor=self._claim_cursor,
-                    cursor_out=next_cursor,
-                )
-            else:
-                claim = await self.queue.claim()
+        try:
+            async with asyncio.timeout(5):
+                if can_claim is not None:
+                    claim = await self.queue.claim(
+                        can_claim=can_claim,
+                        after_cursor=self._claim_cursor,
+                        cursor_out=next_cursor,
+                    )
+                else:
+                    claim = await self.queue.claim()
+        except TimeoutError:
+            if next_cursor:
+                self._claim_cursor = next_cursor[0]
+            raise
         self._claim_cursor = next_cursor[0] if next_cursor else None
         if claim is None:
             return False

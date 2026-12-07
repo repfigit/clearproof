@@ -10,6 +10,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "docker/pilot/run-pilot.sh"
 STUB_PYTHON = """#!/bin/bash
+if [ "$1" = "-c" ]; then
+  echo "pilot-transfer-v3 ${POLICY_SCHEMA_DIGEST:-stub-policy-v1} s0,s1,s2,s3,s4,s5,s6,s7"
+  exit 0
+fi
 echo "$@" >> "$CALLS"
 case "$1" in
   scripts/test_development_circuits.py) mkdir -p "$2/pilot" || exit 9; exit "${BUILD_EXIT:-0}" ;;
@@ -160,6 +164,12 @@ def test_legacy_empty_complete_or_changed_inputs_invalidates_cached_artifacts(ha
     assert result6.returncode == 0, result6.stdout + result6.stderr
     assert "rotating stale development artifacts" in result6.stdout
     assert calls6[len(calls5)].startswith("scripts/test_development_circuits.py")
+
+    # 7. Changing POLICY_SCHEMA_DIGEST / proof profile invalidates the cached fingerprint.
+    result7, calls7 = run(CIRCOM_VER="2.2.3", POLICY_SCHEMA_DIGEST="stub-policy-v2")
+    assert result7.returncode == 0, result7.stdout + result7.stderr
+    assert "rotating stale development artifacts" in result7.stdout
+    assert calls7[len(calls6)].startswith("scripts/test_development_circuits.py")
 
 
 def test_interrupted_build_is_set_aside_not_reused(harness):

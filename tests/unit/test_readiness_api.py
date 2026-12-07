@@ -344,16 +344,20 @@ async def test_unusable_proving_target_is_not_ready(api, failure):
     assert response.status_code == 503 and response.json()["checks"]["target_configuration"] is False
 
 
-@pytest.mark.parametrize("binary", ["valid", "relative", "missing", "permission"])
+@pytest.mark.parametrize("binary", ["valid", "relative", "missing", "permission", "corrupted"])
 async def test_native_runtime_metadata_check_never_spawns_the_binary(api, binary, tmp_path):
+    import hashlib
+
     path = tmp_path / "native"
+    marker = b"synthetic executable marker"
+    expected_sha256 = hashlib.sha256(marker).hexdigest()
     if binary == "relative":
         path = Path("native")
     elif binary != "missing":
-        path.write_bytes(b"synthetic executable marker")
-        path.chmod(0o700 if binary == "valid" else 0o600)
+        path.write_bytes(b"tampered executable content" if binary == "corrupted" else marker)
+        path.chmod(0o700 if binary in ("valid", "corrupted") else 0o600)
     target = api.app.state.pilot_proving_targets[(api.who.tenant_id, "target-a")]
-    native = PilotNativeProver(api.prover, path, "ab" * 32, (0,))
+    native = PilotNativeProver(api.prover, path, expected_sha256, (0,))
     api.app.state.pilot_proving_targets[(api.who.tenant_id, "target-a")] = ProvingTarget(
         api.config, native, target.sanctions
     )

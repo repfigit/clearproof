@@ -365,10 +365,16 @@ class ProofJobQueue:
                             )
                             return None
                         if can_claim is not None:
+                            remaining = scan_deadline - time.monotonic()
+                            if remaining <= 0:
+                                if cursor_out is not None:
+                                    cursor_out[:] = [row_cursor]
+                                return None
                             try:
                                 eligible = can_claim(snapshot, cur.connection)
                                 if inspect.isawaitable(eligible):
-                                    eligible = await eligible
+                                    async with asyncio.timeout(remaining):
+                                        eligible = await eligible
                             except KeyProviderUnavailableError as exc:
                                 deferred_target = (
                                     row["tenant_id"],
@@ -378,12 +384,18 @@ class ProofJobQueue:
                                 )
                                 deferred_error = exc
                                 break
+                            except TimeoutError:
+                                if cursor_out is not None:
+                                    cursor_out[:] = [row_cursor]
+                                return None
                             if not eligible:
+                                if cursor_out is not None:
+                                    cursor_out[:] = [row_cursor]
                                 if time.monotonic() >= scan_deadline:
-                                    if cursor_out is not None:
-                                        cursor_out.append(row_cursor)
                                     return None
                                 continue
+                        if cursor_out is not None:
+                            cursor_out.clear()
                         token = secrets.token_hex(32)
                         await cur.execute(
                             """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,

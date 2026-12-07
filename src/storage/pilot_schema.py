@@ -307,8 +307,35 @@ CREATE INDEX IF NOT EXISTS pilot_consumptions_tenant_nullifier_c_idx
 
 # Rolling-upgrade compatibility for pre-v19 writers that only set broadcast_claimed=true
 # without writing broadcast_attempts: promote initial legacy claims to broadcast_attempts=1
-# before pilot_publication_attempt_bounds CHECK runs, while still rejecting downgrades.
+# before pilot_publication_attempt_bounds CHECK runs.
 PUBLICATION_ATTEMPTS_COMPAT_MIGRATION = """
+CREATE OR REPLACE FUNCTION sync_pilot_publication_legacy_broadcast_claim()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.broadcast_claimed AND NEW.broadcast_attempts = 0 THEN
+            NEW.broadcast_attempts := 1;
+        END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NEW.broadcast_claimed AND NOT OLD.broadcast_claimed
+           AND OLD.broadcast_attempts = 0 AND NEW.broadcast_attempts = 0 THEN
+            NEW.broadcast_attempts := 1;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS pilot_publications_legacy_claim_compat ON pilot_publications;
+CREATE TRIGGER pilot_publications_legacy_claim_compat
+BEFORE INSERT OR UPDATE ON pilot_publications
+FOR EACH ROW
+EXECUTE FUNCTION sync_pilot_publication_legacy_broadcast_claim();
+"""
+
+# Forward migration enforcing monotonic broadcast_attempts and preventing unclaiming
+# on pilot_publications (compatible with DBs that already applied migration 42).
+PUBLICATION_ATTEMPTS_MONOTONIC_MIGRATION = """
 CREATE OR REPLACE FUNCTION sync_pilot_publication_legacy_broadcast_claim()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -330,10 +357,4 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS pilot_publications_legacy_claim_compat ON pilot_publications;
-CREATE TRIGGER pilot_publications_legacy_claim_compat
-BEFORE INSERT OR UPDATE ON pilot_publications
-FOR EACH ROW
-EXECUTE FUNCTION sync_pilot_publication_legacy_broadcast_claim();
 """
