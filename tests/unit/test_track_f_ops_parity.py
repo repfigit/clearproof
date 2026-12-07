@@ -648,7 +648,7 @@ def test_w3_11_sanctions_update_workflow_pins_base_sha_and_artifact_digests():
     assert "merge_group" in freshness_step["if"]
     assert "--unshallow" in freshness_step["run"]
     assert "CHANGED_SANCTIONS" in freshness_step["run"]
-    assert "%(trailers:key=Sanctions-Base-SHA)" in freshness_step["run"]
+    assert "%(trailers:key=Sanctions-Base-SHA,unfold)" in freshness_step["run"]
     assert "valueonly" not in freshness_step["run"]
     assert 'for sha in "${TRAILERS[@]}"; do' in freshness_step["run"]
     assert "Sanctions-Base-SHA" in freshness_step["run"]

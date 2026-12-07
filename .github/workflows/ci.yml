@@ -56,7 +56,7 @@ jobs:
               val="${val#"${val%%[![:space:]]*}"}"
               val="${val%"${val##*[![:space:]]}"}"
               TRAILERS+=("$val")
-            done < <(git log --format='%(trailers:key=Sanctions-Base-SHA)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA")
+            done < <(git log --format='%(trailers:key=Sanctions-Base-SHA,unfold)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA")
             if [ -z "$CHANGED_SANCTIONS" ] && [ "${#TRAILERS[@]}" -eq 0 ]; then
               exit 0
             fi
@@ -71,7 +71,7 @@ jobs:
               val="${val#"${val%%[![:space:]]*}"}"
               val="${val%"${val##*[![:space:]]}"}"
               TRAILERS+=("$val")
-            done < <(git show -s --format='%(trailers:key=Sanctions-Base-SHA)' "$PR_HEAD_SHA")
+            done < <(git show -s --format='%(trailers:key=Sanctions-Base-SHA,unfold)' "$PR_HEAD_SHA")
             CHECK_SHA="$PR_HEAD_SHA"
           fi
           if [ "${#TRAILERS[@]}" -eq 0 ]; then
