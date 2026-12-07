@@ -35,7 +35,7 @@ export const metadata = {
 
 # CLI
 
-`@clearproof/cli` provides the pilot commands (`sandbox`, `verify-pack`, `inspect-current`, `authorize-current`, `verify-history`, `doctor`, and more) for the current `pilot-transfer-v3` profile. Published npm version: **0.10.0**, checked December 3, 2026. It requires Node.js 22.12 or later.
+`@clearproof/cli` provides the pilot commands (`sandbox`, `verify-pack`, `inspect-current`, `authorize-current`, `verify-history`, `doctor`, and more) for the current `pilot-transfer-v3` profile. Published npm version: **0.11.0**, checked December 6, 2026. It requires Node.js 22.12 or later.
 
 ## Install
 
@@ -48,7 +48,7 @@ Installation from npm was verified on September 26, 2026. You can also build fro
 
 ## Pilot commands
 
-These commands are in 0.10.0 and the source checkout (`report` from 0.6.0; `sandbox` and `verify-pack` from 0.9.0). Most call the authenticated pilot API; `sandbox`, `verify-pack`, `verify-history` and `doctor` run offline.
+These commands are in 0.11.0 and the source checkout (`report` from 0.6.0; `sandbox` and `verify-pack` from 0.9.0). Most call the authenticated pilot API; `sandbox`, `verify-pack`, `verify-history` and `doctor` run offline.
 
 | Command | Purpose |
 | --- | --- |
@@ -74,7 +74,7 @@ Private inputs (proofs, requests, keys) are read from stdin rather than command-
 
 ## Retired legacy commands
 
-`prove`, `verify` and `demo` were removed from the source checkout with the legacy 16-signal profile; the published 0.10.0 package still contains them. Its circuit was unsound against an untrusted prover: the wallet hash and the transfer amount were free private inputs, so the sanctions check and the amount tier were prover-chosen, and the credential circuit had no issuance-tree check. Use `inspect-current` and `authorize-current` for `pilot-transfer-v3` proofs. `explain <signal>` now describes the eight `pilot-transfer-v3` public signals.
+`prove`, `verify` and `demo` were removed in 0.11.0 with the legacy 16-signal profile (published packages up to 0.10.0 still contain them). Its circuit was unsound against an untrusted prover: the wallet hash and the transfer amount were free private inputs, so the sanctions check and the amount tier were prover-chosen, and the credential circuit had no issuance-tree check. Use `inspect-current` and `authorize-current` for `pilot-transfer-v3` proofs. `explain <signal>` now describes the eight `pilot-transfer-v3` public signals.
 
 ## Recipes
 
