@@ -284,7 +284,13 @@ class ProofJobQueue:
                 )
 
     async def _defer_kms_unavailable(
-        self, tenant_id: str, job_id: str, *, expected_attempts: int, expected_available_at: int
+        self,
+        tenant_id: str,
+        job_id: str,
+        *,
+        expected_attempts: int,
+        expected_available_at: int,
+        delay_seconds: int = 35,
     ) -> None:
         """Commit a fenced post-failure deferral in its own bounded transaction even if caller timed out."""
         async with asyncio.timeout(5):
@@ -292,10 +298,10 @@ class ProofJobQueue:
                 post_now = await self._clock(cur)
                 await cur.execute(
                     """UPDATE proof_jobs
-                    SET available_at=GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) + 35
+                    SET available_at=GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) + %s
                     WHERE tenant_id=%s AND job_id=%s AND status='queued'
                       AND attempts=%s AND available_at=%s""",
-                    (post_now, tenant_id, job_id, expected_attempts, expected_available_at),
+                    (post_now, delay_seconds, tenant_id, job_id, expected_attempts, expected_available_at),
                 )
 
     async def claim(
@@ -309,10 +315,11 @@ class ProofJobQueue:
         """Trusted worker operation; serialized global control prevents overclaiming."""
         from src.storage.key_provider import KeyProviderUnavailableError
 
-        deferred_target: tuple[str, str, int, int] | None = None
+        deferred_target: tuple[str, str, int, int, int] | None = None
         deferred_error: KeyProviderUnavailableError | None = None
         cancelled = False
         scan_deadline = time.monotonic() + scan_budget_seconds
+        evaluated_count = 0
         if cursor_out is not None:
             cursor_out.clear()
         try:
@@ -352,7 +359,13 @@ class ProofJobQueue:
                         try:
                             snapshot = self._snapshot(row)
                         except KeyProviderUnavailableError as exc:
-                            deferred_target = (row["tenant_id"], row["job_id"], row["attempts"], row["available_at"])
+                            deferred_target = (
+                                row["tenant_id"],
+                                row["job_id"],
+                                row["attempts"],
+                                row["available_at"],
+                                35,
+                            )
                             deferred_error = exc
                             break
                         except RecordIntegrityError:
@@ -368,6 +381,7 @@ class ProofJobQueue:
                             remaining = scan_deadline - time.monotonic()
                             if remaining <= 0:
                                 return None
+                            evaluated_count += 1
                             try:
                                 eligible = can_claim(snapshot, cur.connection)
                                 if inspect.isawaitable(eligible):
@@ -379,10 +393,22 @@ class ProofJobQueue:
                                     row["job_id"],
                                     row["attempts"],
                                     row["available_at"],
+                                    35,
                                 )
                                 deferred_error = exc
                                 break
                             except TimeoutError:
+                                if evaluated_count == 1:
+                                    # Candidate exhausted a full scan budget on its own: defer briefly
+                                    # without charging an attempt so healthy jobs behind it can proceed.
+                                    deferred_target = (
+                                        row["tenant_id"],
+                                        row["job_id"],
+                                        row["attempts"],
+                                        row["available_at"],
+                                        5,
+                                    )
+                                    break
                                 return None
                             if not eligible:
                                 if cursor_out is not None:
@@ -412,10 +438,14 @@ class ProofJobQueue:
             if deferred_target is None:
                 raise
             cancelled = True
-        tid, jid, exp_attempts, exp_available_at = deferred_target
+        tid, jid, exp_attempts, exp_available_at, defer_delay = deferred_target
         defer_task = asyncio.ensure_future(
             self._defer_kms_unavailable(
-                tid, jid, expected_attempts=exp_attempts, expected_available_at=exp_available_at
+                tid,
+                jid,
+                expected_attempts=exp_attempts,
+                expected_available_at=exp_available_at,
+                delay_seconds=defer_delay,
             )
         )
         while not defer_task.done():
@@ -425,7 +455,9 @@ class ProofJobQueue:
                 cancelled = True
         if cancelled:
             raise asyncio.CancelledError
-        raise deferred_error  # pragma: no branch
+        if deferred_error is not None:
+            raise deferred_error
+        return None
 
     async def heartbeat(self, claim: JobClaim) -> str:
         async with self._transaction() as cur:

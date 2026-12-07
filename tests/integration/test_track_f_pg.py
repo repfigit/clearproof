@@ -187,6 +187,29 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     assert resumed_claim is not None and resumed_claim.snapshot.job_id == seen_ids[1]
     assert resumed_ids == [seen_ids[1]] and slow_cursor == []
     await queue.finish(resumed_claim, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
+
+    # 4. A candidate that exhausts a FULL scan budget as the very first evaluated row is deferred (+5s)
+    # without charging an attempt, allowing the next poll to claim healthy jobs behind it instead of starving!
+    slow_head_ids: list[str] = []
+
+    async def _slow_head_only(snap, _conn):
+        if not slow_head_ids:
+            slow_head_ids.append(snap.job_id)
+            await __import__("asyncio").sleep(0.2)
+            return False
+        if snap.job_id == slow_head_ids[0]:
+            await __import__("asyncio").sleep(0.2)
+            return False
+        return True
+
+    assert await queue.claim(can_claim=_slow_head_only, scan_budget_seconds=0.04) is None
+    assert len(slow_head_ids) == 1
+    deferred_row = await queue.read(principal, slow_head_ids[0])
+    assert deferred_row.status == "queued" and deferred_row.attempts == 0
+    healthy_behind = await queue.claim(can_claim=_slow_head_only, scan_budget_seconds=0.5)
+    assert healthy_behind is not None and healthy_behind.snapshot.job_id != slow_head_ids[0]
+    await queue.finish(healthy_behind, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
+
     # Also cover without cursor_out.
     assert await queue.claim(can_claim=lambda _s, _c: (time.sleep(0.03), False)[1], scan_budget_seconds=0.02) is None
 

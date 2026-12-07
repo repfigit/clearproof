@@ -21,7 +21,7 @@ from src.api.routes.custody import CustodyIntegrationRuntime
 from src.auth.principal import Principal
 from src.protocol.root_quorum import RootQuorumPolicy
 from src.protocol.transfer import Epoch, OpaqueId, Record, VerificationContext
-from src.prover.pilot_native_prover import PilotNativeProver
+from src.prover.pilot_native_prover import MAX_BINARY, MAX_KEY, PilotNativeProver
 from src.prover.pilot_prover import PilotProver
 from src.prover.pilot_roots import verify_pilot_roots
 from src.prover.pilot_verifier import PilotPairingVerifier
@@ -79,6 +79,7 @@ def _check_pinned_regular_file(
     expected_sha256: str,
     *,
     expected_size: int | None = None,
+    max_size: int | None = None,
     executable: bool = False,
     label: str,
 ) -> None:
@@ -92,6 +93,8 @@ def _check_pinned_regular_file(
         if not stat.S_ISREG(meta.st_mode):
             raise ValueError(f"Unavailable {label}")
         if expected_size is not None and meta.st_size != expected_size:
+            raise ValueError(f"Unavailable {label}")
+        if max_size is not None and not 0 < meta.st_size <= max_size:
             raise ValueError(f"Unavailable {label}")
         if executable and (
             not meta.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH) or not os.access(path, os.X_OK)
@@ -110,7 +113,8 @@ def _check_pinned_regular_file(
 def _check_prover_runtime(prover) -> None:
     if not isinstance(prover, (PilotProver, PilotNativeProver)):
         raise ValueError("Unavailable prover configuration")
-    javascript = prover.javascript if isinstance(prover, PilotNativeProver) else prover
+    is_native = isinstance(prover, PilotNativeProver)
+    javascript = prover.javascript if is_native else prover
     manifest = prover.verifier.artifacts.manifest
     for role in ("wasm", "proving_key"):
         artifact = getattr(manifest, role)
@@ -118,14 +122,16 @@ def _check_prover_runtime(prover) -> None:
             javascript.root / artifact.filename,
             artifact.sha256,
             expected_size=artifact.size,
+            max_size=MAX_KEY if is_native else None,
             label="proving artifact",
         )
-    if isinstance(prover, PilotNativeProver):
+    if is_native:
         if not prover.binary.is_absolute():
             raise ValueError("Unavailable native runtime")
         _check_pinned_regular_file(
             prover.binary,
             prover.binary_sha256,
+            max_size=MAX_BINARY,
             executable=True,
             label="native runtime",
         )

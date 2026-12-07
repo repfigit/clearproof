@@ -46,11 +46,18 @@ jobs:
           if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
             git fetch --no-tags --unshallow origin
           fi
+          TRAILERS=()
           if [ "$EVENT_NAME" = "merge_group" ]; then
             git fetch --no-tags origin "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA"
             CHANGED_SANCTIONS=$(git diff --name-only "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA" -- artifacts/sanctions_tree.json artifacts/pilot_sanctions_tree.json)
-            RECORDED_BASE_SHA=$(git log --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA" | tr -d '[:space:]')
-            if [ -z "$CHANGED_SANCTIONS" ] && [ -z "$RECORDED_BASE_SHA" ]; then
+            while IFS= read -r line; do
+              trimmed="${line#"${line%%[![:space:]]*}"}"
+              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+              if [ -n "$trimmed" ]; then
+                TRAILERS+=("$trimmed")
+              fi
+            done < <(git log --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA")
+            if [ -z "$CHANGED_SANCTIONS" ] && [ "${#TRAILERS[@]}" -eq 0 ]; then
               exit 0
             fi
             TARGET_MAIN_SHA="$MERGE_BASE_SHA"
@@ -58,17 +65,29 @@ jobs:
           else
             git fetch --no-tags origin main "$PR_HEAD_SHA"
             TARGET_MAIN_SHA=$(git rev-parse origin/main)
-            RECORDED_BASE_SHA=$(git show -s --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$PR_HEAD_SHA" | tr -d '[:space:]')
+            while IFS= read -r line; do
+              trimmed="${line#"${line%%[![:space:]]*}"}"
+              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+              if [ -n "$trimmed" ]; then
+                TRAILERS+=("$trimmed")
+              fi
+            done < <(git show -s --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$PR_HEAD_SHA")
             CHECK_SHA="$PR_HEAD_SHA"
           fi
-          if ! [[ "$RECORDED_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          if [ "${#TRAILERS[@]}" -eq 0 ]; then
             echo "error: sanctions PR commit $CHECK_SHA is missing a valid Sanctions-Base-SHA trailer" >&2
             exit 1
           fi
-          if [ "$RECORDED_BASE_SHA" != "$TARGET_MAIN_SHA" ]; then
-            echo "error: sanctions PR was built against $RECORDED_BASE_SHA but main base is now $TARGET_MAIN_SHA; re-run Update Sanctions Tree workflow" >&2
-            exit 1
-          fi
+          for sha in "${TRAILERS[@]}"; do
+            if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "error: sanctions PR commit $CHECK_SHA has invalid Sanctions-Base-SHA trailer: $sha" >&2
+              exit 1
+            fi
+            if [ "$sha" != "$TARGET_MAIN_SHA" ]; then
+              echo "error: sanctions PR was built against $sha but main base is now $TARGET_MAIN_SHA; re-run Update Sanctions Tree workflow" >&2
+              exit 1
+            fi
+          done
           uv run python scripts/sanctions_tree_diff.py --ref "$TARGET_MAIN_SHA"
 
   pilot-root-checkpoint:

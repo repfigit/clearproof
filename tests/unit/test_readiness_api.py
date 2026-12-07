@@ -344,8 +344,10 @@ async def test_unusable_proving_target_is_not_ready(api, failure):
     assert response.status_code == 503 and response.json()["checks"]["target_configuration"] is False
 
 
-@pytest.mark.parametrize("binary", ["valid", "relative", "missing", "permission", "corrupted", "symlink", "directory"])
-async def test_native_runtime_metadata_check_never_spawns_the_binary(api, binary, tmp_path):
+@pytest.mark.parametrize(
+    "binary", ["valid", "relative", "missing", "permission", "corrupted", "symlink", "directory", "oversized"]
+)
+async def test_native_runtime_metadata_check_never_spawns_the_binary(api, binary, tmp_path, monkeypatch):
     import hashlib
 
     path = tmp_path / "native"
@@ -362,7 +364,9 @@ async def test_native_runtime_metadata_check_never_spawns_the_binary(api, binary
         path.symlink_to(target_bin)
     elif binary != "missing":
         path.write_bytes(b"tampered executable content" if binary == "corrupted" else marker)
-        path.chmod(0o700 if binary in ("valid", "corrupted") else 0o600)
+        path.chmod(0o700 if binary in ("valid", "corrupted", "oversized") else 0o600)
+    if binary == "oversized":
+        monkeypatch.setattr(route, "MAX_BINARY", 4)
     target = api.app.state.pilot_proving_targets[(api.who.tenant_id, "target-a")]
     native = PilotNativeProver(api.prover, path, expected_sha256, (0,))
     api.app.state.pilot_proving_targets[(api.who.tenant_id, "target-a")] = ProvingTarget(
