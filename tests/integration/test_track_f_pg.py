@@ -263,6 +263,35 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     assert healthy_behind is not None and healthy_behind.snapshot.job_id != slow_head_ids[0]
     await queue.finish(healthy_behind, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
 
+    # 4b. If an outer worker timeout cancels async can_claim on row #1 AFTER scan_deadline already elapsed
+    # (e.g. slow unwrap left less than the 250ms grace window), the head job is still deferred (+5s, attempts==0);
+    # whereas cancelling BEFORE scan_deadline (normal shutdown) propagates without deferring.
+    cancelled_head_ids: list[str] = []
+
+    async def _hang_forever(snap, _conn):
+        cancelled_head_ids.append(snap.job_id)
+        await __import__("asyncio").sleep(5.0)
+        return False
+
+    with pytest.raises(TimeoutError):
+        async with __import__("asyncio").timeout(0.05):
+            await queue.claim(can_claim=_hang_forever, scan_budget_seconds=0.0)
+    assert len(cancelled_head_ids) == 1
+    after_outer_timeout = await queue.read(principal, cancelled_head_ids[0])
+    assert after_outer_timeout.status == "queued" and after_outer_timeout.attempts == 0
+    # Next poll claims a healthy job behind the deferred cancelled head.
+    healthy_after_cancel = await queue.claim(
+        can_claim=lambda snap, _c: snap.job_id != cancelled_head_ids[0],
+        scan_budget_seconds=0.5,
+    )
+    assert healthy_after_cancel is not None and healthy_after_cancel.snapshot.job_id != cancelled_head_ids[0]
+    await queue.finish(healthy_after_cancel, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
+
+    # Cancellation while still within scan_budget_seconds propagates cleanly without deferral.
+    with pytest.raises(TimeoutError):
+        async with __import__("asyncio").timeout(0.05):
+            await queue.claim(can_claim=_hang_forever, scan_budget_seconds=5.0)
+
     # Also cover without cursor_out.
     assert await queue.claim(can_claim=lambda _s, _c: (time.sleep(0.03), False)[1], scan_budget_seconds=0.02) is None
 

@@ -402,6 +402,16 @@ class ProofJobQueue:
                                 )
                                 deferred_error = exc
                                 break
+                            except asyncio.CancelledError:
+                                if evaluated_count == 1 and time.monotonic() >= scan_deadline:
+                                    deferred_target = (
+                                        row["tenant_id"],
+                                        row["job_id"],
+                                        row["attempts"],
+                                        row["available_at"],
+                                        5,
+                                    )
+                                raise
                             except TimeoutError:
                                 if evaluated_count == 1:
                                     # Candidate exhausted a full scan budget on its own: defer briefly
