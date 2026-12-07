@@ -7,12 +7,12 @@ cli-topic: sdk
 
 # TypeScript SDK
 
-`@clearproof/proof` provides pure-TypeScript offline verifiers (`verifyPilotProof`, `verifySupervisorPackOffline`, TRP-v3 bilateral verifiers) and API clients for the current `pilot-transfer-v3` profile, and counterparty discovery. Published version: **0.10.0**, checked December 3, 2026. That release still exports the legacy 16-signal functions; the source after their retirement does not (see below). Confirm the installed version before using its types.
+`@clearproof/proof` provides pure-TypeScript offline verifiers (`verifyPilotProof`, `verifySupervisorPackOffline`, TRP-v3 bilateral verifiers) and API clients for the current `pilot-transfer-v3` profile, and counterparty discovery. Published version: **0.11.0**, checked December 6, 2026. The retired legacy 16-signal exports were removed in 0.11.0 (see below). Confirm the installed version before using its types.
 
 ## Installation
 
 ```bash
-npm install @clearproof/proof@0.10.0
+npm install @clearproof/proof@0.11.0
 ```
 
 ## Current pilot: read-only inspection

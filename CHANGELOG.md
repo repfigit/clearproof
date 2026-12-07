@@ -11,6 +11,10 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-06
+
+Pre-production release across all five `@clearproof/*` npm packages and the Python project. Circuits and contracts remain unaudited with development-only proving keys.
+
 ### Changed (breaking)
 
 - **`AUTH_MODE=siwe` requires `SIWE_ALLOWED_ADDRESSES`.** A valid SIWE signature only proves control of some wallet; previously every wallet received the configured `SIWE_TENANT_ID`/`SIWE_ROLES`. Sessions for addresses outside the allowlist are now refused at `/auth/verify` and rejected (HTTP 403) on tenant-scoped routes; an empty allowlist fails closed.
@@ -26,28 +30,23 @@ maintains its own version line in this file.
 - **`deploy-pilot-governed` uses the pilot network allowlist**, requires an explicit admin outside local networks and a typed confirmation.
 - **`publish_pilot_sanctions_head.py` checks the approval's chain and registry** against `--chain-id` and `--registry-address` (defaults to `--contract`) before any transaction.
 - **A rotated key listed in `PII_ROTATED_KEYS` without `PII_KEY_<id>` now stops startup** instead of logging a warning.
+- **Startup authentication & proxy hardening:** API lifespan now validates `AUTH_MODE`, required P-256 JWT PEM keys, `API_KEY` (when `DATABASE_URL` is unset), and `RATE_LIMIT_TRUSTED_PROXIES` at boot; Uvicorn launch targets disable default proxy header rewriting via `--no-proxy-headers`.
 
-### Security
+### Added
 
-- Legacy `/proof/generate` now requires the `proof:generate` role and only proves over the caller's own tenant's credentials (others are reported as not found).
-- `tenant:admin` can only create or rotate API keys whose roles and issuer DIDs it holds itself.
-- Supervisor evidence packs: the exported checkpoint now signs exactly the exported range, and the Python, SDK (`verifySupervisorPackOffline`, `clearproof verify-pack`) and browser verifiers reject packs whose entries do not match it (`checkpoint_range_mismatch`). Previously a truncated or fabricated chain of a different length verified.
-- `@clearproof/content` refuses content paths outside `<collection>/<slug>.md` (path traversal through the docs content API exposed scheduled updates and other `.md` files).
-- `PilotGovernedRegistry` rejects expired quorum root heads, heads not yet valid at `evaluated_at`, and future `evaluated_at`; the expiry instant now matches `PilotCurrentRegistry`.
-- Sanctions address normalization rejects anything other than `0x` plus 40 hex digits instead of padding or truncating it. The hardcoded Garantex entry (39 hex digits, which produced a bogus padded leaf) is corrected; the next tree refresh drops the bogus leaf.
-- `build_pilot_sanctions_tree.py` writes nothing when any feed failed to fetch, refuses an address-count drop above 50% unless `--allow-large-drop` is given, and prints added/removed addresses.
-- Release workflow refuses to publish unless the tag matches every package version and the tagged commit has a successful CI run.
-- A transfer can be authorized only once per tenant. Nullifiers are per holder secret, so a subject with two enrolled credentials could previously obtain two ALLOW receipts for the same transfer (new `pilot_transfer_consumptions` table; existing consumptions are not backfilled).
-- Authorization re-reads the clock at commit and refuses a proof that expired during pairing or the tenant-lock wait.
-- Request bodies over 1 MiB are refused before routing and authentication (previously unauthenticated callers could make `/auth/verify` buffer arbitrarily large bodies); SIWE `message`/`signature` fields are length-capped.
-- A non-ASCII `X-API-Key` returns 401 instead of 500.
-- Stored-record `content_tag` is bound to the record nonce, so identical records are no longer linkable from the database. Rows carrying the old plaintext-only tag no longer open (there is no production data to migrate).
-- Root-quorum verifiers (Python, SDK, browser) no longer trust the unsigned `signed_at`; authority validity is checked against the signed snapshot's `issued_at`.
-- `PilotQuorumCheckpoint`: a conflicting late attestation for the just-finalized revision halts the tenant instead of being rejected as stale.
-- Docs site sends a Content-Security-Policy.
-- The server-side v2 wallet challenge rejects control characters and line separators in `siwe_domain`/`siwe_resource`.
-- CI: pytest gate jobs fail if any test skips (`CLEARPROOF_FAIL_ON_SKIP`); the daily sanctions job runs `npm ci` and the feed fetchers without a write token (a separate job opens the PR); Docker base images are pinned by digest and built in CI; the DCO bot exemption covers only exact known bot identities.
-- SDK verifiers reject a non-integer or NaN `now` (`invalid_now`) instead of silently skipping time checks; recipe prompts run a step only on an empty answer or "y"/"yes"; the browser quorum verifier uses the `issuer-root` kind that Python signs.
+- **Post-build legal, license & docs SEO hardening:** Added `THIRD_PARTY_NOTICES.md`, SPDX/REUSE license gate, founder compliance checklist, SSR JSON-LD structured data, per-page Open Graph metadata, AI crawler policy, and noindex guard across `apps/docs`.
+- **Architectural decomposition & packaging (`#187`, `#189`, `#193`):** Severed cross-layer import cycles, unified root trust & quorum head storage (`root-quorum`), pinned `pyproject.toml` setuptools package discovery (`include = ["src", "src.*"]`) and Poseidon JSON package data for wheel/outside-checkout installs, and added `POST /pilot/proof/backfill-consumptions` (`TransferConsumptionBackfillService`) for pre-upgrade transfer consumption indexing.
+- **Database migrations 33–43:** Durable actor-delegation verification (`actor_delegation_verified`), transfer consumption uniqueness (`pilot_transfer_consumptions`), durable bilateral replay response storage (`pilot_bilateral_replay`), audited publication nonce-slot abandonment, `COLLATE "C"` indexes for ICU/non-C PostgreSQL portability, and rolling-upgrade `broadcast_claimed` compatibility trigger with monotonic `broadcast_attempts` guard.
+
+### Security & Hardening (Full Code Review `#178` & Waves 1–3 Peer Audit `#191`–`#196`)
+
+- **Delegation, provenance & WORM audit integrity (`#191`):** Bound `tenant:admin` API key delegation to `Principal.delegable_actors` (fail-closed for legacy rows), enforced signed-provider `EventAuthority.methods` provenance separation on `/pilot/events/ingest`, moved bilateral `EventAuthority` authorization ahead of outbound peer HTTP POST, reserved all 14 system WORM `event_type`s with `entry_origin` enforcement across Python/SDK/browser verifiers, and paginated `WormAuditLedger.verify_chain()` across full ledgers (>5,000 entries).
+- **On-chain quorum & durable bilateral recovery (`#192`):** Bound `PilotQuorumCheckpoint.sol` pending `proposalKey` and `_lateAttestation()` to `input.expectedRevision` (preventing cross-revision vote reuse) and hardened `BilateralReceiverService`/`BilateralSenderService` with auth-before-replay/resolver checks, persisted signed ack recovery across retries, and atomic claim+ingest transactions.
+- **Upgrades & chain-bound wallet probes (`#193`):** Fail-closed transfer consumption replay guard with 3-format authenticated backfill, legacy quorum head fallback with storage-enforced canonical adoption, startup `eth_chainId` verification, and single-`eth_call` deployless EVM probes (`ChainBoundCodeProbe`, `ChainBoundERC1271Probe`, `ChainBoundERC6492Probe`) binding `block.chainid` atomically.
+- **Supervisor packs, commit clock & offline verifier parity (`#194`):** Allowlisted supervisor export metadata with CSV formula neutralization, commit-time clock revalidation including `information_approval`, streaming 64 KiB cap and total deadline on bilateral peer responses, full `pilot-transfer-v3` signal validation in bilateral receivers, TypeScript/browser `RootSnapshot` parity, bounded clock-skew tolerance on peer `responded_at`, and atomic idempotency replay before `ReplayConflict`.
+- **Pipelines, KMS resilience & deployments (`#195`):** Distinct `KeyProviderUnavailableError` deferral without burning proof-job attempts, post-`FOR UPDATE` DB clock sampling in `finish()`/`heartbeat()`, non-destructive multi-conflict quorum halts, verified quorum publication confirmation, real XML parsing in `fetch_eu_sanctions_xml()`, atomic pre-broadcast deployment manifests, retry-stable custody digests & collision-free Fireblocks stream sequencing, and block-pinned `read_quorum_checkpoint()`.
+- **Operations parity, workers, readiness & CI (`#196`):** Rolling-update `can_claim` worker filtering with batched scan cursor (preserving cursor across concurrency caps and deferring stuck head candidates), dynamic target resolution without `proof:inspect`, artifact/binary SHA-256 & tenant-bound bilateral readiness probes, shared `kms_request_deadline` with bounded thread pool and deduplicated Vault probes, `Sanctions-Base-SHA` trailer & digest pinning across `sanctions-update.yml` and `ci.yml` (`pull_request` + `merge_group`), build-fingerprinted `.complete` cache invalidation in `docker/pilot/run-pilot.sh`, and overflow-shedding rate limiting (in-memory & PostgreSQL) without evicting unexpired buckets.
+- **Full review hardening (`#178`):** `tenant:admin` role/issuer delegation bounds, supervisor pack `checkpoint_range_mismatch` rejection, `@clearproof/content` path-traversal rejection, `PilotGovernedRegistry` quorum expiry & `evaluated_at` bounds, strict 40-hex sanctions normalization (fixing Garantex entry) and fail-closed `build_pilot_sanctions_tree.py` drop guards, 1 MiB pre-routing body limit, nonce-bound `content_tag`, signed `issued_at` quorum validity checks, docs CSP, CI `CLEARPROOF_FAIL_ON_SKIP`, digest-pinned Docker base images, and release-tag/CI-status enforcement in `release.yml`.
 
 ## [0.10.0] - 2026-12-03
 

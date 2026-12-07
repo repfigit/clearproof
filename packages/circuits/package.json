@@ -1,6 +1,6 @@
 {
   "name": "@clearproof/circuits",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Circom source for the clearproof pilot-transfer-v3 proof profile. Source only: no compiled artifacts or proving keys.",
   "license": "Apache-2.0",
   "main": "index.js",

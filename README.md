@@ -6,8 +6,8 @@ retained evidence for controlled evaluation by stablecoin processors and custodi
 A valid proof establishes its encoded statement; it does not establish legal
 compliance, source truth, counterparty acceptance or settlement by itself.
 
-**Status checked December 3, 2026:** the main GitHub repository is **public**.
-npm packages and this source checkout are at **0.10.0** and include the local pilot and the current `pilot-transfer-v3` profile. Current circuits and
+**Status checked December 6, 2026:** the main GitHub repository is **public**.
+npm packages and this source checkout are at **0.11.0** and include the local pilot and the current `pilot-transfer-v3` profile. Current circuits and
 contracts have not completed independent audits, and generated proving keys are
 explicitly unapproved development artifacts.
 
@@ -115,11 +115,11 @@ unapproved keys.
 
 | Public npm package | Checked version | Availability |
 | --- | --- | --- |
-| [@clearproof/proof](https://www.npmjs.com/package/@clearproof/proof) | 0.10.0 | Pure-TS `pilot-transfer-v3` & offline evidence verifiers, pilot API clients (the published 0.10.0 tarball still contains the retired legacy SDK; source no longer does); signed provenance. Proving still requires matching artifacts |
-| [@clearproof/cli](https://www.npmjs.com/package/@clearproof/cli) | 0.10.0 | `npm install @clearproof/cli`; includes `sandbox`, `verify-pack` and `report`; signed provenance |
-| [@clearproof/content](https://www.npmjs.com/package/@clearproof/content) | 0.10.0 | Documentation used by the CLI |
-| [@clearproof/contracts](https://www.npmjs.com/package/@clearproof/contracts) | 0.10.0 | Solidity sources and ABIs, including the pilot contracts; signed provenance. Not a deployment |
-| [@clearproof/circuits](https://www.npmjs.com/package/@clearproof/circuits) | 0.10.0 | Circom sources for `pilot-transfer-v3` (the published 0.10.0 tarball still contains the retired legacy circuit; source no longer does); source only, no artifacts or keys; signed provenance |
+| [@clearproof/proof](https://www.npmjs.com/package/@clearproof/proof) | 0.11.0 | Pure-TS `pilot-transfer-v3` & offline evidence verifiers, pilot API clients (legacy 16-signal SDK removed in 0.11.0); signed provenance. Proving still requires matching artifacts |
+| [@clearproof/cli](https://www.npmjs.com/package/@clearproof/cli) | 0.11.0 | `npm install @clearproof/cli`; includes `sandbox`, `verify-pack` and `report`; signed provenance |
+| [@clearproof/content](https://www.npmjs.com/package/@clearproof/content) | 0.11.0 | Documentation used by the CLI |
+| [@clearproof/contracts](https://www.npmjs.com/package/@clearproof/contracts) | 0.11.0 | Solidity sources and ABIs, including the pilot contracts; signed provenance. Not a deployment |
+| [@clearproof/circuits](https://www.npmjs.com/package/@clearproof/circuits) | 0.11.0 | Circom sources for `pilot-transfer-v3` (legacy 16-signal circuit removed in 0.11.0); source only, no artifacts or keys; signed provenance |
 
 Recorded Sepolia addresses are in the [deployment manifest](packages/contracts/deployments/sepolia.json)
 and [public contract documentation](apps/docs/app/docs/contracts/page.mdx).
