@@ -47,7 +47,7 @@ Multiple API workers or replicas each have their own slots; separately supervise
 proving-job limit. Do not multiply workers without accounting for that aggregate
 capacity. Bound incoming HTTP connections/tasks at the server or proxy as well:
 the pairing budget does not bound requests waiting on tenant locks or database
-connections. For example, `uvicorn src.api.main:app --workers 1
+connections. For example, `uvicorn src.api.main:app --no-proxy-headers --workers 1
 --limit-concurrency 16 --timeout-keep-alive 5` provides a server admission ceiling;
 16 is a configuration example, not a measured end-to-end capacity recommendation.
 

@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import HTTPException, Request
 from pydantic import Field, model_validator
 
@@ -33,6 +35,18 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 # Auth configuration
 # ---------------------------------------------------------------------------
+
+
+VALID_AUTH_MODES: frozenset[str] = frozenset({"api-key", "jwt", "siwe"})
+
+
+def _validate_es256_public_key_pem(pem: str, *, label: str) -> None:
+    try:
+        key = serialization.load_pem_public_key(pem.encode("utf-8"))
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"{label} must be a valid PEM-encoded public key") from exc
+    if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+        raise ValueError(f"{label} must be an ES256 (P-256) public key")
 
 
 def _parse_jwt_public_keys(raw: Optional[str]) -> tuple[tuple[str, str], ...]:
@@ -76,7 +90,7 @@ class AuthConfig:
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> AuthConfig:
         source = os.environ if env is None else env
         return cls(
-            auth_mode=source.get("AUTH_MODE", "api-key"),
+            auth_mode=source.get("AUTH_MODE", "api-key").strip().lower(),
             api_key=source.get("API_KEY", ""),
             jwt_public_key=source.get("JWT_PUBLIC_KEY"),
             jwt_public_keys=_parse_jwt_public_keys(source.get("JWT_PUBLIC_KEYS")),
@@ -99,6 +113,23 @@ class AuthConfig:
             ),
             siwe_allowed_addresses=_parse_siwe_allowed_addresses(source.get("SIWE_ALLOWED_ADDRESSES")),
         )
+
+    def validate_for_startup(self, *, has_database: bool = False) -> None:
+        """Fail closed at API startup on unsupported AUTH_MODE or missing/invalid verification keys."""
+        mode = self.auth_mode.strip().lower()
+        if mode not in VALID_AUTH_MODES:
+            raise ValueError(f"Unsupported AUTH_MODE: {self.auth_mode!r}")
+        if mode == "jwt":
+            has_single = bool(self.jwt_public_key and self.jwt_public_key.strip())
+            has_multi = bool(self.jwt_public_keys)
+            if not has_single and not has_multi:
+                raise ValueError("AUTH_MODE=jwt requires JWT_PUBLIC_KEY or JWT_PUBLIC_KEYS")
+            if has_single:
+                _validate_es256_public_key_pem(self.jwt_public_key, label="JWT_PUBLIC_KEY")
+            for kid, pem in self.jwt_public_keys:
+                _validate_es256_public_key_pem(pem, label=f"JWT_PUBLIC_KEYS[{kid}]")
+        elif mode == "api-key" and not self.api_key and not has_database:
+            raise ValueError("AUTH_MODE=api-key requires API_KEY when DATABASE_URL is unset")
 
 
 _SIWE_ADDRESS_RE = re.compile(r"^0x[0-9a-f]{40}$")

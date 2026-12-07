@@ -192,7 +192,7 @@ async def JWTAuthDependency(request: Request) -> dict:  # noqa: N802 — upperca
     Returns the decoded claims dict on success; raises 401 otherwise.
     """
     config = resolve_auth_config(request)
-    mode = config.auth_mode.lower()
+    mode = config.auth_mode.strip().lower()
 
     if mode == "siwe":
         credentials: Optional[HTTPAuthorizationCredentials] = await _bearer_scheme(request)

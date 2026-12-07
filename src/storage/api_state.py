@@ -99,67 +99,119 @@ class PostgresRateLimitStore:
         max_clients: int,
         bucket_namespace: str | None = None,
     ) -> RateLimitDecision:
-        """Atomically record a request or reject if ``max_requests`` is reached."""
+        """Atomically record a request or reject if ``max_requests`` or active ``max_clients`` is reached."""
         namespace = _resolve_bucket_namespace(bucket_key, bucket_namespace)
+        params = {
+            "bucket_key": bucket_key,
+            "bucket_namespace": namespace,
+            "window_seconds": float(window_seconds),
+            "max_requests": int(max_requests),
+        }
+        shed_retry_after: int | None = None
         async with self._db.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            await cur.execute(
-                """
-                INSERT INTO api_rate_limit_buckets AS b (
-                    bucket_key,
-                    bucket_namespace,
-                    window_started_at,
-                    window_expires_at,
-                    request_count,
-                    updated_at
-                )
-                VALUES (
-                    %(bucket_key)s,
-                    %(bucket_namespace)s,
-                    clock_timestamp(),
-                    clock_timestamp() + make_interval(secs => %(window_seconds)s),
-                    1,
-                    clock_timestamp()
-                )
-                ON CONFLICT (bucket_key) DO UPDATE SET
-                    bucket_namespace = EXCLUDED.bucket_namespace,
-                    window_started_at = CASE
-                        WHEN b.window_expires_at <= clock_timestamp()
-                            THEN clock_timestamp()
-                        ELSE b.window_started_at
-                    END,
-                    window_expires_at = CASE
-                        WHEN b.window_expires_at <= clock_timestamp()
-                            THEN clock_timestamp() + make_interval(secs => %(window_seconds)s)
-                        ELSE b.window_expires_at
-                    END,
+            active_update_sql = """
+                UPDATE api_rate_limit_buckets AS b
+                SET bucket_namespace = %(bucket_namespace)s,
                     request_count = CASE
-                        WHEN b.window_expires_at <= clock_timestamp()
-                            THEN 1
                         WHEN b.request_count <= %(max_requests)s
                             THEN b.request_count + 1
                         ELSE b.request_count
                     END,
                     updated_at = clock_timestamp()
+                WHERE b.bucket_key = %(bucket_key)s
+                  AND b.window_expires_at > clock_timestamp()
                 RETURNING
                     request_count,
                     EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp()))
-                """,
-                {
-                    "bucket_key": bucket_key,
-                    "bucket_namespace": namespace,
-                    "window_seconds": float(window_seconds),
-                    "max_requests": int(max_requests),
-                },
-            )
+                """
+            # Fast path: increment an already-active bucket without namespace lock contention.
+            await cur.execute(active_update_sql, params)
             row = await cur.fetchone()
-            count = int(row[0])
-            remaining = float(row[1])
+            if row is None:
+                # Brand-new or expired bucket: serialize admission per namespace so active
+                # buckets never exceed max_clients and unexpired counters are never evicted.
+                lock_key = int.from_bytes(
+                    hashlib.sha256(("clearproof/rate-limit/" + namespace).encode("utf-8")).digest()[:8],
+                    "big",
+                    signed=True,
+                )
+                await cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key,))
+                # Recheck this key under the namespace lock so concurrent first requests for the
+                # same client filling the final slot increment their own bucket instead of 429ing.
+                await cur.execute(active_update_sql, params)
+                row = await cur.fetchone()
+                if row is None:
+                    await cur.execute(
+                        """
+                        SELECT
+                            count(*),
+                            MIN(EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp())))
+                        FROM api_rate_limit_buckets
+                        WHERE bucket_namespace = %(bucket_namespace)s
+                          AND window_expires_at > clock_timestamp()
+                        """,
+                        {"bucket_namespace": namespace},
+                    )
+                    cap_row = await cur.fetchone()
+                    active_count = int(cap_row[0])
+                    if active_count >= max_clients:
+                        shed_retry_after = max(1, math.ceil(float(cap_row[1])))
+                    else:
+                        await cur.execute(
+                            """
+                            INSERT INTO api_rate_limit_buckets AS b (
+                                bucket_key,
+                                bucket_namespace,
+                                window_started_at,
+                                window_expires_at,
+                                request_count,
+                                updated_at
+                            )
+                            VALUES (
+                                %(bucket_key)s,
+                                %(bucket_namespace)s,
+                                clock_timestamp(),
+                                clock_timestamp() + make_interval(secs => %(window_seconds)s),
+                                1,
+                                clock_timestamp()
+                            )
+                            ON CONFLICT (bucket_key) DO UPDATE SET
+                                bucket_namespace = EXCLUDED.bucket_namespace,
+                                window_started_at = CASE
+                                    WHEN b.window_expires_at <= clock_timestamp()
+                                        THEN clock_timestamp()
+                                    ELSE b.window_started_at
+                                END,
+                                window_expires_at = CASE
+                                    WHEN b.window_expires_at <= clock_timestamp()
+                                        THEN clock_timestamp() + make_interval(secs => %(window_seconds)s)
+                                    ELSE b.window_expires_at
+                                END,
+                                request_count = CASE
+                                    WHEN b.window_expires_at <= clock_timestamp()
+                                        THEN 1
+                                    WHEN b.request_count <= %(max_requests)s
+                                        THEN b.request_count + 1
+                                    ELSE b.request_count
+                                END,
+                                updated_at = clock_timestamp()
+                            RETURNING
+                                request_count,
+                                EXTRACT(EPOCH FROM (window_expires_at - clock_timestamp()))
+                            """,
+                            params,
+                        )
+                        row = await cur.fetchone()
 
         self._write_counter += 1
         if self._write_counter >= self._cleanup_interval_writes:
             self._write_counter = 0
-            await self.cleanup(max_buckets=max_clients, bucket_namespace=namespace)
+            await self.cleanup(bucket_namespace=namespace)
 
+        if shed_retry_after is not None:
+            return RateLimitDecision(allowed=False, count=max_requests, retry_after=shed_retry_after)
+        count = int(row[0])
+        remaining = float(row[1])
         allowed = count <= max_requests
         retry_after = 0 if allowed else max(1, math.ceil(remaining))
         return RateLimitDecision(allowed=allowed, count=min(count, max_requests), retry_after=retry_after)
@@ -171,66 +223,47 @@ class PostgresRateLimitStore:
         batch_size: int | None = None,
         bucket_namespace: str | None = None,
     ) -> int:
-        """Delete expired buckets (bounded batch) and evict oldest rows above ``max_buckets``.
+        """Delete expired buckets in bounded batches; never evicts active unexpired buckets.
 
-        When ``bucket_namespace`` is provided, LRU eviction above ``max_buckets``
-        is scoped strictly to that namespace so traffic on one endpoint cannot
-        evict rate-limit buckets belonging to another endpoint.
+        When ``bucket_namespace`` is provided, expired-bucket pruning is scoped to
+        that namespace. ``max_buckets`` is accepted for caller compatibility but
+        unexpired active buckets are never deleted; overflow is shed on admission.
         """
+        del max_buckets
         limit = self._cleanup_batch_size if batch_size is None else batch_size
-        deleted = 0
         async with self._db.connection() as conn, conn.transaction(), conn.cursor() as cur:
-            await cur.execute(
-                """
-                DELETE FROM api_rate_limit_buckets
-                WHERE bucket_key IN (
-                    SELECT bucket_key
-                    FROM api_rate_limit_buckets
-                    WHERE window_expires_at <= clock_timestamp()
-                    ORDER BY window_expires_at ASC
-                    LIMIT %(limit)s
+            if bucket_namespace is not None:
+                await cur.execute(
+                    """
+                    DELETE FROM api_rate_limit_buckets
+                    WHERE bucket_key IN (
+                        SELECT bucket_key
+                        FROM api_rate_limit_buckets
+                        WHERE bucket_namespace = %(bucket_namespace)s
+                          AND window_expires_at <= clock_timestamp()
+                        ORDER BY window_expires_at ASC
+                        LIMIT %(limit)s
+                    )
+                      AND window_expires_at <= clock_timestamp()
+                    """,
+                    {"bucket_namespace": bucket_namespace, "limit": limit},
                 )
-                """,
-                {"limit": limit},
-            )
-            deleted += cur.rowcount
-
-            if max_buckets is not None:
-                if bucket_namespace is not None:
-                    await cur.execute(
-                        """
-                        DELETE FROM api_rate_limit_buckets
-                        WHERE bucket_key IN (
-                            SELECT bucket_key
-                            FROM api_rate_limit_buckets
-                            WHERE bucket_namespace = %(bucket_namespace)s
-                            ORDER BY updated_at DESC, bucket_key DESC
-                            OFFSET %(max_buckets)s
-                            LIMIT %(limit)s
-                        )
-                        """,
-                        {
-                            "bucket_namespace": bucket_namespace,
-                            "max_buckets": int(max_buckets),
-                            "limit": limit,
-                        },
+            else:
+                await cur.execute(
+                    """
+                    DELETE FROM api_rate_limit_buckets
+                    WHERE bucket_key IN (
+                        SELECT bucket_key
+                        FROM api_rate_limit_buckets
+                        WHERE window_expires_at <= clock_timestamp()
+                        ORDER BY window_expires_at ASC
+                        LIMIT %(limit)s
                     )
-                else:
-                    await cur.execute(
-                        """
-                        DELETE FROM api_rate_limit_buckets
-                        WHERE bucket_key IN (
-                            SELECT bucket_key
-                            FROM api_rate_limit_buckets
-                            ORDER BY updated_at DESC, bucket_key DESC
-                            OFFSET %(max_buckets)s
-                            LIMIT %(limit)s
-                        )
-                        """,
-                        {"max_buckets": int(max_buckets), "limit": limit},
-                    )
-                deleted += cur.rowcount
-        return deleted
+                      AND window_expires_at <= clock_timestamp()
+                    """,
+                    {"limit": limit},
+                )
+            return cur.rowcount
 
     async def count(self, *, bucket_namespace: str | None = None) -> int:
         """Return the number of persisted rate-limit buckets (diagnostic/test hook)."""

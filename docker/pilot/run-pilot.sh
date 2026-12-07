@@ -42,17 +42,79 @@ if ! ptau_ok; then
     exit 1
 fi
 
-# The builder requires a new directory. A finished build is marked so an
-# interrupted one is never reused.
-if [[ ! -f "$ARTIFACTS/.complete" ]]; then
+# Compute a deterministic fingerprint of every circuit source, compiler binary/version,
+# build script, lockfile, and powers-of-tau pin that affects generated development artifacts.
+compute_build_fingerprint() {
+    local circom_bin node_bin circom_hash node_hash digest
+    circom_bin="$(command -v circom || true)"
+    node_bin="$(command -v node || true)"
+    if [[ -z "$circom_bin" || -z "$node_bin" ]]; then
+        echo "error: circom and node must be on PATH to fingerprint development artifacts" >&2
+        exit 1
+    fi
+    read -r circom_hash _ < <(sha256sum "$circom_bin")
+    read -r node_hash _ < <(sha256sum "$node_bin")
+    local profile_fingerprint
+    profile_fingerprint="$("$PYTHON" -c "from src.policy.model import POLICY_SCHEMA_DIGEST; from src.prover.pilot_compliance import PROFILE, PUBLIC_SIGNALS; print(PROFILE, POLICY_SCHEMA_DIGEST, ','.join(PUBLIC_SIGNALS))")"
+    read -r digest _ < <(
+        {
+            printf 'ptau_sha256=%s\n' "$PTAU_SHA256"
+            printf 'profile_fingerprint=%s\n' "$profile_fingerprint"
+            printf 'circom_version=%s\n' "$("$circom_bin" --version)"
+            printf 'circom_bin=%s\n' "$circom_hash"
+            printf 'node_version=%s\n' "$("$node_bin" --version)"
+            printf 'node_bin=%s\n' "$node_hash"
+            local f
+            for f in \
+                scripts/test_development_circuits.py \
+                scripts/generate_verifier.mjs \
+                src/policy/model.py \
+                src/prover/pilot_compliance.py \
+                src/prover/generated_signals.py \
+                src/prover/pilot_artifacts.py \
+                package.json \
+                package-lock.json \
+                pyproject.toml \
+                uv.lock \
+                node_modules/snarkjs/build/cli.cjs; do
+                if [[ -f "$f" ]]; then
+                    sha256sum "$f"
+                fi
+            done
+            if [[ -d circuits ]]; then
+                LC_ALL=C find circuits -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+            fi
+            if [[ -d node_modules/circomlib/circuits ]]; then
+                LC_ALL=C find node_modules/circomlib/circuits -type f -name '*.circom' -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+            fi
+        } | sha256sum
+    )
+    printf '%s\n' "$digest"
+}
+
+BUILD_FINGERPRINT="$(compute_build_fingerprint)"
+
+# The builder requires a new directory. A finished build records its input fingerprint
+# so neither an interrupted build nor stale artifacts from an older image are reused.
+STORED_FINGERPRINT=""
+if [[ -f "$ARTIFACTS/.complete" ]]; then
+    IFS= read -r STORED_FINGERPRINT < "$ARTIFACTS/.complete" || true
+fi
+if [[ -z "$STORED_FINGERPRINT" || "$STORED_FINGERPRINT" != "$BUILD_FINGERPRINT" ]]; then
     if [[ -e "$ARTIFACTS" ]]; then
-        mv "$ARTIFACTS" "$ARTIFACTS.incomplete.$(date -u +%Y%m%dT%H%M%SZ)"
+        if [[ -f "$ARTIFACTS/.complete" ]]; then
+            echo "==> Circuit/compiler/lockfile inputs changed; rotating stale development artifacts"
+            mv "$ARTIFACTS" "$ARTIFACTS.stale.$(date -u +%Y%m%dT%H%M%SZ).$$"
+        else
+            mv "$ARTIFACTS" "$ARTIFACTS.incomplete.$(date -u +%Y%m%dT%H%M%SZ).$$"
+        fi
     fi
     echo "==> Building unapproved development circuits and keys (several minutes)"
     "$PYTHON" scripts/test_development_circuits.py "$ARTIFACTS" --prepared-ptau "$PTAU"
-    touch "$ARTIFACTS/.complete"
+    printf '%s\n' "$BUILD_FINGERPRINT" > "$ARTIFACTS/.complete.tmp"
+    mv "$ARTIFACTS/.complete.tmp" "$ARTIFACTS/.complete"
 else
-    echo "==> Reusing development artifacts in $ARTIFACTS"
+    echo "==> Reusing development artifacts in $ARTIFACTS (fingerprint ${BUILD_FINGERPRINT:0:12})"
 fi
 
 RUN_DIR="$DATA/runs/$(date -u +%Y%m%dT%H%M%SZ)"

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 import json
 import os
 import re
-from collections.abc import Mapping
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import httpx
@@ -187,6 +190,19 @@ class EnvelopeCipher:
 
 _VAULT_SEGMENT = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _VAULT_CT_VERSION = re.compile(r"^vault:(v[0-9]+):[A-Za-z0-9+/=]+$")
+_KMS_REQUEST_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "_KMS_REQUEST_DEADLINE", default=None
+)
+
+
+@contextmanager
+def kms_request_deadline(deadline_monotonic: float) -> Iterator[None]:
+    """Enforce a shared monotonic deadline across multi-call KMS probes (e.g. readiness wrap+unwrap)."""
+    token = _KMS_REQUEST_DEADLINE.set(float(deadline_monotonic))
+    try:
+        yield
+    finally:
+        _KMS_REQUEST_DEADLINE.reset(token)
 
 
 class VaultTransitKeyProvider:
@@ -236,11 +252,18 @@ class VaultTransitKeyProvider:
         return headers
 
     def _request(self, method: str, path: str, *, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        deadline = _KMS_REQUEST_DEADLINE.get()
+        timeout = self._timeout
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise KeyProviderUnavailableError("Vault Transit request deadline exceeded")
+            timeout = min(timeout, remaining)
         try:
             with httpx.Client(
                 base_url=self._base_url,
                 headers=self._headers(),
-                timeout=self._timeout,
+                timeout=timeout,
                 follow_redirects=False,
                 transport=self._transport,
             ) as client:

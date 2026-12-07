@@ -8,7 +8,9 @@ This file mirrors the live GitHub settings. Check them with:
 gh api repos/repfigit/clearproof/branches/main/protection
 ```
 
-## Required status checks (not strict — branches need not be up to date)
+## Required status checks (strict — require branches to be up to date or use GitHub Merge Queue)
+
+Require up-to-date branches (`strict: true`) or GitHub Merge Queue (`merge_group` enabled in `.github/workflows/ci.yml`) so `sanctions-update/pending` PRs cannot merge after `main` advances without re-evaluating `Sanctions-Base-SHA` and the 50% count floor against current `main`.
 
 - `python-tests`
 - `typescript-build`

@@ -198,10 +198,20 @@ async def test_operator_target_factories_load_before_serving_and_close_on_failur
 async def test_lifespan_populates_shared_cipher_and_runtime_configs_and_clears_on_shutdown(module, monkeypatch):
     import json
 
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
     from src.api.config import AuthConfig, EventConfig, FireblocksConfig, WalletOwnershipConfig
     from src.storage.pilot_cipher import RecordCipher
 
+    jwt_pub_pem = (
+        ec.generate_private_key(ec.SECP256R1())
+        .public_key()
+        .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        .decode("ascii")
+    )
     monkeypatch.setenv("AUTH_MODE", "jwt")
+    monkeypatch.setenv("JWT_PUBLIC_KEY", jwt_pub_pem)
     monkeypatch.setenv("JWT_ISSUER", "custom-issuer")
     monkeypatch.setenv("JWT_AUDIENCE", "custom-audience")
     monkeypatch.setenv("SIWE_DOMAIN", "custom.example")

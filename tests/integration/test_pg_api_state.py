@@ -253,23 +253,29 @@ async def test_rate_limit_expiry_uses_database_clock(db):
 
 
 async def test_rate_limit_bounded_cleanup_and_lru_eviction(db):
-    """Expired buckets are pruned in bounded batches and total buckets cannot grow unbounded."""
+    """Active buckets are never evicted; overflow sheds with 429 and expired buckets are pruned in bounded batches."""
     store = PostgresRateLimitStore(db, cleanup_interval_writes=4, cleanup_batch_size=10)
 
-    # Create 6 live buckets with max_clients=3; every 4th write triggers bounded cleanup.
-    for i in range(6):
-        await store.check_and_increment(
+    # First 3 live buckets fit within max_clients=3; clients 3..5 are shed with retry_after >= 1 (W1-#12).
+    for i in range(3):
+        dec = await store.check_and_increment(
             f"BOUND_TIER:ip:198.51.100.{i}",
             max_requests=5,
             window_seconds=60.0,
             max_clients=3,
         )
-    # Explicit bounded cleanup trims to max_buckets=3.
-    removed = await store.cleanup(max_buckets=3, batch_size=2)
-    assert removed == 2
-    removed_rest = await store.cleanup(max_buckets=3, batch_size=10)
-    assert removed_rest >= 0
-    assert await store.count() <= 3
+        assert dec.allowed and dec.count == 1
+    for i in range(3, 6):
+        dec = await store.check_and_increment(
+            f"BOUND_TIER:ip:198.51.100.{i}",
+            max_requests=5,
+            window_seconds=60.0,
+            max_clients=3,
+        )
+        assert not dec.allowed and dec.retry_after >= 1
+    # Active buckets are untouched by cleanup (never evicted while unexpired).
+    assert await store.cleanup(max_buckets=3, batch_size=2) == 0
+    assert await store.count() == 3
 
     # Mark all remaining rows expired and verify bounded batch deletion.
     async with db.connection() as conn:
@@ -586,12 +592,12 @@ async def test_api_state_stores_unwind_transactions_and_release_connections_on_c
         await rl_store.check_and_increment("K", max_requests=5, window_seconds=60.0, max_clients=10)
     assert_clean_unwind(fake_db)
 
-    # 2. Rate-limit cleanup with max_buckets and explicit batch_size (fail on 1st and 2nd execute)
-    for fail_on in (1, 2):
-        fake_db = FakeDB(fail_on_call=fail_on)
+    # 2. Rate-limit cleanup with explicit batch_size and optional bucket_namespace
+    for namespace in (None, "NS_ERR"):
+        fake_db = FakeDB(fail_on_call=1)
         rl_store = PostgresRateLimitStore(fake_db)
         with pytest.raises(RuntimeError, match="simulated cursor execute failure"):
-            await rl_store.cleanup(max_buckets=5, batch_size=3)
+            await rl_store.cleanup(max_buckets=5, batch_size=3, bucket_namespace=namespace)
         assert_clean_unwind(fake_db)
 
     # 3. Rate-limit clear
@@ -693,18 +699,19 @@ async def test_rate_limit_cleanup_eviction_isolated_per_bucket_namespace(db):
         )
     assert await store.count(bucket_namespace="NS_B") == 4
 
-    # Flood namespace A with 6 distinct clients and tight max_clients=2; periodic cleanup fires on NS_A.
+    # Flood namespace A with 6 distinct clients and tight max_clients=2: first 2 admitted, next 4 shed.
     for i in range(6):
-        await store.check_and_increment(
+        dec = await store.check_and_increment(
             f"NS_A:ip:203.0.113.{i}",
             max_requests=5,
             window_seconds=60.0,
             max_clients=2,
             bucket_namespace="NS_A",
         )
+        assert dec.allowed == (i < 2)
 
-    # Explicit namespace-scoped cleanup trims NS_A to 2 while leaving all 4 NS_B buckets intact.
-    await store.cleanup(max_buckets=2, batch_size=50, bucket_namespace="NS_A")
+    # Namespace-scoped cleanup leaves active NS_A and NS_B buckets intact.
+    assert await store.cleanup(max_buckets=2, batch_size=50, bucket_namespace="NS_A") == 0
     assert await store.count(bucket_namespace="NS_A") == 2
     assert await store.count(bucket_namespace="NS_B") == 4
 

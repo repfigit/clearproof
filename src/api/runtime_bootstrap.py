@@ -93,6 +93,7 @@ class DeclarativeBilateralReceiverSpec(Record):
     private_keys_hex: dict[str, str] = Field(min_length=1, max_length=64)
     transfers: tuple[DeclarativeBilateralTransferPair, ...] = Field(default=(), max_length=256)
     use_durable_replay: bool = True
+    tenant_id: OpaqueId | None = None
 
 
 class DeclarativeBilateralReceiversConfig(Record):
@@ -226,6 +227,8 @@ def load_declarative_bilateral_receivers(
         transfers_by_digest = (
             {pair.transfer.digest: (pair.transfer, pair.context) for pair in item.transfers} if item.transfers else None
         )
+        if item.tenant_id is not None and any(pair.transfer.tenant_id != item.tenant_id for pair in item.transfers):
+            raise ValueError("Bilateral receiver transfer tenant differs from configured tenant_id")
         receivers[item.recipient_did] = BilateralReceiverConfig(
             recipient_did=item.recipient_did,
             signing_key=Ed25519PrivateKey.from_private_bytes(bytes.fromhex(item.signing_key_hex)),
@@ -238,6 +241,7 @@ def load_declarative_bilateral_receivers(
             transfers_by_digest=transfers_by_digest,
             replay_store=replay_store,
             seen_request_ids=None,
+            tenant_id=item.tenant_id,
         )
     return receivers
 

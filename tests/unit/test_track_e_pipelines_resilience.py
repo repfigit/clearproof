@@ -103,7 +103,7 @@ async def test_w2_6_proof_job_worker_backs_off_on_kms_outage_without_crashing(mo
     waits: list[float] = []
 
     class _StubQueue:
-        async def claim(self):
+        async def claim(self, *, can_claim=None):
             nonlocal calls
             calls += 1
             if calls <= 2:
@@ -117,7 +117,7 @@ async def test_w2_6_proof_job_worker_backs_off_on_kms_outage_without_crashing(mo
         raise TimeoutError
 
     monkeypatch.setattr(asyncio, "wait_for", _fake_wait_for)
-    worker = ProofJobWorker(SimpleNamespace(queue=_StubQueue()))
+    worker = ProofJobWorker(SimpleNamespace(queue=_StubQueue(), can_claim=None))
     await worker.run(stop)
     assert calls == 3
     assert waits == [1.0, 2.0, 1.0]

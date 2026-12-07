@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect
 import secrets
+import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 from psycopg.rows import dict_row
 
@@ -22,6 +26,8 @@ from src.storage.pilot import _identifier
 from src.storage.pilot_cipher import RecordCipher, RecordIntegrityError
 
 LEASE_SECONDS = 30
+_CLAIM_SCAN_BATCH = 32
+_DEFAULT_CLAIM_SCAN_BUDGET_SECONDS = 3.5
 ERRORS = frozenset(
     {
         "job_expired",
@@ -86,9 +92,17 @@ class ProofJobQueue:
         self._db, self._cipher = db, cipher
 
     @asynccontextmanager
-    async def _transaction(self):
-        async with self._db.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-            yield cur
+    async def _transaction(self, *, conn=None):
+        if conn is not None:
+            async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+                yield cur
+        else:
+            async with (
+                self._db.connection() as pooled,
+                pooled.transaction(),
+                pooled.cursor(row_factory=dict_row) as cur,
+            ):
+                yield cur
 
     async def _clock(self, cur):
         await cur.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS now")
@@ -270,7 +284,13 @@ class ProofJobQueue:
                 )
 
     async def _defer_kms_unavailable(
-        self, tenant_id: str, job_id: str, *, expected_attempts: int, expected_available_at: int
+        self,
+        tenant_id: str,
+        job_id: str,
+        *,
+        expected_attempts: int,
+        expected_available_at: int,
+        delay_seconds: int = 35,
     ) -> None:
         """Commit a fenced post-failure deferral in its own bounded transaction even if caller timed out."""
         async with asyncio.timeout(5):
@@ -278,19 +298,30 @@ class ProofJobQueue:
                 post_now = await self._clock(cur)
                 await cur.execute(
                     """UPDATE proof_jobs
-                    SET available_at=GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) + 35
+                    SET available_at=GREATEST(%s::bigint, floor(extract(epoch FROM clock_timestamp()))::bigint) + %s
                     WHERE tenant_id=%s AND job_id=%s AND status='queued'
                       AND attempts=%s AND available_at=%s""",
-                    (post_now, tenant_id, job_id, expected_attempts, expected_available_at),
+                    (post_now, delay_seconds, tenant_id, job_id, expected_attempts, expected_available_at),
                 )
 
-    async def claim(self) -> JobClaim | None:
+    async def claim(
+        self,
+        *,
+        can_claim: Callable[[JobSnapshot, Any], Awaitable[bool] | bool] | None = None,
+        after_cursor: tuple[int, int, str] | None = None,
+        scan_budget_seconds: float = _DEFAULT_CLAIM_SCAN_BUDGET_SECONDS,
+        cursor_out: list[tuple[int, int, str]] | None = None,
+    ) -> JobClaim | None:
         """Trusted worker operation; serialized global control prevents overclaiming."""
         from src.storage.key_provider import KeyProviderUnavailableError
 
-        deferred_target: tuple[str, str, int, int] | None = None
+        deferred_target: tuple[str, str, int, int, int] | None = None
         deferred_error: KeyProviderUnavailableError | None = None
         cancelled = False
+        scan_deadline = time.monotonic() + scan_budget_seconds
+        evaluated_count = 0
+        if cursor_out is not None:
+            cursor_out.clear()
         try:
             async with self._transaction() as cur:
                 control = await self._control(cur)
@@ -298,51 +329,136 @@ class ProofJobQueue:
                 await self._recover(cur, now)
                 await cur.execute("SELECT count(*) AS count FROM proof_jobs WHERE status IN ('proving','cancelling')")
                 if (await cur.fetchone())["count"] >= control["max_concurrent"]:
+                    if cursor_out is not None and after_cursor is not None:
+                        cursor_out[:] = [after_cursor]
                     return None
-                await cur.execute(
-                    """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
-                    AND expires_at>%s AND attempts<3
-                    ORDER BY available_at,created_at,job_id FOR UPDATE SKIP LOCKED LIMIT 1""",
-                    (now, now),
-                )
-                row = await cur.fetchone()
-                if row is None:
-                    return None
-                # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
-                # transient KeyProviderUnavailableError defers this job from the post-failure
-                # DB clock (strictly beyond the worker's 30s max backoff) without burning an
-                # attempt, while permanent RecordIntegrityError quarantines the job.
-                try:
-                    snapshot = self._snapshot(row)
-                except KeyProviderUnavailableError as exc:
-                    deferred_target = (row["tenant_id"], row["job_id"], row["attempts"], row["available_at"])
-                    deferred_error = exc
-                except RecordIntegrityError:
-                    # Preserve encrypted evidence, quarantine this job, and allow
-                    # the next poll to progress instead of poisoning the FIFO head.
-                    await cur.execute(
-                        """UPDATE proof_jobs SET status='failed',last_error='stored_input_rejected',
-                        lease_token=NULL,lease_expires_at=NULL WHERE tenant_id=%s AND job_id=%s""",
-                        (row["tenant_id"], row["job_id"]),
-                    )
-                    return None
-                else:
-                    token = secrets.token_hex(32)
-                    await cur.execute(
-                        """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,
-                        lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s RETURNING *""",
-                        (token, now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
-                    )
-                    updated = await cur.fetchone()
-                    return JobClaim(replace(snapshot, status=updated["status"], attempts=updated["attempts"]), token)
+                cursor_key: tuple[int, int, str] | None = after_cursor
+                while True:
+                    if cursor_key is None:
+                        await cur.execute(
+                            """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
+                            AND expires_at>%s AND attempts<3
+                            ORDER BY available_at,created_at,job_id FOR UPDATE SKIP LOCKED LIMIT %s""",
+                            (now, now, _CLAIM_SCAN_BATCH),
+                        )
+                    else:
+                        await cur.execute(
+                            """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
+                            AND expires_at>%s AND attempts<3
+                            AND (available_at, created_at, job_id) > (%s, %s, %s)
+                            ORDER BY available_at,created_at,job_id FOR UPDATE SKIP LOCKED LIMIT %s""",
+                            (now, now, cursor_key[0], cursor_key[1], cursor_key[2], _CLAIM_SCAN_BATCH),
+                        )
+                    rows = await cur.fetchall()
+                    if not rows:
+                        return None
+                    for row in rows:
+                        row_cursor = (row["available_at"], row["created_at"], row["job_id"])
+                        if evaluated_count > 0 and time.monotonic() >= scan_deadline:
+                            return None
+                        evaluated_count += 1
+                        # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
+                        # transient KeyProviderUnavailableError defers this job from the post-failure
+                        # DB clock (strictly beyond the worker's 30s max backoff) without burning an
+                        # attempt, while permanent RecordIntegrityError quarantines the job.
+                        try:
+                            snapshot = self._snapshot(row)
+                        except KeyProviderUnavailableError as exc:
+                            deferred_target = (
+                                row["tenant_id"],
+                                row["job_id"],
+                                row["attempts"],
+                                row["available_at"],
+                                35,
+                            )
+                            deferred_error = exc
+                            break
+                        except RecordIntegrityError:
+                            # Preserve encrypted evidence, quarantine this job, and allow
+                            # the next poll to progress instead of poisoning the FIFO head.
+                            await cur.execute(
+                                """UPDATE proof_jobs SET status='failed',last_error='stored_input_rejected',
+                                lease_token=NULL,lease_expires_at=NULL WHERE tenant_id=%s AND job_id=%s""",
+                                (row["tenant_id"], row["job_id"]),
+                            )
+                            return None
+                        if can_claim is not None:
+                            remaining = scan_deadline - time.monotonic()
+                            if remaining <= 0 and evaluated_count > 1:
+                                return None
+                            check_timeout = remaining if remaining > 0 else 0.25
+                            try:
+                                eligible = can_claim(snapshot, cur.connection)
+                                if inspect.isawaitable(eligible):
+                                    async with asyncio.timeout(check_timeout):
+                                        eligible = await eligible
+                            except KeyProviderUnavailableError as exc:
+                                deferred_target = (
+                                    row["tenant_id"],
+                                    row["job_id"],
+                                    row["attempts"],
+                                    row["available_at"],
+                                    35,
+                                )
+                                deferred_error = exc
+                                break
+                            except asyncio.CancelledError:
+                                if evaluated_count == 1 and time.monotonic() >= scan_deadline:
+                                    deferred_target = (
+                                        row["tenant_id"],
+                                        row["job_id"],
+                                        row["attempts"],
+                                        row["available_at"],
+                                        5,
+                                    )
+                                raise
+                            except TimeoutError:
+                                if evaluated_count == 1:
+                                    # Candidate exhausted a full scan budget on its own: defer briefly
+                                    # without charging an attempt so healthy jobs behind it can proceed.
+                                    deferred_target = (
+                                        row["tenant_id"],
+                                        row["job_id"],
+                                        row["attempts"],
+                                        row["available_at"],
+                                        5,
+                                    )
+                                    break
+                                return None
+                            if not eligible:
+                                if cursor_out is not None:
+                                    cursor_out[:] = [row_cursor]
+                                continue
+                        if cursor_out is not None:
+                            cursor_out.clear()
+                        token = secrets.token_hex(32)
+                        await cur.execute(
+                            """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,
+                            lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s RETURNING *""",
+                            (token, now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
+                        )
+                        updated = await cur.fetchone()
+                        return JobClaim(
+                            replace(snapshot, status=updated["status"], attempts=updated["attempts"]), token
+                        )
+                    if deferred_target is not None:
+                        break
+                    if len(rows) < _CLAIM_SCAN_BATCH:
+                        return None
+                    last = rows[-1]
+                    cursor_key = (last["available_at"], last["created_at"], last["job_id"])
         except asyncio.CancelledError:
             if deferred_target is None:
                 raise
             cancelled = True
-        tid, jid, exp_attempts, exp_available_at = deferred_target
+        tid, jid, exp_attempts, exp_available_at, defer_delay = deferred_target
         defer_task = asyncio.ensure_future(
             self._defer_kms_unavailable(
-                tid, jid, expected_attempts=exp_attempts, expected_available_at=exp_available_at
+                tid,
+                jid,
+                expected_attempts=exp_attempts,
+                expected_available_at=exp_available_at,
+                delay_seconds=defer_delay,
             )
         )
         while not defer_task.done():
@@ -352,7 +468,9 @@ class ProofJobQueue:
                 cancelled = True
         if cancelled:
             raise asyncio.CancelledError
-        raise deferred_error  # pragma: no branch
+        if deferred_error is not None:
+            raise deferred_error
+        return None
 
     async def heartbeat(self, claim: JobClaim) -> str:
         async with self._transaction() as cur:
@@ -438,7 +556,15 @@ class ProofJobQueue:
             )
             return "queued"
 
-    async def finish(self, claim: JobClaim, *, result: dict | None = None, error: str | None = None, retryable=False):
+    async def finish(
+        self,
+        claim: JobClaim,
+        *,
+        result: dict | None = None,
+        error: str | None = None,
+        retryable=False,
+        conn=None,
+    ):
         """Call only after owned subprocesses are reaped. A stale lease never writes."""
         if (result is None) == (error is None) or (
             error is not None and (type(error) is not str or error not in ERRORS)
@@ -452,7 +578,7 @@ class ProofJobQueue:
                     raise ValueError("shape")
             except (ValueError, TypeError, RecursionError):
                 raise ProofJobError("invalid_job_result") from None
-        async with self._transaction() as cur:
+        async with self._transaction(conn=conn) as cur:
             await cur.execute(
                 """SELECT * FROM proof_jobs WHERE tenant_id=%s AND job_id=%s AND lease_token=%s
                 AND status IN ('proving','cancelling') FOR UPDATE""",

@@ -22,7 +22,10 @@ Client IP & proxy trust model
 ``trusted_client_ip(request)`` returns the direct peer IP (``request.client.host``)
 by default and **ignores** ``X-Forwarded-For`` unless the immediate peer IP falls
 within a CIDR/IP explicitly configured in ``RATE_LIMIT_TRUSTED_PROXIES``
-(comma-separated IPs/CIDRs, e.g. ``127.0.0.1/32,10.0.0.0/8``).
+(comma-separated IPs/CIDRs, e.g. ``127.0.0.1/32,10.0.0.0/8``). Always launch
+Uvicorn with ``--no-proxy-headers`` so Uvicorn's built-in ``ProxyHeadersMiddleware``
+does not rewrite ``request.client`` from loopback ``X-Forwarded-For`` headers
+before ``trusted_client_ip`` inspects the peer.
 
 When the immediate peer IS a trusted proxy, ``X-Forwarded-For`` is parsed right-
 to-left, stripping trailing entries that also belong to trusted proxies and
@@ -53,7 +56,9 @@ and API replicas enforce a single shared limit.
 **In-memory fallback (when ``DATABASE_URL`` is absent):** when no PostgreSQL
 store is attached (e.g., local demos or unit tests without ``DATABASE_URL``),
 each ``RateLimiter`` falls back to a process-local ``OrderedDict`` capped at
-``max_clients`` active buckets (LRU eviction after sweeping expired windows).
+``max_clients`` active buckets. Expired windows are reclaimed first; if all
+``max_clients`` slots hold active unexpired buckets, overflow clients are shed
+with HTTP 429 rather than evicting unexpired counters.
 In that fallback mode, limits are per Python process; set ``DATABASE_URL`` for
 multi-worker/multi-replica correctness.
 """
@@ -324,15 +329,26 @@ class RateLimiter:
         self._sweep(now, window_start, window_seconds)
 
         timestamps = self._requests.get(client_key)
+        if timestamps is not None:
+            while timestamps and timestamps[0] <= window_start:
+                timestamps.popleft()
+            if not timestamps:
+                del self._requests[client_key]
+                timestamps = None
         if timestamps is None:
             if len(self._requests) >= max_clients:
-                self._evict(window_start, max_clients)
+                self._prune_expired(window_start)
+                if len(self._requests) >= max_clients:
+                    soonest_expiry = min(stamps[-1] for stamps in self._requests.values()) + window_seconds
+                    retry_after = max(1, int(soonest_expiry - now) + 1)
+                    raise HTTPException(
+                        status_code=429,
+                        detail="Rate limit exceeded",
+                        headers={"Retry-After": str(retry_after)},
+                    )
             timestamps = self._requests[client_key] = deque()
         else:
             self._requests.move_to_end(client_key)
-
-        while timestamps and timestamps[0] <= window_start:
-            timestamps.popleft()
 
         if len(timestamps) >= max_requests:
             retry_after = max(1, int(window_seconds - (now - timestamps[0])) + 1)
@@ -349,15 +365,12 @@ class RateLimiter:
         if now - self._last_sweep < window_seconds:
             return
         self._last_sweep = now
-        for client_key in [key for key, stamps in self._requests.items() if not stamps or stamps[-1] <= window_start]:
-            del self._requests[client_key]
+        self._prune_expired(window_start)
 
-    def _evict(self, window_start: float, max_clients: int) -> None:
-        """Sweep expired entries first; if still at capacity, evict least-recently-seen buckets."""
+    def _prune_expired(self, window_start: float) -> None:
+        """Drop only expired buckets; never evict active unexpired rate-limit counters."""
         for client_key in [key for key, stamps in self._requests.items() if not stamps or stamps[-1] <= window_start]:
             del self._requests[client_key]
-        while len(self._requests) >= max_clients:
-            self._requests.popitem(last=False)
 
     @staticmethod
     def _identify_client(request: Request, principal: Optional[str] = None) -> str:

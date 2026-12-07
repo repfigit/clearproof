@@ -624,8 +624,10 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
     # (abandoned_observation_id IS NULL) cleanly, while STILL rejecting any new NULL-observation abandonment!
     from psycopg.errors import CheckViolation
 
-    from src.storage.database import SCHEMA_VERSION
+    from src.storage.database import _SCHEMA_MIGRATIONS
+    from src.storage.pilot_schema import PUBLICATION_ABANDONMENT_OBSERVATION_MIGRATION
 
+    obs_mig_version = _SCHEMA_MIGRATIONS.index(PUBLICATION_ABANDONMENT_OBSERVATION_MIGRATION) + 1
     intent_leg = await journal.reserve(
         binding1_code.model_copy(update={"phase": "publish", "expires_at": 1788650350}), raw1, now=1788650205
     )
@@ -642,7 +644,7 @@ async def test_w2_12_publication_journal_and_recovery_abandon_unbroadcast(pg_db)
             "WHERE tenant_id=%s AND intent_id=%s",
             (principal.tenant_id, intent_leg),
         )
-        await conn.execute("DELETE FROM schema_migrations WHERE version=%s", (SCHEMA_VERSION,))
+        await conn.execute("DELETE FROM schema_migrations WHERE version >= %s", (obs_mig_version,))
     await pg_db.close()
     await pg_db.connect()
     leg_state = await recovery.abandon_expired_unbroadcast(intent_leg, now=1788650370)

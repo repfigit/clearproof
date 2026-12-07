@@ -406,6 +406,8 @@ async def test_attempt_migration_preserves_existing_claims_and_unclaimed_intents
             "DROP COLUMN IF EXISTS abandoned_reason, "
             "DROP COLUMN IF EXISTS abandoned_observation_id"
         )
+        await conn.execute("DROP TRIGGER IF EXISTS pilot_publications_legacy_claim_compat ON pilot_publications")
+        await conn.execute("DROP FUNCTION IF EXISTS sync_pilot_publication_legacy_broadcast_claim()")
         await conn.execute("ALTER TABLE pilot_publications DROP CONSTRAINT pilot_publication_attempt_bounds")
         await conn.execute("ALTER TABLE pilot_publications DROP COLUMN broadcast_attempts")
         await conn.execute("DROP INDEX IF EXISTS pilot_event_index_unique_seq_idx")

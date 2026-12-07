@@ -291,3 +291,70 @@ ALTER TABLE pilot_publications
     FOREIGN KEY (tenant_id, intent_id, abandoned_observation_id)
     REFERENCES pilot_publication_observations(tenant_id, intent_id, observation_id);
 """
+
+# Byte-order ("C" collation) indexes so keyset scans and enrollment-inventory checks
+# remain index-backed and deterministic on databases using non-C/ICU default collations.
+PILOT_COLLATION_INDEX_MIGRATION = """
+CREATE INDEX IF NOT EXISTS pilot_records_tenant_kind_id_c_idx
+    ON pilot_records (tenant_id, kind, record_id COLLATE "C");
+CREATE INDEX IF NOT EXISTS pilot_enrollment_index_tenant_scope_c_idx
+    ON pilot_enrollment_index (tenant_id, scope_digest COLLATE "C", record_id COLLATE "C");
+CREATE INDEX IF NOT EXISTS pilot_event_index_tenant_scope_c_idx
+    ON pilot_event_index (tenant_id, scope_digest COLLATE "C", record_id COLLATE "C");
+CREATE INDEX IF NOT EXISTS pilot_consumptions_tenant_nullifier_c_idx
+    ON pilot_consumptions (tenant_id, nullifier COLLATE "C");
+"""
+
+# Rolling-upgrade compatibility for pre-v19 writers that only set broadcast_claimed=true
+# without writing broadcast_attempts: promote initial legacy claims to broadcast_attempts=1
+# before pilot_publication_attempt_bounds CHECK runs.
+PUBLICATION_ATTEMPTS_COMPAT_MIGRATION = """
+CREATE OR REPLACE FUNCTION sync_pilot_publication_legacy_broadcast_claim()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.broadcast_claimed AND NEW.broadcast_attempts = 0 THEN
+            NEW.broadcast_attempts := 1;
+        END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NEW.broadcast_claimed AND NOT OLD.broadcast_claimed
+           AND OLD.broadcast_attempts = 0 AND NEW.broadcast_attempts = 0 THEN
+            NEW.broadcast_attempts := 1;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS pilot_publications_legacy_claim_compat ON pilot_publications;
+CREATE TRIGGER pilot_publications_legacy_claim_compat
+BEFORE INSERT OR UPDATE ON pilot_publications
+FOR EACH ROW
+EXECUTE FUNCTION sync_pilot_publication_legacy_broadcast_claim();
+"""
+
+# Forward migration enforcing monotonic broadcast_attempts and preventing unclaiming
+# on pilot_publications (compatible with DBs that already applied migration 42).
+PUBLICATION_ATTEMPTS_MONOTONIC_MIGRATION = """
+CREATE OR REPLACE FUNCTION sync_pilot_publication_legacy_broadcast_claim()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.broadcast_claimed AND NEW.broadcast_attempts = 0 THEN
+            NEW.broadcast_attempts := 1;
+        END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NEW.broadcast_claimed AND NOT OLD.broadcast_claimed
+           AND OLD.broadcast_attempts = 0 AND NEW.broadcast_attempts = 0 THEN
+            NEW.broadcast_attempts := 1;
+        END IF;
+        IF NEW.broadcast_attempts < OLD.broadcast_attempts
+           OR (OLD.broadcast_claimed AND NOT NEW.broadcast_claimed) THEN
+            RAISE EXCEPTION 'pilot_publications broadcast attempts cannot decrease or be unclaimed'
+                USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+"""

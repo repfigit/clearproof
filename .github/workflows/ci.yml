@@ -4,6 +4,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  merge_group:
+    branches: [main]
 
 permissions:
   contents: read
@@ -30,6 +32,63 @@ jobs:
         run: uv run ruff check src tests scripts
       - name: Ruff format check
         run: uv run ruff format --check src tests scripts
+      - name: Enforce sanctions PR base freshness against current main
+        if: >-
+          (github.event_name == 'pull_request' && github.head_ref == 'sanctions-update/pending') ||
+          github.event_name == 'merge_group'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+            git fetch --no-tags --unshallow origin
+          fi
+          TRAILERS=()
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            git fetch --no-tags origin "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA"
+            CHANGED_SANCTIONS=$(git diff --name-only "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA" -- artifacts/sanctions_tree.json artifacts/pilot_sanctions_tree.json)
+            while IFS= read -r line; do
+              [ -z "$line" ] && continue
+              val="${line#*:}"
+              val="${val#"${val%%[![:space:]]*}"}"
+              val="${val%"${val##*[![:space:]]}"}"
+              TRAILERS+=("$val")
+            done < <(git log --format='%(trailers:key=Sanctions-Base-SHA,unfold)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA")
+            if [ -z "$CHANGED_SANCTIONS" ] && [ "${#TRAILERS[@]}" -eq 0 ]; then
+              exit 0
+            fi
+            TARGET_MAIN_SHA="$MERGE_BASE_SHA"
+            CHECK_SHA="$MERGE_HEAD_SHA"
+          else
+            git fetch --no-tags origin main "$PR_HEAD_SHA"
+            TARGET_MAIN_SHA=$(git rev-parse origin/main)
+            while IFS= read -r line; do
+              [ -z "$line" ] && continue
+              val="${line#*:}"
+              val="${val#"${val%%[![:space:]]*}"}"
+              val="${val%"${val##*[![:space:]]}"}"
+              TRAILERS+=("$val")
+            done < <(git show -s --format='%(trailers:key=Sanctions-Base-SHA,unfold)' "$PR_HEAD_SHA")
+            CHECK_SHA="$PR_HEAD_SHA"
+          fi
+          if [ "${#TRAILERS[@]}" -eq 0 ]; then
+            echo "error: sanctions PR commit $CHECK_SHA is missing a valid Sanctions-Base-SHA trailer" >&2
+            exit 1
+          fi
+          for sha in "${TRAILERS[@]}"; do
+            if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "error: sanctions PR commit $CHECK_SHA has invalid Sanctions-Base-SHA trailer: $sha" >&2
+              exit 1
+            fi
+            if [ "$sha" != "$TARGET_MAIN_SHA" ]; then
+              echo "error: sanctions PR was built against $sha but main base is now $TARGET_MAIN_SHA; re-run Update Sanctions Tree workflow" >&2
+              exit 1
+            fi
+          done
+          uv run python scripts/sanctions_tree_diff.py --ref "$TARGET_MAIN_SHA"
 
   pilot-root-checkpoint:
     runs-on: ubuntu-latest

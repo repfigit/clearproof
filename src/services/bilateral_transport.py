@@ -142,6 +142,7 @@ class BilateralReceiverConfig:
     seen_request_ids: set[str] | None = None
     replay_store: BilateralReplayStore | None = None
     max_clock_skew_seconds: int = 5
+    tenant_id: str | None = None
 
 
 class BilateralTransportService:

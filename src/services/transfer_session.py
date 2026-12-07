@@ -19,7 +19,7 @@ from src.services.authorization_input import SealedAuthorizationInformation
 from src.services.proof_inspection import CurrentStatementConfiguration
 from src.services.trust_profile import OperatorRuntime, TenantTrustProfile, TrustProfileService
 from src.storage.database import Database
-from src.storage.pilot import PilotStore
+from src.storage.pilot import PilotStore, PilotTransaction
 from src.storage.pilot_cipher import RecordCipher
 
 
@@ -195,10 +195,19 @@ class TransferSessionService:
 
         return await self._store.run_idempotent("create-transfer-session", request.idempotency_key, fingerprint, apply)
 
-    async def read(self, session_id: str) -> StoredTransferSession:
-        self._principal.require("proof:inspect")
-        self._principal.require("evidence:decrypt")
-        snapshot = await self._store.read("transfer-session", session_id)
+    async def _read_session(
+        self, session_id: str, *, required_roles: tuple[str, ...], conn=None
+    ) -> StoredTransferSession:
+        for role in required_roles:
+            self._principal.require(role)
+        if conn is not None:
+            tx = PilotTransaction(conn, self._cipher, self._principal)
+            try:
+                snapshot = await tx.read("transfer-session", session_id)
+            finally:
+                tx._closed = True
+        else:
+            snapshot = await self._store.read("transfer-session", session_id)
         if snapshot is None:
             raise TransferSessionNotFound("Transfer session is unavailable")
         session = StoredTransferSession.model_validate_json(canonical_bytes(snapshot.value))
@@ -206,11 +215,21 @@ class TransferSessionService:
             raise ValueError("Stored transfer session scope mismatch")
         return session
 
-    async def resolve_statement(
-        self, session_id: str
+    async def read(self, session_id: str) -> StoredTransferSession:
+        return await self._read_session(session_id, required_roles=("proof:inspect", "evidence:decrypt"))
+
+    async def _load_statement(
+        self, session_id: str, *, required_roles: tuple[str, ...], conn=None
     ) -> tuple[StoredTransferSession, TenantTrustProfile, CurrentStatementConfiguration]:
-        session = await self.read(session_id)
-        snapshot = await self._store.read("trust-profile", session.profile_id, revision=session.profile_revision)
+        session = await self._read_session(session_id, required_roles=required_roles, conn=conn)
+        if conn is not None:
+            tx = PilotTransaction(conn, self._cipher, self._principal)
+            try:
+                snapshot = await tx.read("trust-profile", session.profile_id, revision=session.profile_revision)
+            finally:
+                tx._closed = True
+        else:
+            snapshot = await self._store.read("trust-profile", session.profile_id, revision=session.profile_revision)
         if snapshot is None:
             raise ValueError("Referenced trust profile revision is unavailable")
         profile = TenantTrustProfile.model_validate_json(canonical_bytes(snapshot.value))
@@ -230,6 +249,11 @@ class TransferSessionService:
             sanctions=session.sanctions if session.sanctions is not None else profile.sanctions,
         )
         return session, profile, config
+
+    async def resolve_statement(
+        self, session_id: str
+    ) -> tuple[StoredTransferSession, TenantTrustProfile, CurrentStatementConfiguration]:
+        return await self._load_statement(session_id, required_roles=("proof:inspect", "evidence:decrypt"))
 
     async def resolve_inspection_target(self, session_id: str, runtime: OperatorRuntime):
         from src.services.targets import InspectionTarget
@@ -279,10 +303,14 @@ class TransferSessionService:
             recipient_key_id=session.recipient_key_id,
         )
 
-    async def resolve_proving_target(self, session_id: str, runtime: OperatorRuntime):
+    async def resolve_proving_target(self, session_id: str, runtime: OperatorRuntime, *, conn=None):
         from src.services.targets import ProvingTarget
 
-        _, _, config = await self.resolve_statement(session_id)
+        _, _, config = await self._load_statement(
+            session_id,
+            required_roles=("proof:generate", "policy:read", "evidence:decrypt"),
+            conn=conn,
+        )
         if runtime.prover is None or runtime.sanctions is None:
             raise ValueError("Operator runtime lacks proving capability")
         runtime.prover.verifier.artifacts.check_artifact_context(config.context)

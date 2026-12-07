@@ -2,8 +2,14 @@
 """Bounded, tenant-scoped configuration preflight; no proof or authorization."""
 
 import asyncio
+import hashlib
+import hmac
 import os
+import stat
 import time
+import weakref
+from contextlib import suppress
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -15,16 +21,31 @@ from src.api.routes.custody import CustodyIntegrationRuntime
 from src.auth.principal import Principal
 from src.protocol.root_quorum import RootQuorumPolicy
 from src.protocol.transfer import Epoch, OpaqueId, Record, VerificationContext
-from src.prover.pilot_native_prover import PilotNativeProver
+from src.prover.pilot_native_prover import MAX_BINARY, MAX_KEY, PilotNativeProver
 from src.prover.pilot_prover import PilotProver
 from src.prover.pilot_roots import verify_pilot_roots
 from src.prover.pilot_verifier import PilotPairingVerifier
+from src.registry.pilot_sanctions import PilotSanctionsTree
 from src.services.bilateral_transport import BilateralReceiverConfig, BilateralSenderConfig
 from src.services.proof_inspection import CurrentStatementConfiguration
 from src.services.targets import InspectionTarget, ProvingTarget
 from src.services.trust_profile import OperatorRuntime
 from src.storage.database import SCHEMA_VERSION, probe_database_readiness
-from src.storage.key_provider import KeyProvider
+from src.storage.key_provider import KeyProvider, kms_request_deadline
+
+READINESS_PROBE_TIMEOUT_SECONDS = 2.0
+READINESS_MAX_CONCURRENT_PROBES = 4
+_PROBE_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+
+
+def _readiness_probe_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _PROBE_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(READINESS_MAX_CONCURRENT_PROBES)
+        _PROBE_SEMAPHORES[loop] = sem
+    return sem
+
 
 router = APIRouter(
     prefix="/pilot/readiness",
@@ -53,17 +74,156 @@ class ReadinessReport(Record):
     production_eligible: Literal[False] = False
 
 
-def _check_extended_capability(request: Request, principal: Principal, capability: Capability, target_id: str) -> None:
+def _check_pinned_regular_file(
+    path: Path,
+    expected_sha256: str,
+    *,
+    expected_size: int | None = None,
+    max_size: int | None = None,
+    executable: bool = False,
+    label: str,
+) -> None:
+    """Validate a pinned regular file using O_NOFOLLOW + fstat + SHA-256 (matching PilotNativeProver)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise ValueError(f"Unavailable {label}") from None
+    try:
+        meta = os.fstat(fd)
+        if not stat.S_ISREG(meta.st_mode):
+            raise ValueError(f"Unavailable {label}")
+        if expected_size is not None and meta.st_size != expected_size:
+            raise ValueError(f"Unavailable {label}")
+        if max_size is not None and not 0 < meta.st_size <= max_size:
+            raise ValueError(f"Unavailable {label}")
+        if executable and (
+            not meta.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH) or not os.access(path, os.X_OK)
+        ):
+            raise ValueError(f"Unavailable {label}")
+        digest = hashlib.sha256()
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            for chunk in iter(lambda: stream.read(262144), b""):
+                digest.update(chunk)
+        if not hmac.compare_digest(digest.hexdigest(), expected_sha256):
+            raise ValueError(f"Corrupted {label}")
+    finally:
+        os.close(fd)
+
+
+def _check_prover_runtime(prover) -> None:
+    if not isinstance(prover, (PilotProver, PilotNativeProver)):
+        raise ValueError("Unavailable prover configuration")
+    is_native = isinstance(prover, PilotNativeProver)
+    javascript = prover.javascript if is_native else prover
+    manifest = prover.verifier.artifacts.manifest
+    for role in ("wasm", "proving_key"):
+        artifact = getattr(manifest, role)
+        _check_pinned_regular_file(
+            javascript.root / artifact.filename,
+            artifact.sha256,
+            expected_size=artifact.size,
+            max_size=MAX_KEY if is_native else None,
+            label="proving artifact",
+        )
+    if is_native:
+        if not prover.binary.is_absolute():
+            raise ValueError("Unavailable native runtime")
+        _check_pinned_regular_file(
+            prover.binary,
+            prover.binary_sha256,
+            max_size=MAX_BINARY,
+            executable=True,
+            label="native runtime",
+        )
+
+
+def _receiver_ready_for_tenant(cfg: object, tenant_id: str) -> bool:
+    if not isinstance(cfg, BilateralReceiverConfig):
+        return False
+    # Mirror BilateralReceiverService._resolve_transfer_and_context precedence:
+    # transfer_resolver > transfers_by_digest (even if empty) > (transfer, context).
+    bound_tenants: set[str] = set()
+    if cfg.tenant_id is not None:
+        if cfg.tenant_id != tenant_id:
+            return False
+        bound_tenants.add(cfg.tenant_id)
+    if cfg.events is not None:
+        if cfg.events.principal.tenant_id != tenant_id:
+            return False
+        bound_tenants.add(cfg.events.principal.tenant_id)
+    if cfg.transfer_resolver is not None:
+        if not callable(cfg.transfer_resolver):
+            return False
+    elif cfg.transfers_by_digest is not None:
+        if not cfg.transfers_by_digest:
+            return False
+        if tenant_id not in {transfer.tenant_id for transfer, _ in cfg.transfers_by_digest.values()}:
+            return False
+        bound_tenants.add(tenant_id)
+    elif cfg.transfer is not None and cfg.context is not None:
+        if cfg.transfer.tenant_id != tenant_id:
+            return False
+        bound_tenants.add(cfg.transfer.tenant_id)
+    else:
+        return False
+    return tenant_id in bound_tenants
+
+
+def _probe_storage_key(cipher, tenant_id: str) -> bool:
+    value = {"probe": "synthetic-readiness-v1"}
+    row = {**cipher.seal(tenant_id, "readiness", "synthetic-probe", 1, value), "revision": 1}
+    return cipher.open(tenant_id, "readiness", "synthetic-probe", row) == value
+
+
+async def _run_bounded_probe(sem: asyncio.Semaphore, timeout_seconds: float, fn, *args):
+    """Run ``fn(*args)`` off the event loop while holding ``sem`` until the thread finishes."""
+    deadline = time.monotonic() + timeout_seconds
+    async with asyncio.timeout(timeout_seconds):
+        await sem.acquire()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        sem.release()
+        raise TimeoutError("Readiness probe deadline exceeded")
+
+    def _run():
+        with kms_request_deadline(deadline):
+            return fn(*args)
+
+    task = asyncio.create_task(asyncio.to_thread(_run))
+
+    def _release(done_task: asyncio.Task) -> None:
+        with suppress(asyncio.CancelledError):
+            done_task.exception()
+        sem.release()
+
+    task.add_done_callback(_release)
+    async with asyncio.timeout(remaining):
+        return await asyncio.shield(task)
+
+
+def _check_extended_capability(
+    request: Request,
+    principal: Principal,
+    capability: Capability,
+    target_id: str,
+    *,
+    tested_key_provider: KeyProvider | None = None,
+    storage_key_ok: bool = False,
+) -> None:
     if capability == "runtime":
+        if target_id not in ("default", "prover"):
+            raise ValueError("Unsupported runtime readiness target")
         runtimes = getattr(request.app.state, "pilot_runtimes", None)
         runtime = runtimes.get(principal.tenant_id) if isinstance(runtimes, dict) else None
         if not isinstance(runtime, OperatorRuntime):
             raise ValueError("Unavailable declarative runtime")
-        if target_id == "prover" and not isinstance(runtime.prover, (PilotProver, PilotNativeProver)):
-            raise ValueError("Unavailable runtime prover")
         node = runtime.verifier.node
         if not node.is_absolute() or not node.is_file() or not os.access(node, os.X_OK):
             raise ValueError("Unavailable verifier runtime")
+        if target_id == "prover":
+            _check_prover_runtime(runtime.prover)
+            if not isinstance(runtime.sanctions, PilotSanctionsTree):
+                raise ValueError("Unavailable runtime sanctions tree")
         return
     if capability == "kms":
         provider = getattr(request.app.state, "key_provider", None)
@@ -71,6 +231,10 @@ def _check_extended_capability(request: Request, principal: Principal, capabilit
             raise ValueError("Unavailable KMS provider")
         if target_id != "active" and target_id != provider.provider_id:
             raise ValueError("KMS provider target mismatch")
+        if tested_key_provider is provider:
+            if not storage_key_ok:
+                raise ValueError("KMS probe round-trip failed")
+            return
         probe_dek = bytes(range(32))
         aad = f"readiness:{principal.tenant_id}".encode("utf-8")
         if provider.unwrap_dek(provider.wrap_dek(probe_dek, aad=aad), aad=aad) != probe_dek:
@@ -85,7 +249,7 @@ def _check_extended_capability(request: Request, principal: Principal, capabilit
             return
         if target_id == "receiver":
             if not isinstance(receivers, dict) or not any(
-                isinstance(cfg, BilateralReceiverConfig) for cfg in receivers.values()
+                _receiver_ready_for_tenant(cfg, principal.tenant_id) for cfg in receivers.values()
             ):
                 raise ValueError("Unavailable bilateral receiver")
             return
@@ -104,10 +268,26 @@ def _check_extended_capability(request: Request, principal: Principal, capabilit
         raise ValueError("Unavailable root quorum policy")
 
 
-def check_target(request: Request, principal: Principal, capability: Capability, target_id: str, now: int) -> None:
+def check_target(
+    request: Request,
+    principal: Principal,
+    capability: Capability,
+    target_id: str,
+    now: int,
+    *,
+    tested_key_provider: KeyProvider | None = None,
+    storage_key_ok: bool = False,
+) -> None:
     """Check operator-selected loaded inputs, never caller-supplied trust."""
     if capability not in ("inspection", "proving"):
-        _check_extended_capability(request, principal, capability, target_id)
+        _check_extended_capability(
+            request,
+            principal,
+            capability,
+            target_id,
+            tested_key_provider=tested_key_provider,
+            storage_key_ok=storage_key_ok,
+        )
         return
     attribute = "pilot_inspection_targets" if capability == "inspection" else "pilot_proving_targets"
     targets = getattr(request.app.state, attribute, None)
@@ -146,19 +326,7 @@ def check_target(request: Request, principal: Principal, capability: Capability,
     if capability == "proving":
         if target.sanctions.root != config.sanctions.snapshot.root:
             raise ValueError("Unavailable target configuration")
-        prover = target.prover
-        if not isinstance(prover, (PilotProver, PilotNativeProver)):
-            raise ValueError("Unavailable prover configuration")
-        javascript = prover.javascript if isinstance(prover, PilotNativeProver) else prover
-        for role in ("wasm", "proving_key"):
-            artifact = getattr(verifier.artifacts.manifest, role)
-            path = javascript.root / artifact.filename
-            if not path.is_file() or path.stat().st_size != artifact.size:
-                raise ValueError("Unavailable proving artifact")
-        if isinstance(prover, PilotNativeProver) and (
-            not prover.binary.is_absolute() or not prover.binary.is_file() or not os.access(prover.binary, os.X_OK)
-        ):
-            raise ValueError("Unavailable native runtime")
+        _check_prover_runtime(target.prover)
 
 
 @router.get(
@@ -186,16 +354,32 @@ async def readiness(
                 )
         except Exception:
             checks["migration_history"] = False
+    tested_key_provider: KeyProvider | None = None
+    sem = _readiness_probe_semaphore()
     try:
         cipher = require_record_cipher(request)
-        value = {"probe": "synthetic-readiness-v1"}
-        row = {**cipher.seal(principal.tenant_id, "readiness", "synthetic-probe", 1, value), "revision": 1}
-        checks["storage_key"] = cipher.open(principal.tenant_id, "readiness", "synthetic-probe", row) == value
+        provider = getattr(cipher, "_key_provider", None)
+        tested_key_provider = provider if isinstance(provider, KeyProvider) else None
+        checks["storage_key"] = await _run_bounded_probe(
+            sem, READINESS_PROBE_TIMEOUT_SECONDS, _probe_storage_key, cipher, principal.tenant_id
+        )
     except Exception:
         checks["storage_key"] = False
     now = int(time.time())
     try:
-        check_target(request, principal, capability, target_id, now)
+        await _run_bounded_probe(
+            sem,
+            READINESS_PROBE_TIMEOUT_SECONDS,
+            lambda: check_target(
+                request,
+                principal,
+                capability,
+                target_id,
+                now,
+                tested_key_provider=tested_key_provider,
+                storage_key_ok=checks["storage_key"],
+            ),
+        )
         checks["target_configuration"] = True
     except Exception:
         checks["target_configuration"] = False
