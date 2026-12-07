@@ -228,21 +228,28 @@ async def test_in_memory_store_is_lru_bounded_and_evicts_expired_first(monkeypat
     await limiter(make_request(host="192.0.2.2"))
     clock.now = 1002.0
     await limiter(make_request(host="192.0.2.3"))
-    # Touch .1 so .2 becomes least recently used.
+    # Touch .1 so existing active client continues to be tracked within capacity.
     clock.now = 1003.0
     await limiter(make_request(host="192.0.2.1"))
-    # Adding a 4th live client evicts LRU (.2), keeping cardinality capped at max_clients=3.
+    # Adding a 4th live client while all 3 slots hold unexpired buckets sheds with 429
+    # rather than evicting any active counter (W1-#12).
     clock.now = 1004.0
-    await limiter(make_request(host="192.0.2.4"))
+    with pytest.raises(HTTPException) as overflow:
+        await limiter(make_request(host="192.0.2.4"))
+    assert overflow.value.status_code == 429
+    assert int(overflow.value.headers["Retry-After"]) >= 1
     assert len(limiter._requests) == 3
-    assert "ip:192.0.2.2" not in limiter._requests
-    assert set(limiter._requests) == {"ip:192.0.2.1", "ip:192.0.2.3", "ip:192.0.2.4"}
+    assert set(limiter._requests) == {"ip:192.0.2.1", "ip:192.0.2.2", "ip:192.0.2.3"}
+    # Existing .1 still remembers its 2 active hits and is rate-limited on its 3rd hit.
+    with pytest.raises(HTTPException) as existing_limited:
+        await limiter(make_request(host="192.0.2.1"))
+    assert existing_limited.value.status_code == 429
 
-    # Advance past expiry of .1/.3/.4 while avoiding the periodic sweep (reset _last_sweep).
+    # Advance past expiry of .1/.2/.3 while avoiding the periodic sweep (reset _last_sweep).
     clock.now = 1020.0
     limiter._last_sweep = clock.now
     await limiter(make_request(host="192.0.2.5"))
-    # _evict drops expired buckets first instead of keeping dead entries.
+    # _prune_expired drops expired buckets first instead of keeping dead entries.
     assert list(limiter._requests) == ["ip:192.0.2.5"]
 
 

@@ -23,6 +23,7 @@ from src.api.config import (
     close_wallet_web3,
 )
 from src.api.middleware.body_limit import RequestBodyLimitMiddleware
+from src.api.middleware.rate_limit import parse_trusted_proxies
 from src.api.routes.admin_api_keys import router as admin_api_keys_router
 from src.api.routes.audit import evidence_router
 from src.api.routes.audit import router as audit_router
@@ -116,8 +117,13 @@ async def lifespan(app: FastAPI):
     record_cipher = RecordCipher(keyring, key_provider=key_provider)
     try:
         auth_config = AuthConfig.from_env()
+        auth_config.validate_for_startup(has_database=bool(os.getenv("DATABASE_URL")))
     except (ValueError, TypeError) as exc:
         raise RuntimeError("Invalid authentication configuration") from exc
+    try:
+        parse_trusted_proxies()
+    except ValueError as exc:
+        raise RuntimeError("Invalid RATE_LIMIT_TRUSTED_PROXIES configuration") from exc
     try:
         siwe_auth = SIWEAuth(
             domain=auth_config.siwe_domain,

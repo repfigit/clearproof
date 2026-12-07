@@ -99,7 +99,7 @@ For a disposable local evaluation:
 export AUTH_MODE=api-key
 export API_KEY="$(openssl rand -hex 32)"
 export PII_MASTER_KEY="$(openssl rand -hex 32)"
-uv run uvicorn src.api.main:app --reload --host 127.0.0.1 --port 8000
+uv run uvicorn src.api.main:app --reload --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 Open [the local OpenAPI UI](http://localhost:8000/docs). Protected requests use `X-API-Key` in this mode. Keep keys stable and protected for any evaluation whose encrypted records need to survive restart. The commands above generate new material for a disposable run; do not rerun them over retained data.

@@ -39,7 +39,7 @@ class ProofJobWorker:
     async def run_once(self) -> bool:
         """True means one claim was handled; false means no runnable slot/job."""
         async with asyncio.timeout(5):
-            claim = await self.queue.claim()
+            claim = await self.queue.claim(can_claim=getattr(self.service, "can_claim", None))
         if claim is None:
             return False
         work = asyncio.create_task(self._execute(claim))
@@ -146,11 +146,16 @@ async def serve():
             if tenant_id in runtimes:
                 raise RuntimeError("Duplicate runtime configured in both PILOT_RUNTIME_CONFIG and factory")
             runtimes[tenant_id] = runtime
-        if not targets and not runtimes:
-            raise RuntimeError("Configure operator proving targets or runtimes before starting a worker")
+        provable_runtimes = {
+            tenant_id: runtime
+            for tenant_id, runtime in runtimes.items()
+            if runtime.prover is not None and runtime.sanctions is not None
+        }
+        if not targets and not provable_runtimes:
+            raise RuntimeError("Configure operator proving targets or provable runtimes before starting a worker")
         stop = asyncio.Event()
         task = asyncio.create_task(
-            ProofJobWorker(ProofJobService(db, cipher, targets, runtimes=runtimes or None)).run(stop)
+            ProofJobWorker(ProofJobService(db, cipher, targets, runtimes=provable_runtimes or None)).run(stop)
         )
         loop = asyncio.get_running_loop()
 

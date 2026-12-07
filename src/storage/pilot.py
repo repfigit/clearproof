@@ -476,8 +476,8 @@ class PilotTransaction:
             raise ValueError("Enrollment inventory is incomplete; validated backfill is required")
         scopes = await (
             await self._conn.execute(
-                "SELECT scope_digest,count(*) FROM pilot_enrollment_index WHERE tenant_id=%s "
-                "GROUP BY scope_digest ORDER BY scope_digest LIMIT 257",
+                'SELECT scope_digest COLLATE "C", count(*) FROM pilot_enrollment_index WHERE tenant_id=%s '
+                'GROUP BY scope_digest COLLATE "C" ORDER BY scope_digest COLLATE "C" LIMIT 257',
                 (self.tenant_id,),
             )
         ).fetchall()
@@ -506,8 +506,8 @@ class PilotTransaction:
             raise ValueError("Invalid enrollment inventory page")
         rows = await (
             await self._conn.execute(
-                "SELECT record_id FROM pilot_enrollment_index WHERE tenant_id=%s AND scope_digest=%s "
-                "AND record_id>%s ORDER BY record_id LIMIT %s",
+                'SELECT record_id COLLATE "C" FROM pilot_enrollment_index WHERE tenant_id=%s AND scope_digest=%s '
+                'AND record_id COLLATE "C" > %s COLLATE "C" ORDER BY record_id COLLATE "C" LIMIT %s',
                 (self.tenant_id, scope_digest, after or "", limit),
             )
         ).fetchall()
@@ -520,8 +520,9 @@ class PilotTransaction:
             raise ValueError("Invalid scope page limit")
         rows = await (
             await self._conn.execute(
-                "SELECT DISTINCT scope_digest FROM pilot_event_index WHERE tenant_id=%s AND scope_digest>%s "
-                "ORDER BY scope_digest LIMIT %s",
+                'SELECT DISTINCT scope_digest COLLATE "C" FROM pilot_event_index WHERE tenant_id=%s '
+                'AND scope_digest COLLATE "C" > %s COLLATE "C" '
+                'ORDER BY scope_digest COLLATE "C" LIMIT %s',
                 (self.tenant_id, _identifier(after) if after else "", limit + 1),
             )
         ).fetchall()
@@ -532,8 +533,8 @@ class PilotTransaction:
         self._principal.require("evidence:decrypt")
         rows = await (
             await self._conn.execute(
-                "SELECT record_id FROM pilot_event_index WHERE tenant_id=%s AND scope_digest=%s "
-                "ORDER BY record_id LIMIT 257",
+                'SELECT record_id COLLATE "C" FROM pilot_event_index WHERE tenant_id=%s AND scope_digest=%s '
+                'ORDER BY record_id COLLATE "C" LIMIT 257',
                 (self.tenant_id, _identifier(scope_digest)),
             )
         ).fetchall()

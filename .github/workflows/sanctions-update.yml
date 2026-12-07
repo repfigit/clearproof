@@ -30,6 +30,9 @@ jobs:
     permissions:
       contents: read
     outputs:
+      base_sha: ${{ steps.base.outputs.base_sha }}
+      sanctions_sha256: ${{ steps.digests.outputs.sanctions_sha256 }}
+      pilot_sanctions_sha256: ${{ steps.digests.outputs.pilot_sanctions_sha256 }}
       changed: ${{ steps.diff.outputs.changed }}
       prev_count: ${{ steps.diff.outputs.prev_count }}
       new_count: ${{ steps.diff.outputs.new_count }}
@@ -42,6 +45,10 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+
+      - name: Record main base commit SHA
+        id: base
+        run: echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -68,6 +75,12 @@ jobs:
         run: |
           uv run python scripts/build_pilot_sanctions_tree.py
           uv run python scripts/build_pilot_sanctions_tree.py --verify
+
+      - name: Record generated sanctions artifact digests
+        id: digests
+        run: |
+          echo "sanctions_sha256=$(sha256sum artifacts/sanctions_tree.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          echo "pilot_sanctions_sha256=$(sha256sum artifacts/pilot_sanctions_tree.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
       - name: Upload sanctions tree artifacts for review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -109,6 +122,9 @@ jobs:
       - name: Create branch and open PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_SHA: ${{ needs.update-sanctions-tree.outputs.base_sha }}
+          SANCTIONS_SHA256: ${{ needs.update-sanctions-tree.outputs.sanctions_sha256 }}
+          PILOT_SANCTIONS_SHA256: ${{ needs.update-sanctions-tree.outputs.pilot_sanctions_sha256 }}
           PREV_ADDRESS_COUNT: ${{ needs.update-sanctions-tree.outputs.prev_count }}
           NEW_ADDRESS_COUNT: ${{ needs.update-sanctions-tree.outputs.new_count }}
           PILOT_PREV_LEAF_COUNT: ${{ needs.update-sanctions-tree.outputs.pilot_prev_count }}
@@ -116,16 +132,34 @@ jobs:
           FEED_CHANGED: ${{ needs.update-sanctions-tree.outputs.feed_changed }}
           PILOT_CHANGED: ${{ needs.update-sanctions-tree.outputs.pilot_changed }}
         run: |
+          if ! [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "error: missing or invalid BASE_SHA output from update-sanctions-tree" >&2
+            exit 1
+          fi
+          CURRENT_MAIN_SHA=$(git rev-parse HEAD)
+          if [ "$CURRENT_MAIN_SHA" != "$BASE_SHA" ]; then
+            echo "error: main moved from $BASE_SHA to $CURRENT_MAIN_SHA while sanctions trees were building; re-run so diff and count floor are evaluated against current main" >&2
+            exit 1
+          fi
           test -s artifacts/sanctions_tree.json && test -s artifacts/pilot_sanctions_tree.json
+          printf '%s  %s\n' \
+            "$SANCTIONS_SHA256" "artifacts/sanctions_tree.json" \
+            "$PILOT_SANCTIONS_SHA256" "artifacts/pilot_sanctions_tree.json" \
+            | sha256sum --check --status
           # One rolling review branch: an unmerged update is refreshed in place instead of
           # opening another PR every day.
           BRANCH_NAME="sanctions-update/pending"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$BRANCH_NAME"
+          git checkout -B "$BRANCH_NAME" "$BASE_SHA"
           # Both reviewed trees live on main; -f is required because artifacts/ is ignored.
           git add -f artifacts/sanctions_tree.json artifacts/pilot_sanctions_tree.json
           git commit -m "chore: update sanctions address list and pilot tree (automated daily refresh)"
+          REMOTE_MAIN_SHA=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          if [ "$REMOTE_MAIN_SHA" != "$BASE_SHA" ]; then
+            echo "error: origin/main moved from $BASE_SHA to $REMOTE_MAIN_SHA before push; aborting publish" >&2
+            exit 1
+          fi
           git push --force origin "$BRANCH_NAME"
           BODY="Automated sanctions tree rebuild from OFAC/EU feeds on $(date +%Y-%m-%d). Please review address count changes before merging.
 

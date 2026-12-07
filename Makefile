@@ -6,7 +6,7 @@ install:
 	uv sync --all-extras
 
 dev:
-	uv run uvicorn src.api.main:app --reload --port 8000
+	uv run uvicorn src.api.main:app --reload --port 8000 --no-proxy-headers
 
 lint:
 	uv run ruff check $(RUFF_PATHS)

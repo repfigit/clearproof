@@ -14,8 +14,9 @@ from src.services.targets import ProvingTarget
 from src.services.transfer_session import TransferSessionNotFound, TransferSessionService
 from src.services.trust_profile import OperatorRuntime
 from src.storage.database import Database
+from src.storage.key_provider import KeyProviderUnavailableError
 from src.storage.pilot_cipher import RecordCipher
-from src.storage.proof_jobs import JobClaim, ProofJobError, ProofJobQueue, authorize
+from src.storage.proof_jobs import JobClaim, JobSnapshot, ProofJobError, ProofJobQueue, authorize
 
 
 class ProvingInput(Record):
@@ -59,7 +60,9 @@ class ProofJobService:
             raise ProofJobError("configuration_changed")
         return target
 
-    async def resolve_target(self, principal: Principal, target_id: str, *, digest: str | None = None) -> ProvingTarget:
+    async def resolve_target(
+        self, principal: Principal, target_id: str, *, digest: str | None = None, conn=None
+    ) -> ProvingTarget:
         if (principal.tenant_id, target_id) in self.targets:
             return self.target(principal, target_id, digest=digest)
         runtime = self.runtimes.get(principal.tenant_id)
@@ -69,15 +72,30 @@ class ProofJobService:
             raise ProofJobError("proving_configuration_unavailable")
         try:
             resolved = await TransferSessionService(self.db, self.cipher, principal).resolve_proving_target(
-                target_id, runtime
+                target_id, runtime, conn=conn
             )
         except TransferSessionNotFound:
             raise ProofJobError("proving_target_not_found") from None
+        except KeyProviderUnavailableError:
+            raise
         except (ValueError, TypeError, KeyError, RuntimeError):
             raise ProofJobError("proving_configuration_unavailable") from None
         if digest is not None and resolved.digest != digest:
             raise ProofJobError("configuration_changed")
         return resolved
+
+    async def can_claim(self, snapshot: JobSnapshot, conn=None) -> bool:
+        """Return whether this worker has a matching proving target/digest for ``snapshot``."""
+        try:
+            body = RetainedProvingInput.model_validate(snapshot.request)
+        except (ValueError, TypeError):
+            # Malformed stored inputs should still be claimed and rejected rather than stalled.
+            return True
+        try:
+            await self.resolve_target(snapshot.principal, body.target_id, digest=body.configuration_digest, conn=conn)
+        except ProofJobError:
+            return False
+        return True
 
     def preparation(self, principal, target):
         return ProofPreparationService(self.db, self.cipher, principal, target.prover.verifier, target.configuration)

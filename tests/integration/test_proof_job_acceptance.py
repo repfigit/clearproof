@@ -85,10 +85,11 @@ async def test_target_replacement_rejects_queued_statement_without_proving(db):
         update={"evaluated_at": original.configuration.context.evaluated_at + 1}
     )
     jobs.targets[key] = replace(original, configuration=replace(original.configuration, context=changed))
-    assert await ProofJobWorker(jobs).run_once()
-    result = await jobs.read(who, job.job_id)
-    assert result["status"] == "failed" and result["last_error"] == "configuration_changed"
-    assert "result" not in result
+    # Rolling-update compatibility (W3-#5): a worker with a different target digest skips the
+    # queued job without burning an attempt or poisoning it before a matching worker can claim it.
+    assert not await ProofJobWorker(jobs).run_once()
+    queued = await jobs.read(who, job.job_id)
+    assert queued["status"] == "queued" and queued["attempts"] == 0 and "result" not in queued
 
 
 @pytest.mark.parametrize("mutation", ["revocation", "root", "target"])

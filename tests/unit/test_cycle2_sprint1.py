@@ -650,7 +650,9 @@ def test_roots_quorum_status_route():
         assert body["policies"][0]["heads"][0]["revision"] == 2
 
 
-def test_expanded_readiness_capabilities():
+def test_expanded_readiness_capabilities(tmp_path):
+    from src.registry.pilot_sanctions import PilotSanctionsTree
+
     ring = KeyRing(KeyVersion("v1", bytes.fromhex("ab" * 32), 0))
     provider = LocalKeyringProvider(ring)
     cipher = RecordCipher(ring, key_provider=provider)
@@ -687,9 +689,20 @@ def test_expanded_readiness_capabilities():
             ),
         ),
     )
-    fake_verifier = SimpleNamespace(node=Path(sys.executable))
+    wasm_file = tmp_path / "pilot_compliance.wasm"
+    zkey_file = tmp_path / "pilot_compliance.zkey"
+    wasm_file.write_bytes(b"wasm")
+    zkey_file.write_bytes(b"zkey")
+    manifest = SimpleNamespace(
+        wasm=SimpleNamespace(filename=wasm_file.name, size=4),
+        proving_key=SimpleNamespace(filename=zkey_file.name, size=4),
+    )
+    fake_verifier = SimpleNamespace(node=Path(sys.executable), artifacts=SimpleNamespace(manifest=manifest))
     fake_prover = MagicMock(spec=readiness_route.PilotProver)
-    runtime_ok = OperatorRuntime(verifier=fake_verifier, prover=fake_prover)
+    fake_prover.root = tmp_path
+    fake_prover.verifier = fake_verifier
+    sanctions_tree = PilotSanctionsTree([])
+    runtime_ok = OperatorRuntime(verifier=fake_verifier, prover=fake_prover, sanctions=sanctions_tree)
     sender_cfg = BilateralSenderConfig(
         sender_did=b["sender_did"],
         signing_key=b["sender_key"],
@@ -705,6 +718,8 @@ def test_expanded_readiness_capabilities():
         recipient_trust=b["recipient_trust"],
         private_keys={b["recipient_key_id"]: b["recipient_hpke_priv"]},
         source_id="trp-in",
+        transfer=b["transfer"].model_copy(update={"tenant_id": "vasp-a"}),
+        context=b["context"],
     )
 
     def make_req(**state_kwargs):

@@ -1,0 +1,354 @@
+"""PostgreSQL integration tests for Track F peer-audit remediations (W3-#5, W3-#7, W3-#8, W3-#14, W1-#12)."""
+
+from __future__ import annotations
+
+import os
+import time
+
+import pytest
+from psycopg.errors import CheckViolation
+
+from src.auth.principal import Principal
+from src.services.proof_jobs import ProofJobService, RetainedProvingInput
+from src.services.transfer_session import CreateTransferSessionRequest, TransferSessionService
+from src.services.trust_profile import OperatorRuntime, TrustProfileService, TrustProfileUpsertRequest
+from src.storage.api_state import PostgresRateLimitStore
+from src.storage.database import Database
+from src.storage.key_provider import KeyProviderUnavailableError
+from src.storage.keyring import KeyRing, KeyVersion
+from src.storage.pilot import PilotStore
+from src.storage.pilot_cipher import RecordCipher
+from src.storage.proof_jobs import _CLAIM_SCAN_BATCH, ProofJobQueue
+from tests.integration.test_publication_journal import seed as seed_publication
+from tests.unit.test_dynamic_runtime import _build_fixture, _fake_prover, _fake_sanctions, _fake_verifier
+
+pytestmark = pytest.mark.skipif(not os.environ.get("DATABASE_URL"), reason="DATABASE_URL required")
+
+
+def _cipher() -> RecordCipher:
+    return RecordCipher(KeyRing(KeyVersion("v1", bytes.fromhex("77" * 32), 0)))
+
+
+def _proving_principal(tenant_id: str = "t-track-f") -> Principal:
+    return Principal(
+        tenant_id=tenant_id,
+        actor_id="prover-1",
+        roles=("proof:generate", "policy:read", "evidence:decrypt"),
+        issuer_dids=("did:web:issuer.example",),
+    )
+
+
+def _admin_principal(tenant_id: str = "t-track-f") -> Principal:
+    return Principal(
+        tenant_id=tenant_id,
+        actor_id="admin-1",
+        roles=(
+            "tenant:admin",
+            "credential:issue",
+            "proof:generate",
+            "proof:inspect",
+            "policy:read",
+            "evidence:decrypt",
+            "events:ingest",
+        ),
+        issuer_dids=("did:web:issuer.example",),
+    )
+
+
+@pytest.fixture
+async def db():
+    database = Database(pool_min=1, pool_max=4)
+    await database.connect()
+    try:
+        yield database
+    finally:
+        await database.close()
+
+
+# ---------------------------------------------------------------------------
+# W3-#5: Rolling-update claim skipping, >batch pagination, sync/async can_claim,
+# and KMS deferral inside can_claim
+# ---------------------------------------------------------------------------
+
+
+async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_batches(db):
+    cipher = _cipher()
+    queue = ProofJobQueue(db, cipher)
+    principal = _proving_principal("t-rollout")
+    now = int(time.time())
+
+    # Enqueue 34 incompatible v2 jobs followed by 1 compatible v1 job (spans > _CLAIM_SCAN_BATCH=32).
+    # Increase queue limits temporarily to allow 35 queued jobs for one tenant.
+    await queue.configure(max_concurrent=1, max_pending=256, max_tenant_pending=64)
+    v2_ids = []
+    for i in range(_CLAIM_SCAN_BATCH + 2):
+        req = RetainedProvingInput(
+            target_id="target-v2",
+            credential_id=f"cred-{i}",
+            holder_secret="99",
+            configuration_digest="2" * 64,
+        ).model_dump(mode="json")
+        snap = await queue.enqueue(principal, f"idem-v2-{i}", req, expires_at=now + 300)
+        v2_ids.append(snap.job_id)
+
+    v1_req = RetainedProvingInput(
+        target_id="target-v1",
+        credential_id="cred-v1",
+        holder_secret="99",
+        configuration_digest="1" * 64,
+    ).model_dump(mode="json")
+    v1_job = await queue.enqueue(principal, "idem-v1", v1_req, expires_at=now + 300)
+
+    # Stale worker only understands target-v1: skips all 34 v2 jobs without burning attempts and claims v1!
+    claim = await queue.claim(can_claim=lambda snap, _conn: snap.request["target_id"] == "target-v1")
+    assert claim is not None
+    assert claim.snapshot.job_id == v1_job.job_id
+    assert claim.snapshot.attempts == 1
+    await queue.finish(claim, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
+
+    # Every v2 job remains untouched (queued, attempts == 0).
+    first_v2 = await queue.read(principal, v2_ids[0])
+    assert first_v2.status == "queued" and first_v2.attempts == 0
+
+    # When NO queued job matches this worker across multiple batches, claim returns None cleanly.
+    assert await queue.claim(can_claim=lambda _snap, _conn: False) is None
+
+    # Transient KMS error inside can_claim defers the job cleanly without burning an attempt.
+    async def kms_fail(_snap, _conn):
+        raise KeyProviderUnavailableError("vault outage during session read")
+
+    with pytest.raises(KeyProviderUnavailableError):
+        await queue.claim(can_claim=kms_fail)
+    after_kms = await queue.read(principal, v2_ids[0])
+    assert after_kms.status == "queued" and after_kms.attempts == 0
+
+
+async def test_w3_5_and_w3_14_dynamic_session_claim_and_proving_without_proof_inspect_on_single_conn_pool():
+    # Single-connection pool proves can_claim reuses the claim transaction's connection without deadlocking!
+    database = Database(pool_min=1, pool_max=1)
+    await database.connect()
+    try:
+        fix = _build_fixture(transfer_id="tx-track-f-dyn")
+        profile = fix["profile"].model_copy(update={"profile_id": "prof-track-f"})
+        tenant_id = profile.tenant_id
+        cipher = _cipher()
+        admin = fix["principal"]
+        prover_only = Principal(
+            tenant_id=tenant_id,
+            actor_id="dyn-prover",
+            roles=("proof:generate", "policy:read", "evidence:decrypt"),
+            issuer_dids=(),
+        )
+        assert "proof:inspect" not in prover_only.roles
+
+        await TrustProfileService(database, cipher, admin).upsert(TrustProfileUpsertRequest(profile=profile))
+        session_req = CreateTransferSessionRequest(
+            session_id="dyn-sess-track-f",
+            profile_id=profile.profile_id,
+            transfer=fix["transfer"],
+            context=fix["context"],
+            valuation_approval=fix["valuation_approval"],
+            idempotency_key="sess-track-f-idem",
+        )
+        await TransferSessionService(database, cipher, prover_only).create(session_req, now=fix["now"])
+
+        verifier = _fake_verifier()
+        prover = _fake_prover(verifier)
+        sanctions = _fake_sanctions(fix["profile"].sanctions.snapshot.root)
+        runtime = OperatorRuntime(verifier=verifier, prover=prover, sanctions=sanctions)
+        # Enqueue dynamic job using prover-only principal (NO proof:inspect!) — tests W3-#14 end-to-end!
+        svc = ProofJobService(database, cipher, {}, runtimes={tenant_id: runtime})
+        resolved = await svc.resolve_target(prover_only, "dyn-sess-track-f")
+        req = RetainedProvingInput(
+            target_id="dyn-sess-track-f",
+            credential_id="cred-dyn-1",
+            holder_secret="12345",
+            configuration_digest=resolved.digest,
+        ).model_dump(mode="json")
+        job = await svc.queue.enqueue(prover_only, "dyn-job-idem", req, expires_at=int(time.time()) + 300)
+
+        # Incompatible worker with wrong sanctions tree skips without burning an attempt (pool_max=1!).
+        wrong_runtime = OperatorRuntime(verifier=verifier, prover=prover, sanctions=_fake_sanctions("999999"))
+        wrong_svc = ProofJobService(database, cipher, {}, runtimes={tenant_id: wrong_runtime})
+        assert await wrong_svc.queue.claim(can_claim=wrong_svc.can_claim) is None
+        still_queued = await svc.queue.read(prover_only, job.job_id)
+        assert still_queued.status == "queued" and still_queued.attempts == 0
+
+        # Compatible worker claims cleanly on the single-connection pool!
+        claimed = await svc.queue.claim(can_claim=svc.can_claim)
+        assert claimed is not None and claimed.snapshot.job_id == job.job_id
+        await svc.queue.finish(claimed, error="prover_failed", retryable=False)
+    finally:
+        await database.close()
+
+
+# ---------------------------------------------------------------------------
+# W3-#7: COLLATE "C" indexes and deterministic enrollment/event scans
+# ---------------------------------------------------------------------------
+
+
+async def test_w3_7_c_collation_indexes_exist_and_inventory_checks_succeed(db):
+    cipher = _cipher()
+    admin = _admin_principal("t-collation")
+    store = PilotStore(db, cipher, admin)
+
+    async with db.connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            """SELECT indexname FROM pg_indexes
+            WHERE indexname IN (
+                'pilot_records_tenant_kind_id_c_idx',
+                'pilot_enrollment_index_tenant_scope_c_idx',
+                'pilot_event_index_tenant_scope_c_idx',
+                'pilot_consumptions_tenant_nullifier_c_idx'
+            )"""
+        )
+        found = {row[0] for row in await cur.fetchall()}
+    assert found == {
+        "pilot_records_tenant_kind_id_c_idx",
+        "pilot_enrollment_index_tenant_scope_c_idx",
+        "pilot_event_index_tenant_scope_c_idx",
+        "pilot_consumptions_tenant_nullifier_c_idx",
+    }
+
+    # Seed multiple scopes + credentials and verify check_enrollment_inventory & C-ordered pagination
+    scopes = [f"{i:064x}" for i in (1, 10, 16, 255)]
+    async with store.transaction() as tx:
+        for idx, scope in enumerate(scopes):
+            rec_id = f"{idx + 100:064x}"
+            await tx.put("credential", rec_id, {"v": idx})
+            await tx.index_enrollment(rec_id, scope)
+        await tx.check_enrollment_inventory()
+        page = await tx.enrollment_ids(scopes[0])
+        assert len(page) == 1
+
+        # Verify planner can use pilot_records_tenant_kind_id_c_idx for record_ids() COLLATE "C" scan
+        await tx._conn.execute("SET LOCAL enable_seqscan = off")
+        plan_rows = await (
+            await tx._conn.execute(
+                'EXPLAIN SELECT DISTINCT record_id COLLATE "C" FROM pilot_records '
+                'WHERE tenant_id=%s AND kind=%s AND record_id COLLATE "C" > %s COLLATE "C" '
+                'ORDER BY record_id COLLATE "C" LIMIT 10',
+                (admin.tenant_id, "enrollment-inventory", ""),
+            )
+        ).fetchall()
+        plan_text = "\n".join(row[0] for row in plan_rows)
+        assert "pilot_records_tenant_kind_id_c_idx" in plan_text
+
+
+# ---------------------------------------------------------------------------
+# W3-#8: Rolling-upgrade compatibility trigger for legacy broadcast_claimed writes
+# ---------------------------------------------------------------------------
+
+
+async def test_w3_8_legacy_broadcast_claimed_writer_compatibility_and_check_preservation(db):
+    journal, account, transaction, binding = await seed_publication(db)
+    raw = bytes(account.sign_transaction(transaction).raw_transaction)
+    intent_id = await journal.reserve(binding, raw, now=1)
+
+    # 1. Pre-v19 writer sets ONLY broadcast_claimed=true (omitting broadcast_attempts):
+    # trigger promotes broadcast_attempts=1 so rolling migration does not fail.
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE pilot_publications SET broadcast_claimed=true WHERE tenant_id=%s AND intent_id=%s",
+            (journal.store.tenant_id, intent_id),
+        )
+    inspected = await journal.inspect(intent_id)
+    assert inspected["broadcast_claimed"] is True and inspected["broadcast_attempts"] == 1
+
+    # 2. Illegal downgrade (broadcast_attempts=0 on already-claimed row) MUST still fail CHECK.
+    with pytest.raises(CheckViolation):
+        async with db.connection() as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE pilot_publications SET broadcast_attempts=0 WHERE tenant_id=%s AND intent_id=%s",
+                (journal.store.tenant_id, intent_id),
+            )
+
+    # 3. Illegal unclaim (broadcast_claimed=false while broadcast_attempts=1) MUST still fail CHECK.
+    with pytest.raises(CheckViolation):
+        async with db.connection() as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE pilot_publications SET broadcast_claimed=false WHERE tenant_id=%s AND intent_id=%s",
+                (journal.store.tenant_id, intent_id),
+            )
+
+    # 4. Pre-v19 INSERT with broadcast_claimed=true and omitted broadcast_attempts promotes to 1.
+    async with db.connection() as conn, conn.transaction():
+        row = await (
+            await conn.execute(
+                "SELECT key_id, content_tag, cipher_nonce, ciphertext, receipt_id, chain_id, sender, nonce "
+                "FROM pilot_publications WHERE tenant_id=%s AND intent_id=%s",
+                (journal.store.tenant_id, intent_id),
+            )
+        ).fetchone()
+        legacy_intent = "ee" * 32
+        await conn.execute(
+            "INSERT INTO pilot_publications "
+            "(tenant_id, intent_id, receipt_id, phase, chain_id, sender, nonce, broadcast_claimed, "
+            "key_id, content_tag, cipher_nonce, ciphertext) "
+            "VALUES (%s,%s,%s,'mirror',%s,%s,%s,true,%s,%s,%s,%s)",
+            (
+                journal.store.tenant_id,
+                legacy_intent,
+                row[4],
+                row[5],
+                row[6],
+                row[7] + 1,
+                row[0],
+                row[1],
+                row[2],
+                row[3],
+            ),
+        )
+        inserted = await (
+            await conn.execute(
+                "SELECT broadcast_claimed, broadcast_attempts "
+                "FROM pilot_publications WHERE tenant_id=%s AND intent_id=%s",
+                (journal.store.tenant_id, legacy_intent),
+            )
+        ).fetchone()
+        assert inserted == (True, 1)
+
+
+# ---------------------------------------------------------------------------
+# W1-#12: PostgresRateLimitStore sheds overflow without evicting active counters
+# ---------------------------------------------------------------------------
+
+
+async def test_w1_12_pg_rate_limit_sheds_overflow_and_preserves_active_counters(db):
+    store = PostgresRateLimitStore(db, cleanup_interval_writes=100, cleanup_batch_size=50)
+    await store.clear()
+
+    # Client 0 hits max_requests=2 in namespace SHED_NS (max_clients=2).
+    assert (await store.check_and_increment("SHED_NS:c0", max_requests=2, window_seconds=60.0, max_clients=2)).allowed
+    assert (await store.check_and_increment("SHED_NS:c0", max_requests=2, window_seconds=60.0, max_clients=2)).allowed
+    c0_limited = await store.check_and_increment("SHED_NS:c0", max_requests=2, window_seconds=60.0, max_clients=2)
+    assert not c0_limited.allowed and c0_limited.retry_after >= 1
+
+    # Client 1 fills the 2nd active slot.
+    assert (await store.check_and_increment("SHED_NS:c1", max_requests=2, window_seconds=60.0, max_clients=2)).allowed
+
+    # Flood 10 distinct new clients: ALL are shed, and c0's counter is NEVER evicted/reset!
+    for i in range(10):
+        flood = await store.check_and_increment(
+            f"SHED_NS:flood-{i}", max_requests=2, window_seconds=60.0, max_clients=2
+        )
+        assert not flood.allowed and flood.retry_after >= 1
+    assert await store.count(bucket_namespace="SHED_NS") == 2
+
+    # c0 is STILL rate-limited (counter was never reset by the flood).
+    still_limited = await store.check_and_increment("SHED_NS:c0", max_requests=2, window_seconds=60.0, max_clients=2)
+    assert not still_limited.allowed
+
+    # Expire c0; admit c2; now active={c1, c2} fills max_clients=2. Stale expired row c0 cannot bypass max_clients!
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE api_rate_limit_buckets "
+            "SET window_started_at = clock_timestamp() - INTERVAL '120 seconds', "
+            "    window_expires_at = clock_timestamp() - INTERVAL '10 seconds' "
+            "WHERE bucket_key = 'SHED_NS:c0'"
+        )
+    assert (await store.check_and_increment("SHED_NS:c2", max_requests=2, window_seconds=60.0, max_clients=2)).allowed
+    c0_revive = await store.check_and_increment("SHED_NS:c0", max_requests=2, window_seconds=60.0, max_clients=2)
+    assert not c0_revive.allowed and c0_revive.retry_after >= 1
+    assert await store.cleanup(bucket_namespace="SHED_NS") == 1
+    assert await store.count(bucket_namespace="SHED_NS") == 2

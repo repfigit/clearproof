@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import inspect
 import secrets
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 from psycopg.rows import dict_row
 
@@ -22,6 +25,7 @@ from src.storage.pilot import _identifier
 from src.storage.pilot_cipher import RecordCipher, RecordIntegrityError
 
 LEASE_SECONDS = 30
+_CLAIM_SCAN_BATCH = 32
 ERRORS = frozenset(
     {
         "job_expired",
@@ -284,7 +288,11 @@ class ProofJobQueue:
                     (post_now, tenant_id, job_id, expected_attempts, expected_available_at),
                 )
 
-    async def claim(self) -> JobClaim | None:
+    async def claim(
+        self,
+        *,
+        can_claim: Callable[[JobSnapshot, Any], Awaitable[bool] | bool] | None = None,
+    ) -> JobClaim | None:
         """Trusted worker operation; serialized global control prevents overclaiming."""
         from src.storage.key_provider import KeyProviderUnavailableError
 
@@ -299,42 +307,78 @@ class ProofJobQueue:
                 await cur.execute("SELECT count(*) AS count FROM proof_jobs WHERE status IN ('proving','cancelling')")
                 if (await cur.fetchone())["count"] >= control["max_concurrent"]:
                     return None
-                await cur.execute(
-                    """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
-                    AND expires_at>%s AND attempts<3
-                    ORDER BY available_at,created_at,job_id FOR UPDATE SKIP LOCKED LIMIT 1""",
-                    (now, now),
-                )
-                row = await cur.fetchone()
-                if row is None:
-                    return None
-                # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
-                # transient KeyProviderUnavailableError defers this job from the post-failure
-                # DB clock (strictly beyond the worker's 30s max backoff) without burning an
-                # attempt, while permanent RecordIntegrityError quarantines the job.
-                try:
-                    snapshot = self._snapshot(row)
-                except KeyProviderUnavailableError as exc:
-                    deferred_target = (row["tenant_id"], row["job_id"], row["attempts"], row["available_at"])
-                    deferred_error = exc
-                except RecordIntegrityError:
-                    # Preserve encrypted evidence, quarantine this job, and allow
-                    # the next poll to progress instead of poisoning the FIFO head.
-                    await cur.execute(
-                        """UPDATE proof_jobs SET status='failed',last_error='stored_input_rejected',
-                        lease_token=NULL,lease_expires_at=NULL WHERE tenant_id=%s AND job_id=%s""",
-                        (row["tenant_id"], row["job_id"]),
-                    )
-                    return None
-                else:
-                    token = secrets.token_hex(32)
-                    await cur.execute(
-                        """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,
-                        lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s RETURNING *""",
-                        (token, now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
-                    )
-                    updated = await cur.fetchone()
-                    return JobClaim(replace(snapshot, status=updated["status"], attempts=updated["attempts"]), token)
+                cursor_key: tuple[int, int, str] | None = None
+                while True:
+                    if cursor_key is None:
+                        await cur.execute(
+                            """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
+                            AND expires_at>%s AND attempts<3
+                            ORDER BY available_at,created_at,job_id FOR UPDATE SKIP LOCKED LIMIT %s""",
+                            (now, now, _CLAIM_SCAN_BATCH),
+                        )
+                    else:
+                        await cur.execute(
+                            """SELECT * FROM proof_jobs WHERE status='queued' AND available_at<=%s
+                            AND expires_at>%s AND attempts<3
+                            AND (available_at, created_at, job_id) > (%s, %s, %s)
+                            ORDER BY available_at,created_at,job_id FOR UPDATE SKIP LOCKED LIMIT %s""",
+                            (now, now, cursor_key[0], cursor_key[1], cursor_key[2], _CLAIM_SCAN_BATCH),
+                        )
+                    rows = await cur.fetchall()
+                    if not rows:
+                        return None
+                    for row in rows:
+                        # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
+                        # transient KeyProviderUnavailableError defers this job from the post-failure
+                        # DB clock (strictly beyond the worker's 30s max backoff) without burning an
+                        # attempt, while permanent RecordIntegrityError quarantines the job.
+                        try:
+                            snapshot = self._snapshot(row)
+                        except KeyProviderUnavailableError as exc:
+                            deferred_target = (row["tenant_id"], row["job_id"], row["attempts"], row["available_at"])
+                            deferred_error = exc
+                            break
+                        except RecordIntegrityError:
+                            # Preserve encrypted evidence, quarantine this job, and allow
+                            # the next poll to progress instead of poisoning the FIFO head.
+                            await cur.execute(
+                                """UPDATE proof_jobs SET status='failed',last_error='stored_input_rejected',
+                                lease_token=NULL,lease_expires_at=NULL WHERE tenant_id=%s AND job_id=%s""",
+                                (row["tenant_id"], row["job_id"]),
+                            )
+                            return None
+                        if can_claim is not None:
+                            try:
+                                eligible = can_claim(snapshot, cur.connection)
+                                if inspect.isawaitable(eligible):
+                                    eligible = await eligible
+                            except KeyProviderUnavailableError as exc:
+                                deferred_target = (
+                                    row["tenant_id"],
+                                    row["job_id"],
+                                    row["attempts"],
+                                    row["available_at"],
+                                )
+                                deferred_error = exc
+                                break
+                            if not eligible:
+                                continue
+                        token = secrets.token_hex(32)
+                        await cur.execute(
+                            """UPDATE proof_jobs SET status='proving', attempts=attempts+1,lease_token=%s,
+                            lease_expires_at=%s WHERE tenant_id=%s AND job_id=%s RETURNING *""",
+                            (token, now + LEASE_SECONDS, row["tenant_id"], row["job_id"]),
+                        )
+                        updated = await cur.fetchone()
+                        return JobClaim(
+                            replace(snapshot, status=updated["status"], attempts=updated["attempts"]), token
+                        )
+                    if deferred_target is not None:
+                        break
+                    if len(rows) < _CLAIM_SCAN_BATCH:
+                        return None
+                    last = rows[-1]
+                    cursor_key = (last["available_at"], last["created_at"], last["job_id"])
         except asyncio.CancelledError:
             if deferred_target is None:
                 raise
