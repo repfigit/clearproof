@@ -352,6 +352,9 @@ class ProofJobQueue:
                         return None
                     for row in rows:
                         row_cursor = (row["available_at"], row["created_at"], row["job_id"])
+                        if evaluated_count > 0 and time.monotonic() >= scan_deadline:
+                            return None
+                        evaluated_count += 1
                         # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
                         # transient KeyProviderUnavailableError defers this job from the post-failure
                         # DB clock (strictly beyond the worker's 30s max backoff) without burning an
@@ -380,8 +383,18 @@ class ProofJobQueue:
                         if can_claim is not None:
                             remaining = scan_deadline - time.monotonic()
                             if remaining <= 0:
+                                if evaluated_count == 1:
+                                    # Unwrapping this first candidate alone exhausted the full scan budget:
+                                    # defer briefly without charging an attempt so healthy jobs behind it proceed.
+                                    deferred_target = (
+                                        row["tenant_id"],
+                                        row["job_id"],
+                                        row["attempts"],
+                                        row["available_at"],
+                                        5,
+                                    )
+                                    break
                                 return None
-                            evaluated_count += 1
                             try:
                                 eligible = can_claim(snapshot, cur.connection)
                                 if inspect.isawaitable(eligible):
@@ -413,8 +426,6 @@ class ProofJobQueue:
                             if not eligible:
                                 if cursor_out is not None:
                                     cursor_out[:] = [row_cursor]
-                                if time.monotonic() >= scan_deadline:
-                                    return None
                                 continue
                         if cursor_out is not None:
                             cursor_out.clear()

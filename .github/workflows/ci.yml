@@ -51,12 +51,12 @@ jobs:
             git fetch --no-tags origin "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA"
             CHANGED_SANCTIONS=$(git diff --name-only "$MERGE_BASE_SHA" "$MERGE_HEAD_SHA" -- artifacts/sanctions_tree.json artifacts/pilot_sanctions_tree.json)
             while IFS= read -r line; do
-              trimmed="${line#"${line%%[![:space:]]*}"}"
-              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-              if [ -n "$trimmed" ]; then
-                TRAILERS+=("$trimmed")
-              fi
-            done < <(git log --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA")
+              [ -z "$line" ] && continue
+              val="${line#*:}"
+              val="${val#"${val%%[![:space:]]*}"}"
+              val="${val%"${val##*[![:space:]]}"}"
+              TRAILERS+=("$val")
+            done < <(git log --format='%(trailers:key=Sanctions-Base-SHA)' "$MERGE_BASE_SHA..$MERGE_HEAD_SHA")
             if [ -z "$CHANGED_SANCTIONS" ] && [ "${#TRAILERS[@]}" -eq 0 ]; then
               exit 0
             fi
@@ -66,12 +66,12 @@ jobs:
             git fetch --no-tags origin main "$PR_HEAD_SHA"
             TARGET_MAIN_SHA=$(git rev-parse origin/main)
             while IFS= read -r line; do
-              trimmed="${line#"${line%%[![:space:]]*}"}"
-              trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-              if [ -n "$trimmed" ]; then
-                TRAILERS+=("$trimmed")
-              fi
-            done < <(git show -s --format='%(trailers:key=Sanctions-Base-SHA,valueonly)' "$PR_HEAD_SHA")
+              [ -z "$line" ] && continue
+              val="${line#*:}"
+              val="${val#"${val%%[![:space:]]*}"}"
+              val="${val%"${val##*[![:space:]]}"}"
+              TRAILERS+=("$val")
+            done < <(git show -s --format='%(trailers:key=Sanctions-Base-SHA)' "$PR_HEAD_SHA")
             CHECK_SHA="$PR_HEAD_SHA"
           fi
           if [ "${#TRAILERS[@]}" -eq 0 ]; then

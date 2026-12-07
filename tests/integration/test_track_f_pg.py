@@ -114,7 +114,8 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     assert await queue.claim(can_claim=lambda _snap, _conn: False) is None
 
     # Scan-budget cursor prevents starvation WITHOUT ever skipping an unevaluated candidate:
-    # 1. If budget expires BEFORE evaluating the first row (scan_budget_seconds=0.0), cursor_out stays empty.
+    # 1. If opening the first candidate exhausts the entire scan budget (e.g. slow unwrap),
+    # that candidate is deferred (+5s, attempts==0) so healthy jobs behind it are not starved.
     v3_req = RetainedProvingInput(
         target_id="target-v3",
         credential_id="cred-v3",
@@ -133,8 +134,36 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     )
     assert cursor_out == []
 
-    # 2. If a row is definitively rejected and budget expires right after (or on the next row),
-    # cursor_out advances ONLY to the last definitively rejected row, so the next candidate gets a fresh budget!
+    # 1b. If budget expires AFTER a prior candidate was rejected (evaluated_count > 1) — either before
+    # opening the next row or during its unwrap — cursor_out stays on the rejected row and the next
+    # candidate is NOT deferred or skipped.
+    orig_snapshot = queue._snapshot
+    unwrap_calls = 0
+
+    def _slow_second_unwrap(row):
+        nonlocal unwrap_calls
+        unwrap_calls += 1
+        if unwrap_calls == 2:
+            time.sleep(0.05)
+        return orig_snapshot(row)
+
+    queue._snapshot = _slow_second_unwrap
+    try:
+        second_cursor: list = []
+        assert (
+            await queue.claim(
+                can_claim=lambda _s, _c: False,
+                scan_budget_seconds=0.03,
+                cursor_out=second_cursor,
+            )
+            is None
+        )
+        assert len(second_cursor) == 1
+    finally:
+        queue._snapshot = orig_snapshot
+
+    # 2. If a row is definitively rejected and budget expires right after, top-of-loop guard stops cleanly
+    # leaving cursor_out on the rejected row so the next candidate gets a fresh budget.
     def _reject_then_expire(snap, _conn):
         if snap.request["target_id"] != "target-v3":
             time.sleep(0.03)
