@@ -329,6 +329,8 @@ class ProofJobQueue:
                 await self._recover(cur, now)
                 await cur.execute("SELECT count(*) AS count FROM proof_jobs WHERE status IN ('proving','cancelling')")
                 if (await cur.fetchone())["count"] >= control["max_concurrent"]:
+                    if cursor_out is not None and after_cursor is not None:
+                        cursor_out[:] = [after_cursor]
                     return None
                 cursor_key: tuple[int, int, str] | None = after_cursor
                 while True:
@@ -382,23 +384,13 @@ class ProofJobQueue:
                             return None
                         if can_claim is not None:
                             remaining = scan_deadline - time.monotonic()
-                            if remaining <= 0:
-                                if evaluated_count == 1:
-                                    # Unwrapping this first candidate alone exhausted the full scan budget:
-                                    # defer briefly without charging an attempt so healthy jobs behind it proceed.
-                                    deferred_target = (
-                                        row["tenant_id"],
-                                        row["job_id"],
-                                        row["attempts"],
-                                        row["available_at"],
-                                        5,
-                                    )
-                                    break
+                            if remaining <= 0 and evaluated_count > 1:
                                 return None
+                            check_timeout = remaining if remaining > 0 else 0.25
                             try:
                                 eligible = can_claim(snapshot, cur.connection)
                                 if inspect.isawaitable(eligible):
-                                    async with asyncio.timeout(remaining):
+                                    async with asyncio.timeout(check_timeout):
                                         eligible = await eligible
                             except KeyProviderUnavailableError as exc:
                                 deferred_target = (

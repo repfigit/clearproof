@@ -114,8 +114,9 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     assert await queue.claim(can_claim=lambda _snap, _conn: False) is None
 
     # Scan-budget cursor prevents starvation WITHOUT ever skipping an unevaluated candidate:
-    # 1. If opening the first candidate exhausts the entire scan budget (e.g. slow unwrap),
-    # that candidate is deferred (+5s, attempts==0) so healthy jobs behind it are not starved.
+    # 1. If opening the first candidate exhausts scan_budget_seconds (e.g. slow unwrap), we still
+    # evaluate can_claim on the already-unwrapped snapshot: incompatible candidates advance cursor_out
+    # cleanly without spurious deferral, and eligible head candidates are still claimed.
     v3_req = RetainedProvingInput(
         target_id="target-v3",
         credential_id="cred-v3",
@@ -132,7 +133,30 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
         )
         is None
     )
-    assert cursor_out == []
+    assert len(cursor_out) == 1
+
+    # 1a. Slow unwrap on an ELIGIBLE head candidate still reaches can_claim and claims it (never stuck).
+    head_claim = await queue.claim(
+        can_claim=lambda snap, _conn: snap.job_id == cursor_out[0][2],
+        scan_budget_seconds=0.0,
+    )
+    assert head_claim is not None and head_claim.snapshot.job_id == cursor_out[0][2]
+    # While the global concurrency cap (max_concurrent=1) is saturated, claim() preserves after_cursor
+    # into cursor_out instead of dropping a worker's scan progress.
+    cap_preserved: list = []
+    assert (
+        await queue.claim(
+            can_claim=lambda _s, _c: True,
+            after_cursor=cursor_out[0],
+            cursor_out=cap_preserved,
+        )
+        is None
+    )
+    assert cap_preserved == [cursor_out[0]]
+    cap_empty: list = []
+    assert await queue.claim(can_claim=lambda _s, _c: True, cursor_out=cap_empty) is None
+    assert cap_empty == []
+    await queue.finish(head_claim, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
 
     # 1b. If budget expires AFTER a prior candidate was rejected (evaluated_count > 1) — either before
     # opening the next row or during its unwrap — cursor_out stays on the rejected row and the next
@@ -243,12 +267,16 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     assert await queue.claim(can_claim=lambda _s, _c: (time.sleep(0.03), False)[1], scan_budget_seconds=0.02) is None
 
     # Transient KMS error inside can_claim defers the job cleanly without burning an attempt.
-    async def kms_fail(_snap, _conn):
+    kms_seen: list[str] = []
+
+    async def kms_fail(snap, _conn):
+        kms_seen.append(snap.job_id)
         raise KeyProviderUnavailableError("vault outage during session read")
 
     with pytest.raises(KeyProviderUnavailableError):
         await queue.claim(can_claim=kms_fail)
-    after_kms = await queue.read(principal, v2_ids[0])
+    assert len(kms_seen) == 1
+    after_kms = await queue.read(principal, kms_seen[0])
     assert after_kms.status == "queued" and after_kms.attempts == 0
 
 
