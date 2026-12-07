@@ -113,6 +113,42 @@ async def test_w3_5_rolling_update_claim_skips_incompatible_jobs_and_paginates_b
     # When NO queued job matches this worker across multiple batches, claim returns None cleanly.
     assert await queue.claim(can_claim=lambda _snap, _conn: False) is None
 
+    # Scan-budget cursor prevents starvation: budget-exhausted poll saves cursor and next poll resumes past prefix!
+    v3_req = RetainedProvingInput(
+        target_id="target-v3",
+        credential_id="cred-v3",
+        holder_secret="99",
+        configuration_digest="3" * 64,
+    ).model_dump(mode="json")
+    v3_job = await queue.enqueue(principal, "idem-v3", v3_req, expires_at=now + 300)
+    # Without cursor_out, budget exhaustion returns None safely.
+    assert (
+        await queue.claim(
+            can_claim=lambda snap, _conn: snap.request["target_id"] == "target-v3",
+            scan_budget_seconds=0.0,
+        )
+        is None
+    )
+    cursor_out: list = []
+    assert (
+        await queue.claim(
+            can_claim=lambda snap, _conn: snap.request["target_id"] == "target-v3",
+            scan_budget_seconds=0.0,
+            cursor_out=cursor_out,
+        )
+        is None
+    )
+    assert len(cursor_out) == 1
+    # Resuming from the saved cursor finds v3 behind the incompatible prefix without restarting at index 0.
+    v3_claim = await queue.claim(
+        can_claim=lambda snap, _conn: snap.request["target_id"] == "target-v3",
+        after_cursor=cursor_out[0],
+        cursor_out=cursor_out,
+    )
+    assert v3_claim is not None and v3_claim.snapshot.job_id == v3_job.job_id
+    assert cursor_out == []
+    await queue.finish(v3_claim, result={"proof_json": "{}", "public_signals": [], "assurance": "dev"})
+
     # Transient KMS error inside can_claim defers the job cleanly without burning an attempt.
     async def kms_fail(_snap, _conn):
         raise KeyProviderUnavailableError("vault outage during session read")
@@ -174,10 +210,39 @@ async def test_w3_5_and_w3_14_dynamic_session_claim_and_proving_without_proof_in
         still_queued = await svc.queue.read(prover_only, job.job_id)
         assert still_queued.status == "queued" and still_queued.attempts == 0
 
-        # Compatible worker claims cleanly on the single-connection pool!
+        # Compatible worker claims AND completes through current_result() -> finish(conn=tx._conn)
+        # on the single-connection pool (pool_max=1) without deadlocking!
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock, patch
+
+        from src.prover.pilot_prover import ProvingResult
+        from src.services.proof_preparation import ProofPreparationService
+        from src.storage.pilot import PilotStore
+
         claimed = await svc.queue.claim(can_claim=svc.can_claim)
         assert claimed is not None and claimed.snapshot.job_id == job.job_id
-        await svc.queue.finish(claimed, error="prover_failed", retryable=False)
+        prover.prove = AsyncMock(return_value=ProvingResult(proof=b"{}", public_signals=("1",) * 8))
+
+        @asynccontextmanager
+        async def _fake_current_result(self, credential_id, signals, *, now):
+            async with PilotStore(database, cipher, prover_only).transaction() as tx:
+                yield tx
+
+        with (
+            patch.object(
+                ProofPreparationService,
+                "prepare_witness",
+                new=AsyncMock(
+                    return_value={
+                        k: "1"
+                        for k in __import__("src.prover.pilot_compliance", fromlist=["PUBLIC_SIGNALS"]).PUBLIC_SIGNALS
+                    }
+                ),
+            ),
+            patch.object(ProofPreparationService, "current_result", new=_fake_current_result),
+        ):
+            status = await svc.execute(claimed)
+        assert status == "completed"
     finally:
         await database.close()
 
@@ -221,18 +286,75 @@ async def test_w3_7_c_collation_indexes_exist_and_inventory_checks_succeed(db):
         page = await tx.enrollment_ids(scopes[0])
         assert len(page) == 1
 
-        # Verify planner can use pilot_records_tenant_kind_id_c_idx for record_ids() COLLATE "C" scan
-        await tx._conn.execute("SET LOCAL enable_seqscan = off")
-        plan_rows = await (
-            await tx._conn.execute(
-                'EXPLAIN SELECT DISTINCT record_id COLLATE "C" FROM pilot_records '
-                'WHERE tenant_id=%s AND kind=%s AND record_id COLLATE "C" > %s COLLATE "C" '
-                'ORDER BY record_id COLLATE "C" LIMIT 10',
-                (admin.tenant_id, "enrollment-inventory", ""),
+        # Verify planner uses COLLATE "C" indexes on a REAL non-C (ICU en-US) PostgreSQL database!
+        import uuid
+        from urllib.parse import urlparse, urlunparse
+
+        import psycopg
+        from psycopg import sql
+
+        parsed = urlparse(os.environ["DATABASE_URL"])
+        admin_url = urlunparse(parsed._replace(path="/postgres"))
+        icu_db_name = f"clearproof_icu_{uuid.uuid4().hex[:12]}"
+        async with await psycopg.AsyncConnection.connect(admin_url, autocommit=True) as admin_conn:
+            await admin_conn.execute(
+                sql.SQL("CREATE DATABASE {} TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en-US'").format(
+                    sql.Identifier(icu_db_name)
+                )
             )
-        ).fetchall()
-        plan_text = "\n".join(row[0] for row in plan_rows)
-        assert "pilot_records_tenant_kind_id_c_idx" in plan_text
+        icu_url = urlunparse(parsed._replace(path=f"/{icu_db_name}"))
+        old_url = os.environ["DATABASE_URL"]
+        os.environ["DATABASE_URL"] = icu_url
+        icu_db = Database(pool_min=1, pool_max=2)
+        try:
+            await icu_db.connect()
+            icu_store = PilotStore(icu_db, cipher, admin)
+            async with icu_store.transaction() as itx:
+                for idx, scope in enumerate(scopes):
+                    rec_id = f"{idx + 100:064x}"
+                    await itx.put("credential", rec_id, {"v": idx})
+                    await itx.index_enrollment(rec_id, scope)
+                    ev_id = f"{idx + 200:064x}"
+                    await itx.put("event", ev_id, {"e": idx})
+                    await itx.index_event(ev_id, scope, f"{idx + 300:064x}", 1)
+                await itx.check_enrollment_inventory()
+                assert len(await itx.enrollment_ids(scopes[0])) == 1
+                assert len(await itx.event_ids(scopes[0])) == 1
+                assert len(await itx.event_scopes(after=None, limit=10)) == len(scopes)
+
+                await itx._conn.execute("SET LOCAL enable_seqscan = off")
+                for query, params, expected_idx in (
+                    (
+                        'EXPLAIN SELECT DISTINCT record_id COLLATE "C" FROM pilot_records '
+                        'WHERE tenant_id=%s AND kind=%s AND record_id COLLATE "C" > %s COLLATE "C" '
+                        'ORDER BY record_id COLLATE "C" LIMIT 10',
+                        (admin.tenant_id, "enrollment-inventory", ""),
+                        "pilot_records_tenant_kind_id_c_idx",
+                    ),
+                    (
+                        'EXPLAIN SELECT record_id COLLATE "C" FROM pilot_enrollment_index '
+                        'WHERE tenant_id=%s AND scope_digest COLLATE "C" = %s COLLATE "C" '
+                        'AND record_id COLLATE "C" > %s COLLATE "C" ORDER BY record_id COLLATE "C" LIMIT 10',
+                        (admin.tenant_id, scopes[0], ""),
+                        "pilot_enrollment_index_tenant_scope_c_idx",
+                    ),
+                    (
+                        'EXPLAIN SELECT record_id COLLATE "C" FROM pilot_event_index '
+                        'WHERE tenant_id=%s AND scope_digest COLLATE "C" = %s COLLATE "C" '
+                        'ORDER BY record_id COLLATE "C" LIMIT 257',
+                        (admin.tenant_id, scopes[0]),
+                        "pilot_event_index_tenant_scope_c_idx",
+                    ),
+                ):
+                    plan = "\n".join(row[0] for row in await (await itx._conn.execute(query, params)).fetchall())
+                    assert expected_idx in plan, f"Expected {expected_idx} in plan:\n{plan}"
+        finally:
+            await icu_db.close()
+            os.environ["DATABASE_URL"] = old_url
+            async with await psycopg.AsyncConnection.connect(admin_url, autocommit=True) as admin_conn:
+                await admin_conn.execute(
+                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(icu_db_name))
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -263,11 +385,33 @@ async def test_w3_8_legacy_broadcast_claimed_writer_compatibility_and_check_pres
                 (journal.store.tenant_id, intent_id),
             )
 
-    # 3. Illegal unclaim (broadcast_claimed=false while broadcast_attempts=1) MUST still fail CHECK.
+    # 3. Illegal unclaim (broadcast_claimed=false while broadcast_attempts=1) MUST fail CHECK.
     with pytest.raises(CheckViolation):
         async with db.connection() as conn, conn.transaction():
             await conn.execute(
                 "UPDATE pilot_publications SET broadcast_claimed=false WHERE tenant_id=%s AND intent_id=%s",
+                (journal.store.tenant_id, intent_id),
+            )
+
+    # 3b. Simultaneous reset of BOTH broadcast_claimed=false AND broadcast_attempts=0 MUST fail trigger monotonicity.
+    with pytest.raises(CheckViolation):
+        async with db.connection() as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE pilot_publications SET broadcast_claimed=false, broadcast_attempts=0 "
+                "WHERE tenant_id=%s AND intent_id=%s",
+                (journal.store.tenant_id, intent_id),
+            )
+
+    # 3c. Advancing to 2 attempts succeeds, then decreasing from 2 -> 1 MUST fail trigger monotonicity.
+    async with db.connection() as conn, conn.transaction():
+        await conn.execute(
+            "UPDATE pilot_publications SET broadcast_attempts=2 WHERE tenant_id=%s AND intent_id=%s",
+            (journal.store.tenant_id, intent_id),
+        )
+    with pytest.raises(CheckViolation):
+        async with db.connection() as conn, conn.transaction():
+            await conn.execute(
+                "UPDATE pilot_publications SET broadcast_attempts=1 WHERE tenant_id=%s AND intent_id=%s",
                 (journal.store.tenant_id, intent_id),
             )
 

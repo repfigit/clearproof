@@ -506,7 +506,8 @@ class PilotTransaction:
             raise ValueError("Invalid enrollment inventory page")
         rows = await (
             await self._conn.execute(
-                'SELECT record_id COLLATE "C" FROM pilot_enrollment_index WHERE tenant_id=%s AND scope_digest=%s '
+                'SELECT record_id COLLATE "C" FROM pilot_enrollment_index '
+                'WHERE tenant_id=%s AND scope_digest COLLATE "C" = %s COLLATE "C" '
                 'AND record_id COLLATE "C" > %s COLLATE "C" ORDER BY record_id COLLATE "C" LIMIT %s',
                 (self.tenant_id, scope_digest, after or "", limit),
             )
@@ -533,7 +534,8 @@ class PilotTransaction:
         self._principal.require("evidence:decrypt")
         rows = await (
             await self._conn.execute(
-                'SELECT record_id COLLATE "C" FROM pilot_event_index WHERE tenant_id=%s AND scope_digest=%s '
+                'SELECT record_id COLLATE "C" FROM pilot_event_index '
+                'WHERE tenant_id=%s AND scope_digest COLLATE "C" = %s COLLATE "C" '
                 'ORDER BY record_id COLLATE "C" LIMIT 257',
                 (self.tenant_id, _identifier(scope_digest)),
             )

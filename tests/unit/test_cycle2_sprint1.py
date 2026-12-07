@@ -689,13 +689,15 @@ def test_expanded_readiness_capabilities(tmp_path):
             ),
         ),
     )
+    import hashlib
+
     wasm_file = tmp_path / "pilot_compliance.wasm"
     zkey_file = tmp_path / "pilot_compliance.zkey"
     wasm_file.write_bytes(b"wasm")
     zkey_file.write_bytes(b"zkey")
     manifest = SimpleNamespace(
-        wasm=SimpleNamespace(filename=wasm_file.name, size=4),
-        proving_key=SimpleNamespace(filename=zkey_file.name, size=4),
+        wasm=SimpleNamespace(filename=wasm_file.name, size=4, sha256=hashlib.sha256(b"wasm").hexdigest()),
+        proving_key=SimpleNamespace(filename=zkey_file.name, size=4, sha256=hashlib.sha256(b"zkey").hexdigest()),
     )
     fake_verifier = SimpleNamespace(node=Path(sys.executable), artifacts=SimpleNamespace(manifest=manifest))
     fake_prover = MagicMock(spec=readiness_route.PilotProver)

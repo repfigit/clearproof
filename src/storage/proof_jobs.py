@@ -11,6 +11,7 @@ import asyncio
 import hmac
 import inspect
 import secrets
+import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -26,6 +27,7 @@ from src.storage.pilot_cipher import RecordCipher, RecordIntegrityError
 
 LEASE_SECONDS = 30
 _CLAIM_SCAN_BATCH = 32
+_DEFAULT_CLAIM_SCAN_BUDGET_SECONDS = 3.5
 ERRORS = frozenset(
     {
         "job_expired",
@@ -90,9 +92,17 @@ class ProofJobQueue:
         self._db, self._cipher = db, cipher
 
     @asynccontextmanager
-    async def _transaction(self):
-        async with self._db.connection() as conn, conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
-            yield cur
+    async def _transaction(self, *, conn=None):
+        if conn is not None:
+            async with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
+                yield cur
+        else:
+            async with (
+                self._db.connection() as pooled,
+                pooled.transaction(),
+                pooled.cursor(row_factory=dict_row) as cur,
+            ):
+                yield cur
 
     async def _clock(self, cur):
         await cur.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS now")
@@ -292,6 +302,9 @@ class ProofJobQueue:
         self,
         *,
         can_claim: Callable[[JobSnapshot, Any], Awaitable[bool] | bool] | None = None,
+        after_cursor: tuple[int, int, str] | None = None,
+        scan_budget_seconds: float = _DEFAULT_CLAIM_SCAN_BUDGET_SECONDS,
+        cursor_out: list[tuple[int, int, str]] | None = None,
     ) -> JobClaim | None:
         """Trusted worker operation; serialized global control prevents overclaiming."""
         from src.storage.key_provider import KeyProviderUnavailableError
@@ -299,6 +312,9 @@ class ProofJobQueue:
         deferred_target: tuple[str, str, int, int] | None = None
         deferred_error: KeyProviderUnavailableError | None = None
         cancelled = False
+        scan_deadline = time.monotonic() + scan_budget_seconds
+        if cursor_out is not None:
+            cursor_out.clear()
         try:
             async with self._transaction() as cur:
                 control = await self._control(cur)
@@ -307,7 +323,7 @@ class ProofJobQueue:
                 await cur.execute("SELECT count(*) AS count FROM proof_jobs WHERE status IN ('proving','cancelling')")
                 if (await cur.fetchone())["count"] >= control["max_concurrent"]:
                     return None
-                cursor_key: tuple[int, int, str] | None = None
+                cursor_key: tuple[int, int, str] | None = after_cursor
                 while True:
                     if cursor_key is None:
                         await cur.execute(
@@ -328,6 +344,7 @@ class ProofJobQueue:
                     if not rows:
                         return None
                     for row in rows:
+                        row_cursor = (row["available_at"], row["created_at"], row["job_id"])
                         # Decrypt while holding FOR UPDATE SKIP LOCKED before incrementing attempts:
                         # transient KeyProviderUnavailableError defers this job from the post-failure
                         # DB clock (strictly beyond the worker's 30s max backoff) without burning an
@@ -362,6 +379,10 @@ class ProofJobQueue:
                                 deferred_error = exc
                                 break
                             if not eligible:
+                                if time.monotonic() >= scan_deadline:
+                                    if cursor_out is not None:
+                                        cursor_out.append(row_cursor)
+                                    return None
                                 continue
                         token = secrets.token_hex(32)
                         await cur.execute(
@@ -482,7 +503,15 @@ class ProofJobQueue:
             )
             return "queued"
 
-    async def finish(self, claim: JobClaim, *, result: dict | None = None, error: str | None = None, retryable=False):
+    async def finish(
+        self,
+        claim: JobClaim,
+        *,
+        result: dict | None = None,
+        error: str | None = None,
+        retryable=False,
+        conn=None,
+    ):
         """Call only after owned subprocesses are reaped. A stale lease never writes."""
         if (result is None) == (error is None) or (
             error is not None and (type(error) is not str or error not in ERRORS)
@@ -496,7 +525,7 @@ class ProofJobQueue:
                     raise ValueError("shape")
             except (ValueError, TypeError, RecursionError):
                 raise ProofJobError("invalid_job_result") from None
-        async with self._transaction() as cur:
+        async with self._transaction(conn=conn) as cur:
             await cur.execute(
                 """SELECT * FROM proof_jobs WHERE tenant_id=%s AND job_id=%s AND lease_token=%s
                 AND status IN ('proving','cancelling') FOR UPDATE""",

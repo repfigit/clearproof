@@ -23,6 +23,7 @@ class ProofJobWorker:
     def __init__(self, service: ProofJobService):
         self.service = service
         self.queue = service.queue
+        self._claim_cursor: tuple[int, int, str] | None = None
 
     async def _watch(self, claim):
         while True:
@@ -38,8 +39,18 @@ class ProofJobWorker:
 
     async def run_once(self) -> bool:
         """True means one claim was handled; false means no runnable slot/job."""
+        can_claim = getattr(self.service, "can_claim", None)
+        next_cursor: list[tuple[int, int, str]] = []
         async with asyncio.timeout(5):
-            claim = await self.queue.claim(can_claim=getattr(self.service, "can_claim", None))
+            if can_claim is not None:
+                claim = await self.queue.claim(
+                    can_claim=can_claim,
+                    after_cursor=self._claim_cursor,
+                    cursor_out=next_cursor,
+                )
+            else:
+                claim = await self.queue.claim()
+        self._claim_cursor = next_cursor[0] if next_cursor else None
         if claim is None:
             return False
         work = asyncio.create_task(self._execute(claim))

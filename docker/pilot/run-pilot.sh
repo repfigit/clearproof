@@ -62,13 +62,16 @@ compute_build_fingerprint() {
             printf 'node_version=%s\n' "$("$node_bin" --version)"
             printf 'node_bin=%s\n' "$node_hash"
             local f
-            for f in scripts/test_development_circuits.py package.json package-lock.json pyproject.toml uv.lock node_modules/snarkjs/build/cli.cjs; do
+            for f in scripts/test_development_circuits.py scripts/generate_verifier.mjs package.json package-lock.json pyproject.toml uv.lock node_modules/snarkjs/build/cli.cjs; do
                 if [[ -f "$f" ]]; then
                     sha256sum "$f"
                 fi
             done
             if [[ -d circuits ]]; then
                 LC_ALL=C find circuits -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+            fi
+            if [[ -d node_modules/circomlib/circuits ]]; then
+                LC_ALL=C find node_modules/circomlib/circuits -type f -name '*.circom' -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
             fi
         } | sha256sum
     )

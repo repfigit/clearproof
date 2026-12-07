@@ -34,6 +34,9 @@ def harness(tmp_path):
     (tmp_path / "circuits/pilot_compliance.circom").write_text("pragma circom 2.2.2;\n")
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/test_development_circuits.py").write_text("# stub builder\n")
+    (tmp_path / "scripts/generate_verifier.mjs").write_text("// stub verifier generator\n")
+    (tmp_path / "node_modules/circomlib/circuits").mkdir(parents=True)
+    (tmp_path / "node_modules/circomlib/circuits/poseidon.circom").write_text("pragma circom 2.0.0;\n")
     (tmp_path / "package-lock.json").write_text('{"lockfileVersion": 3}\n')
     (tmp_path / "uv.lock").write_text("version = 1\n")
     calls = tmp_path / "calls.log"
@@ -143,6 +146,20 @@ def test_legacy_empty_complete_or_changed_inputs_invalidates_cached_artifacts(ha
     assert result4.returncode == 0, result4.stdout + result4.stderr
     assert "rotating stale development artifacts" in result4.stdout
     assert calls4[len(calls3)].startswith("scripts/test_development_circuits.py")
+
+    # 5. Changing scripts/generate_verifier.mjs invalidates the cached fingerprint and rebuilds.
+    (tmp_path / "scripts/generate_verifier.mjs").write_text("// updated verifier generator\n")
+    result5, calls5 = run(CIRCOM_VER="2.2.3")
+    assert result5.returncode == 0, result5.stdout + result5.stderr
+    assert "rotating stale development artifacts" in result5.stdout
+    assert calls5[len(calls4)].startswith("scripts/test_development_circuits.py")
+
+    # 6. Changing resolved node_modules/circomlib/circuits source invalidates the cached fingerprint.
+    (tmp_path / "node_modules/circomlib/circuits/poseidon.circom").write_text("pragma circom 2.0.0; // changed\n")
+    result6, calls6 = run(CIRCOM_VER="2.2.3")
+    assert result6.returncode == 0, result6.stdout + result6.stderr
+    assert "rotating stale development artifacts" in result6.stdout
+    assert calls6[len(calls5)].startswith("scripts/test_development_circuits.py")
 
 
 def test_interrupted_build_is_set_aside_not_reused(harness):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import socket
@@ -40,7 +41,7 @@ from src.storage.key_provider import (
     KeyProviderUnavailableError,
     LocalKeyringProvider,
     VaultTransitKeyProvider,
-    kms_request_timeout,
+    kms_request_deadline,
 )
 from src.storage.keyring import KeyRing, KeyVersion
 from src.storage.pilot_cipher import RecordCipher
@@ -122,6 +123,27 @@ async def test_w3_5_can_claim_skips_mismatched_targets_and_propagates_kms_outage
         with pytest.raises(KeyProviderUnavailableError):
             await svc_dyn.can_claim(snap_ok)
 
+    # ProofJobWorker.run_once() passes can_claim, carries rolling _claim_cursor across polls, and resets when exhausted.
+    from src.prover.proof_job_worker import ProofJobWorker
+
+    seen_cursors: list[tuple[int, int, str] | None] = []
+
+    class _RollingQueue:
+        async def claim(self, *, can_claim=None, after_cursor=None, cursor_out=None):
+            assert can_claim == svc_empty.can_claim
+            seen_cursors.append(after_cursor)
+            if after_cursor is None and cursor_out is not None:
+                cursor_out.append((100, 100, "a" * 64))
+            return None
+
+    svc_empty.queue = _RollingQueue()
+    worker = ProofJobWorker(svc_empty)
+    assert await worker.run_once() is False
+    assert worker._claim_cursor == (100, 100, "a" * 64)
+    assert await worker.run_once() is False
+    assert worker._claim_cursor is None
+    assert seen_cursors == [None, (100, 100, "a" * 64)]
+
 
 async def test_w3_5_worker_serve_rejects_verifier_only_runtimes():
     fake_db = MagicMock()
@@ -156,9 +178,13 @@ def test_w3_6_uvicorn_configs_disable_proxy_headers():
     dockerfile = (ROOT / "docker/api/Dockerfile").read_text("utf-8")
     makefile = (ROOT / "Makefile").read_text("utf-8")
     env_example = (ROOT / ".env.example").read_text("utf-8")
+    bench_doc = (ROOT / "docs/benchmarks/2026-10-05-pilot-pairing.md").read_text("utf-8")
+    specs_doc = (ROOT / "specs/specs.md").read_text("utf-8")
     assert '"--no-proxy-headers"' in dockerfile
     assert "--no-proxy-headers" in makefile
     assert "--no-proxy-headers" in env_example
+    assert "--no-proxy-headers" in bench_doc
+    assert '"--no-proxy-headers"' in specs_doc
 
 
 async def test_w3_6_empirical_uvicorn_no_proxy_headers_ignores_loopback_xff(monkeypatch):
@@ -234,8 +260,8 @@ def test_w3_9_runtime_prover_and_bilateral_receiver_readiness_checks(tmp_path):
     wasm.write_bytes(b"wasm")
     zkey.write_bytes(b"zkey")
     manifest = SimpleNamespace(
-        wasm=SimpleNamespace(filename=wasm.name, size=4),
-        proving_key=SimpleNamespace(filename=zkey.name, size=4),
+        wasm=SimpleNamespace(filename=wasm.name, size=4, sha256=hashlib.sha256(b"wasm").hexdigest()),
+        proving_key=SimpleNamespace(filename=zkey.name, size=4, sha256=hashlib.sha256(b"zkey").hexdigest()),
     )
     verifier = SimpleNamespace(node=Path(sys.executable), artifacts=SimpleNamespace(manifest=manifest))
     js_prover = MagicMock(spec=PilotProver)
@@ -269,6 +295,18 @@ def test_w3_9_runtime_prover_and_bilateral_receiver_readiness_checks(tmp_path):
     # runtime/prover with wrong-sized artifact fails closed
     wasm.write_bytes(b"short")
     with pytest.raises(ValueError, match="proving artifact"):
+        readiness_route.check_target(
+            req(pilot_runtimes={t_id: OperatorRuntime(verifier=verifier, prover=js_prover, sanctions=sanctions)}),
+            principal_a,
+            "runtime",
+            "prover",
+            1000,
+        )
+    wasm.write_bytes(b"wasm")
+
+    # runtime/prover with same-size corrupted artifact fails closed on SHA-256 mismatch
+    wasm.write_bytes(b"XXXX")
+    with pytest.raises(ValueError, match="Corrupted proving artifact"):
         readiness_route.check_target(
             req(pilot_runtimes={t_id: OperatorRuntime(verifier=verifier, prover=js_prover, sanctions=sanctions)}),
             principal_a,
@@ -327,7 +365,29 @@ def test_w3_9_runtime_prover_and_bilateral_receiver_readiness_checks(tmp_path):
             req(bilateral_receivers={b["recipient_did"]: static_a}), principal_b, "bilateral", "receiver", 1000
         )
 
-    # 4. transfers_by_digest scoped by tenant
+    # 4. transfers_by_digest scoped by tenant; explicitly empty {} takes precedence over static pair!
+    empty_map_with_static = BilateralReceiverConfig(
+        **base_kwargs, transfers_by_digest={}, transfer=b["transfer"], context=b["context"]
+    )
+    with pytest.raises(ValueError, match="Unavailable bilateral receiver"):
+        readiness_route.check_target(
+            req(bilateral_receivers={b["recipient_did"]: empty_map_with_static}),
+            principal_a,
+            "bilateral",
+            "receiver",
+            1000,
+        )
+
+    non_callable_resolver = BilateralReceiverConfig(**base_kwargs, transfer_resolver="not-callable", tenant_id=t_id)
+    with pytest.raises(ValueError, match="Unavailable bilateral receiver"):
+        readiness_route.check_target(
+            req(bilateral_receivers={b["recipient_did"]: non_callable_resolver}),
+            principal_a,
+            "bilateral",
+            "receiver",
+            1000,
+        )
+
     mapped_a = BilateralReceiverConfig(
         **base_kwargs, transfers_by_digest={b["transfer"].digest: (b["transfer"], b["context"])}
     )
@@ -453,7 +513,8 @@ async def test_w3_10_readiness_runs_vault_off_event_loop_with_bounded_timeout_an
     assert ticks >= 2
     assert len(calls) == 2
     assert all(tid != main_tid for _, _, tid in calls)
-    assert all(timeout == 2.0 for _, timeout, _ in calls)
+    assert all(timeout is not None and 0 < timeout <= 2.0 for _, timeout, _ in calls)
+    assert calls[1][1] < calls[0][1]
 
     # 2. Failed storage_key probe does NOT hammer Vault a second time for kms readiness.
     calls.clear()
@@ -465,23 +526,28 @@ async def test_w3_10_readiness_runs_vault_off_event_loop_with_bounded_timeout_an
     assert resp_fail.json()["checks"]["target_configuration"] is False
     assert len(calls) == 1
 
-    # 3. Timeout bound prevents slow Vault probe from stalling readiness beyond configured limit.
+    # 3. Shared monotonic deadline aborts unwrap_dek immediately if wrap_dek already consumed the budget.
     calls.clear()
     fail_mode["fail"] = False
-    fail_mode["delay"] = 0.2
+    fail_mode["delay"] = 0.08
     monkeypatch.setattr(readiness_route, "READINESS_PROBE_TIMEOUT_SECONDS", 0.05)
     started = time.monotonic()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp_timeout = await client.get("/pilot/readiness/kms/active")
     elapsed = time.monotonic() - started
+    await asyncio.sleep(0.06)
     assert resp_timeout.status_code == 503
     assert resp_timeout.json()["checks"]["storage_key"] is False
     assert resp_timeout.json()["checks"]["target_configuration"] is False
     assert elapsed < 0.35
+    assert len(calls) == 1
 
-    # Context manager helper restores default cleanly.
-    with kms_request_timeout(1.5):
-        pass
+    # Direct expired deadline guard raises immediately with 0 HTTP calls.
+    calls.clear()
+    with kms_request_deadline(time.monotonic() - 0.1):
+        with pytest.raises(KeyProviderUnavailableError, match="deadline exceeded"):
+            provider.wrap_dek(bytes(range(32)), aad=b"probe")
+    assert len(calls) == 0
     assert isinstance(LocalKeyringProvider(ring), KeyProvider)
 
 
@@ -509,7 +575,22 @@ def test_w3_11_sanctions_update_workflow_pins_base_sha_and_artifact_digests():
     assert 'if [ "$CURRENT_MAIN_SHA" != "$BASE_SHA" ]' in script
     assert "sha256sum --check --status" in script
     assert 'git checkout -B "$BRANCH_NAME" "$BASE_SHA"' in script
+    assert "Sanctions-Base-SHA: $BASE_SHA" in script
     assert "REMOTE_MAIN_SHA=$(git ls-remote origin refs/heads/main" in script
+    assert "POST_PUSH_MAIN_SHA=$(git ls-remote origin refs/heads/main" in script
+    assert "--base main" in script
+
+    ci_wf = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text("utf-8"))
+    freshness_step = next(
+        s
+        for s in ci_wf["jobs"]["lint"]["steps"]
+        if s.get("name") == "Enforce sanctions PR base freshness against current main"
+    )
+    assert (
+        freshness_step["if"] == "github.event_name == 'pull_request' && github.head_ref == 'sanctions-update/pending'"
+    )
+    assert "Sanctions-Base-SHA" in freshness_step["run"]
+    assert "sanctions_tree_diff.py --ref origin/main" in freshness_step["run"]
 
 
 # ---------------------------------------------------------------------------
@@ -560,6 +641,33 @@ def test_w3_13_auth_config_validate_for_startup():
 
     # siwe mode passes
     AuthConfig(auth_mode="siwe").validate_for_startup()
+
+    # Padded AUTH_MODE is normalized identically by from_env(), validate_for_startup(), and JWTAuthDependency
+    padded = AuthConfig.from_env({"AUTH_MODE": " API-KEY ", "API_KEY": "secret"})
+    assert padded.auth_mode == "api-key"
+    padded.validate_for_startup()
+
+
+async def test_w3_13_padded_auth_mode_works_consistently_at_startup_and_request(monkeypatch):
+    from fastapi import Depends
+
+    from src.api.middleware.auth import JWTAuthDependency
+
+    monkeypatch.setenv("PII_MASTER_KEY", "a" * 64)
+    monkeypatch.setenv("AUTH_MODE", " api-key ")
+    monkeypatch.setenv("API_KEY", "padded-key")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    app = api_main.create_app()
+
+    @app.get("/_padded_auth_probe")
+    async def probe(claims: dict = Depends(JWTAuthDependency)):
+        return claims
+
+    async with api_main.lifespan(app):
+        assert app.state.auth_config.auth_mode == "api-key"
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://local") as client:
+            ok = await client.get("/_padded_auth_probe", headers={"X-API-Key": "padded-key"})
+            assert ok.status_code == 200
 
 
 async def test_w3_13_lifespan_rejects_bad_auth_mode_or_missing_jwt_key(monkeypatch):

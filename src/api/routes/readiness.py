@@ -2,8 +2,10 @@
 """Bounded, tenant-scoped configuration preflight; no proof or authorization."""
 
 import asyncio
+import hashlib
 import os
 import time
+import weakref
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -25,9 +27,21 @@ from src.services.proof_inspection import CurrentStatementConfiguration
 from src.services.targets import InspectionTarget, ProvingTarget
 from src.services.trust_profile import OperatorRuntime
 from src.storage.database import SCHEMA_VERSION, probe_database_readiness
-from src.storage.key_provider import KeyProvider, kms_request_timeout
+from src.storage.key_provider import KeyProvider, kms_request_deadline
 
 READINESS_PROBE_TIMEOUT_SECONDS = 2.0
+READINESS_MAX_CONCURRENT_PROBES = 4
+_PROBE_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+
+
+def _readiness_probe_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _PROBE_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(READINESS_MAX_CONCURRENT_PROBES)
+        _PROBE_SEMAPHORES[loop] = sem
+    return sem
+
 
 router = APIRouter(
     prefix="/pilot/readiness",
@@ -66,6 +80,9 @@ def _check_prover_runtime(prover) -> None:
         path = javascript.root / artifact.filename
         if not path.is_file() or path.stat().st_size != artifact.size:
             raise ValueError("Unavailable proving artifact")
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != artifact.sha256:
+                raise ValueError("Corrupted proving artifact")
     if isinstance(prover, PilotNativeProver) and (
         not prover.binary.is_absolute() or not prover.binary.is_file() or not os.access(prover.binary, os.X_OK)
     ):
@@ -75,13 +92,8 @@ def _check_prover_runtime(prover) -> None:
 def _receiver_ready_for_tenant(cfg: object, tenant_id: str) -> bool:
     if not isinstance(cfg, BilateralReceiverConfig):
         return False
-    has_context = (
-        callable(cfg.transfer_resolver)
-        or bool(cfg.transfers_by_digest)
-        or (cfg.transfer is not None and cfg.context is not None)
-    )
-    if not has_context:
-        return False
+    # Mirror BilateralReceiverService._resolve_transfer_and_context precedence:
+    # transfer_resolver > transfers_by_digest (even if empty) > (transfer, context).
     bound_tenants: set[str] = set()
     if cfg.tenant_id is not None:
         if cfg.tenant_id != tenant_id:
@@ -91,14 +103,21 @@ def _receiver_ready_for_tenant(cfg: object, tenant_id: str) -> bool:
         if cfg.events.principal.tenant_id != tenant_id:
             return False
         bound_tenants.add(cfg.events.principal.tenant_id)
-    if cfg.transfer is not None:
-        if cfg.transfer.tenant_id != tenant_id:
+    if cfg.transfer_resolver is not None:
+        if not callable(cfg.transfer_resolver):
             return False
-        bound_tenants.add(cfg.transfer.tenant_id)
-    if cfg.transfers_by_digest:
+    elif cfg.transfers_by_digest is not None:
+        if not cfg.transfers_by_digest:
+            return False
         if tenant_id not in {transfer.tenant_id for transfer, _ in cfg.transfers_by_digest.values()}:
             return False
         bound_tenants.add(tenant_id)
+    elif cfg.transfer is not None and cfg.context is not None:
+        if cfg.transfer.tenant_id != tenant_id:
+            return False
+        bound_tenants.add(cfg.transfer.tenant_id)
+    else:
+        return False
     return tenant_id in bound_tenants
 
 
@@ -262,29 +281,34 @@ async def readiness(
         except Exception:
             checks["migration_history"] = False
     tested_key_provider: KeyProvider | None = None
+    sem = _readiness_probe_semaphore()
     try:
         cipher = require_record_cipher(request)
         provider = getattr(cipher, "_key_provider", None)
         tested_key_provider = provider if isinstance(provider, KeyProvider) else None
+        probe_deadline = time.monotonic() + READINESS_PROBE_TIMEOUT_SECONDS
         async with asyncio.timeout(READINESS_PROBE_TIMEOUT_SECONDS):
-            with kms_request_timeout(READINESS_PROBE_TIMEOUT_SECONDS):
-                checks["storage_key"] = await asyncio.to_thread(_probe_storage_key, cipher, principal.tenant_id)
+            async with sem:
+                with kms_request_deadline(probe_deadline):
+                    checks["storage_key"] = await asyncio.to_thread(_probe_storage_key, cipher, principal.tenant_id)
     except Exception:
         checks["storage_key"] = False
     now = int(time.time())
     try:
+        target_deadline = time.monotonic() + READINESS_PROBE_TIMEOUT_SECONDS
         async with asyncio.timeout(READINESS_PROBE_TIMEOUT_SECONDS):
-            with kms_request_timeout(READINESS_PROBE_TIMEOUT_SECONDS):
-                await asyncio.to_thread(
-                    check_target,
-                    request,
-                    principal,
-                    capability,
-                    target_id,
-                    now,
-                    tested_key_provider=tested_key_provider,
-                    storage_key_ok=checks["storage_key"],
-                )
+            async with sem:
+                with kms_request_deadline(target_deadline):
+                    await asyncio.to_thread(
+                        check_target,
+                        request,
+                        principal,
+                        capability,
+                        target_id,
+                        now,
+                        tested_key_provider=tested_key_provider,
+                        storage_key_ok=checks["storage_key"],
+                    )
         checks["target_configuration"] = True
     except Exception:
         checks["target_configuration"] = False

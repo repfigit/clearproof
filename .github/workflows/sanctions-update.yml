@@ -154,15 +154,23 @@ jobs:
           git checkout -B "$BRANCH_NAME" "$BASE_SHA"
           # Both reviewed trees live on main; -f is required because artifacts/ is ignored.
           git add -f artifacts/sanctions_tree.json artifacts/pilot_sanctions_tree.json
-          git commit -m "chore: update sanctions address list and pilot tree (automated daily refresh)"
+          git commit \
+            -m "chore: update sanctions address list and pilot tree (automated daily refresh)" \
+            -m "Sanctions-Base-SHA: $BASE_SHA"
           REMOTE_MAIN_SHA=$(git ls-remote origin refs/heads/main | awk '{print $1}')
           if [ "$REMOTE_MAIN_SHA" != "$BASE_SHA" ]; then
             echo "error: origin/main moved from $BASE_SHA to $REMOTE_MAIN_SHA before push; aborting publish" >&2
             exit 1
           fi
           git push --force origin "$BRANCH_NAME"
+          POST_PUSH_MAIN_SHA=$(git ls-remote origin refs/heads/main | awk '{print $1}')
+          if [ "$POST_PUSH_MAIN_SHA" != "$BASE_SHA" ]; then
+            echo "error: origin/main moved from $BASE_SHA to $POST_PUSH_MAIN_SHA during push; re-run workflow against current main" >&2
+            exit 1
+          fi
           BODY="Automated sanctions tree rebuild from OFAC/EU feeds on $(date +%Y-%m-%d). Please review address count changes before merging.
 
+          **Base commit:** \`$BASE_SHA\`
           **Feed address list (artifacts/sanctions_tree.json):** changed: $FEED_CHANGED; addresses $PREV_ADDRESS_COUNT -> $NEW_ADDRESS_COUNT
           **Pilot tree (artifacts/pilot_sanctions_tree.json):** root changed: $PILOT_CHANGED; leaves $PILOT_PREV_LEAF_COUNT -> $PILOT_NEW_LEAF_COUNT
 
@@ -181,7 +189,7 @@ jobs:
           if [ -n "$OPEN_PR" ]; then
             GH_OUT=$(gh pr edit "$OPEN_PR" --body "$BODY" 2>&1)
           else
-            GH_OUT=$(gh pr create --head "$BRANCH_NAME" --title "chore: sanctions tree update" --body "$BODY" 2>&1)
+            GH_OUT=$(gh pr create --base main --head "$BRANCH_NAME" --title "chore: sanctions tree update" --body "$BODY" 2>&1)
           fi
           GH_STATUS=$?
           set -e

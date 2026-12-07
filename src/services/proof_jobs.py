@@ -130,7 +130,7 @@ class ProofJobService:
         # target replacement must not publish a proof for the previous statement.
         target = await self.resolve_target(job.principal, body.target_id, digest=body.configuration_digest)
         service = self.preparation(job.principal, target)
-        async with service.current_result(body.credential_id, list(result.public_signals), now=int(time.time())):
+        async with service.current_result(body.credential_id, list(result.public_signals), now=int(time.time())) as tx:
             return await self.queue.finish(
                 claim,
                 result={
@@ -138,6 +138,7 @@ class ProofJobService:
                     "public_signals": list(result.public_signals),
                     "assurance": target.prover.verifier.artifacts.manifest.assurance,
                 },
+                conn=tx._conn,
             )
 
     async def read(self, principal: Principal, job_id: str):

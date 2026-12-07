@@ -35,7 +35,7 @@ class ProofPreparationService(ProofInspectionService):
             )
             if tuple(signals) != expected:
                 raise RootTrustError("Generated result differs from current statement")
-            yield
+            yield tx
 
     async def prepare_witness(
         self, credential_id: str, *, secret: str, sanctions_tree: PilotSanctionsTree, now: int

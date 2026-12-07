@@ -90,7 +90,7 @@ class AuthConfig:
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> AuthConfig:
         source = os.environ if env is None else env
         return cls(
-            auth_mode=source.get("AUTH_MODE", "api-key"),
+            auth_mode=source.get("AUTH_MODE", "api-key").strip().lower(),
             api_key=source.get("API_KEY", ""),
             jwt_public_key=source.get("JWT_PUBLIC_KEY"),
             jwt_public_keys=_parse_jwt_public_keys(source.get("JWT_PUBLIC_KEYS")),

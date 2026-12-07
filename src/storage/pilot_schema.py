@@ -321,6 +321,11 @@ BEGIN
            AND OLD.broadcast_attempts = 0 AND NEW.broadcast_attempts = 0 THEN
             NEW.broadcast_attempts := 1;
         END IF;
+        IF NEW.broadcast_attempts < OLD.broadcast_attempts
+           OR (OLD.broadcast_claimed AND NOT NEW.broadcast_claimed) THEN
+            RAISE EXCEPTION 'pilot_publications broadcast attempts cannot decrease or be unclaimed'
+                USING ERRCODE = 'check_violation';
+        END IF;
     END IF;
     RETURN NEW;
 END;

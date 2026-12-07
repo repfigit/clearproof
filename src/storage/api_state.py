@@ -241,6 +241,7 @@ class PostgresRateLimitStore:
                         ORDER BY window_expires_at ASC
                         LIMIT %(limit)s
                     )
+                      AND window_expires_at <= clock_timestamp()
                     """,
                     {"bucket_namespace": bucket_namespace, "limit": limit},
                 )
@@ -255,6 +256,7 @@ class PostgresRateLimitStore:
                         ORDER BY window_expires_at ASC
                         LIMIT %(limit)s
                     )
+                      AND window_expires_at <= clock_timestamp()
                     """,
                     {"limit": limit},
                 )
