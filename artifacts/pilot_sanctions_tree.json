@@ -2,22 +2,21 @@
   "schema_version": "clearproof-pilot-sanctions-tree-v1",
   "profile": "pilot-raw-address-sanctions-v1",
   "depth": 20,
-  "root": "15370579339588672497776806386800258936331009737066275925865158335940850536509",
-  "source_digest": "61ac547ad997787039a16ddc31869c483ba7094c7a9bdb842e7cfc130ddebd47",
+  "root": "634272102334850629723810220537177803434873471248590923534535218303846066698",
+  "source_digest": "e67f231b99d74537ed77640d044082eec042fc03d31486589a80b574540f8e20",
   "leaf_domain_tag": 301,
   "ordering": "ascending-uint160-address-key",
   "sentinels": [
     "0",
     "1461501637330902918203684832716283019655932542976"
   ],
-  "address_count": 143,
-  "leaf_count": 145,
+  "address_count": 142,
+  "leaf_count": 144,
   "sorted_addresses": [
     "0x002471b8a185f9980708d0eaec5b289714f56f8d",
     "0x0330070fd38ec3bb94f58fa55d40368271e9e54a",
     "0x038989cbb1710c72b9920dc4fa529158f463e72c",
     "0x04dba1194ee10112fe6c3207c0687def0e78bacf",
-    "0x07f19720a857f834696350e8484600f000000000",
     "0x08723392ed15743cc38513c4925f5e6be5c17243",
     "0x08b2efdcdb8822efe5ad0eae55517cf5dc544251",
     "0x0931ca4d13bb4ba75d9b7132ab690265d749a5e7",
@@ -160,26 +159,26 @@
   "proof_profile": "pilot-transfer-v3",
   "ens_resolution": "never",
   "build": {
-    "script_version": "1.0.0",
-    "script_sha256": "f283e474d356ae79151de9643fa33a1d292e301008a0c215b485155ff532e9c5",
-    "built_at": "2026-11-25T06:14:50.174342+00:00"
+    "script_version": "1.2.0",
+    "script_sha256": "6469e7851cd9126d6425cfdc8be4b7dc3f57eeb3aebf1b6519d2c583315d6d31",
+    "built_at": "2026-12-12T06:14:24.036963+00:00"
   },
   "input": {
-    "kind": "legacy-sanctions-tree",
+    "kind": "sanctions-address-list",
     "path": "artifacts/sanctions_tree.json",
-    "sha256": "f68ff9a93c5f254bbf11e0b185d577a4179566f6db67bd6b943103d8695b9e2e",
-    "legacy_root": "6164042097526369458841454629659639909990859824621226210135686322573779860983",
-    "legacy_build_script_version": "1.2.0",
-    "fetch_timestamp": "2026-11-25T06:14:32.541730+00:00",
+    "sha256": "70f5ca3afcc3448227220d18c4cc9ecf7110ff903fbfb8ea7e124092dbdb60cc",
+    "address_list_digest": "045e76ce4d5d526ef365b14859a90d199f03f727641379f46f1922e6ef53fdb8",
+    "feed_build_script_version": "2.0.0",
+    "fetch_timestamp": "2026-12-12T06:14:06.365785+00:00",
     "sources": {
       "ofac_sdn_xml": {
         "source": "https://www.treasury.gov/ofac/downloads/sdn.xml",
         "fetched": true,
         "error": null,
         "status_code": 200,
-        "content_length": 29657739,
-        "sha256": "6ffb23f8c0b92518f15317010ec1d41a96bda876760690e5c76da8f38221e0a9",
-        "last_modified": "Mon, 23 Nov 2026 17:32:51 GMT",
+        "content_length": 29686636,
+        "sha256": "741826d2ddc3ec608c71eaa76b39031020dfd82808036b88aaff607ade464682",
+        "last_modified": "Thu, 10 Dec 2026 15:01:55 GMT",
         "addresses_found": 127
       },
       "ofac_consolidated_xml": {
@@ -189,7 +188,7 @@
         "status_code": 200,
         "content_length": 4580958,
         "sha256": "599771b4fb7363f5f0be0009372bbe23f2e3d39a361ad7d624564656c9c407a0",
-        "last_modified": "Mon, 23 Nov 2026 17:32:53 GMT",
+        "last_modified": "Thu, 10 Dec 2026 15:01:58 GMT",
         "addresses_found": 0
       },
       "eu_sanctions_xml": {
@@ -197,9 +196,9 @@
         "fetched": true,
         "error": null,
         "status_code": 200,
-        "content_length": 26066969,
-        "sha256": "3eea03e34a447659af3196440a1b5303da7884d41a01f834c38cbec0dee0bf14",
-        "last_modified": "Fri, 20 Nov 2026 16:00:12 GMT",
+        "content_length": 26569309,
+        "sha256": "535dc79f649c22c939b4e8248bdbf5bacd12da3c220af627bba43a66b72449b4",
+        "last_modified": "Thu, 10 Dec 2026 15:00:14 GMT",
         "addresses_found": 2
       }
     }

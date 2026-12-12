@@ -5,7 +5,6 @@
     "0x0330070fd38ec3bb94f58fa55d40368271e9e54a",
     "0x038989cbb1710c72b9920dc4fa529158f463e72c",
     "0x04dba1194ee10112fe6c3207c0687def0e78bacf",
-    "0x07f19720a857f834696350e8484600f000000000",
     "0x08723392ed15743cc38513c4925f5e6be5c17243",
     "0x08b2efdcdb8822efe5ad0eae55517cf5dc544251",
     "0x0931ca4d13bb4ba75d9b7132ab690265d749a5e7",
@@ -145,27 +144,27 @@
     "0xfda1ec4a6178d4916b001a065422d31ebe5f62ff",
     "0xfec8a60023265364d066a1212fde3930f6ae8da7"
   ],
-  "address_count": 143,
-  "address_list_digest": "173d5a079d89fed99e1abb617bbd076943f425d9f0827288dd2a0c9791363dca",
+  "address_count": 142,
+  "address_list_digest": "045e76ce4d5d526ef365b14859a90d199f03f727641379f46f1922e6ef53fdb8",
   "source_manifest": {
     "build_script_version": "2.0.0",
-    "build_script_hash": "8a1b21978dda589ae554eb31e33a71fddd4a751ccb22b0fc95a7f9d7d7df80b9",
+    "build_script_hash": "bb96ade37c6c8e1f9b91287c85c96be5cc6dc5231cfc4f6bd465d4070cba575c",
     "normalization_spec": {
       "method": "lowercase_hex_0x_prefix_40chars",
       "ens_resolution": "never",
       "sort_order": "lexicographic_on_normalized_hex",
       "dedup": "case_insensitive_after_normalization"
     },
-    "fetch_timestamp": "2026-11-25T06:14:32.541730+00:00",
+    "fetch_timestamp": "2026-12-12T06:14:06.365785+00:00",
     "sources": {
       "ofac_sdn_xml": {
         "source": "https://www.treasury.gov/ofac/downloads/sdn.xml",
         "fetched": true,
         "error": null,
         "status_code": 200,
-        "content_length": 29657739,
-        "sha256": "6ffb23f8c0b92518f15317010ec1d41a96bda876760690e5c76da8f38221e0a9",
-        "last_modified": "Mon, 23 Nov 2026 17:32:51 GMT",
+        "content_length": 29686636,
+        "sha256": "741826d2ddc3ec608c71eaa76b39031020dfd82808036b88aaff607ade464682",
+        "last_modified": "Thu, 10 Dec 2026 15:01:55 GMT",
         "addresses_found": 127
       },
       "ofac_consolidated_xml": {
@@ -175,7 +174,7 @@
         "status_code": 200,
         "content_length": 4580958,
         "sha256": "599771b4fb7363f5f0be0009372bbe23f2e3d39a361ad7d624564656c9c407a0",
-        "last_modified": "Mon, 23 Nov 2026 17:32:53 GMT",
+        "last_modified": "Thu, 10 Dec 2026 15:01:58 GMT",
         "addresses_found": 0
       },
       "eu_sanctions_xml": {
@@ -183,9 +182,9 @@
         "fetched": true,
         "error": null,
         "status_code": 200,
-        "content_length": 26066969,
-        "sha256": "3eea03e34a447659af3196440a1b5303da7884d41a01f834c38cbec0dee0bf14",
-        "last_modified": "Fri, 20 Nov 2026 16:00:12 GMT",
+        "content_length": 26569309,
+        "sha256": "535dc79f649c22c939b4e8248bdbf5bacd12da3c220af627bba43a66b72449b4",
+        "last_modified": "Thu, 10 Dec 2026 15:00:14 GMT",
         "addresses_found": 2
       }
     },
@@ -195,10 +194,6 @@
       "ofac_consolidated_xml": 0,
       "eu_sanctions_xml": 2
     },
-    "total_unique_addresses": 143,
-    "converted_from": {
-      "note": "Re-encoded from the retired legacy Poseidon-tree artifact; same feed fetch, same addresses.",
-      "legacy_build_script_version": "1.2.0"
-    }
+    "total_unique_addresses": 142
   }
 }
