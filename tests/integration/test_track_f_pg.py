@@ -438,13 +438,12 @@ async def test_w3_7_c_collation_indexes_exist_and_inventory_checks_succeed(db):
 
         # Verify planner uses COLLATE "C" indexes on a REAL non-C (ICU en-US) PostgreSQL database!
         import uuid
-        from urllib.parse import urlparse, urlunparse
 
         import psycopg
         from psycopg import sql
 
-        parsed = urlparse(os.environ["DATABASE_URL"])
-        admin_url = urlunparse(parsed._replace(path="/postgres"))
+        # Preserve socket paths and connection options, including hostless PostgreSQL URIs.
+        admin_url = psycopg.conninfo.make_conninfo(os.environ["DATABASE_URL"], dbname="postgres")
         icu_db_name = f"clearproof_icu_{uuid.uuid4().hex[:12]}"
         async with await psycopg.AsyncConnection.connect(admin_url, autocommit=True) as admin_conn:
             await admin_conn.execute(
@@ -452,7 +451,7 @@ async def test_w3_7_c_collation_indexes_exist_and_inventory_checks_succeed(db):
                     sql.Identifier(icu_db_name)
                 )
             )
-        icu_url = urlunparse(parsed._replace(path=f"/{icu_db_name}"))
+        icu_url = psycopg.conninfo.make_conninfo(admin_url, dbname=icu_db_name)
         old_url = os.environ["DATABASE_URL"]
         os.environ["DATABASE_URL"] = icu_url
         icu_db = Database(pool_min=1, pool_max=2)

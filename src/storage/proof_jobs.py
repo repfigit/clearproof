@@ -112,8 +112,8 @@ class ProofJobQueue:
         await cur.execute("SELECT * FROM proof_job_control WHERE singleton FOR UPDATE")
         return await cur.fetchone()
 
-    def _open(self, row, prefix):
-        return self._cipher.open(
+    async def _open(self, row, prefix):
+        return await self._cipher.aopen(
             row["tenant_id"],
             "proof-job-" + prefix,
             row["job_id"],
@@ -126,8 +126,8 @@ class ProofJobQueue:
             },
         )
 
-    def _snapshot(self, row):
-        value = self._open(row, "request")
+    async def _snapshot(self, row, *, expected_expiry: int | None = None):
+        value = await self._open(row, "request")
         try:
             principal = Principal.model_validate_json(canonical_bytes(value["principal"]))
             if principal.tenant_id != row["tenant_id"] or principal.actor_id != row["actor_id"]:
@@ -137,7 +137,9 @@ class ProofJobQueue:
                 raise ValueError("shape")
         except (KeyError, ValueError, TypeError):
             raise RecordIntegrityError("Stored job scope is inconsistent") from None
-        result = self._open(row, "result") if row["result_ciphertext"] is not None else None
+        if expected_expiry is not None and value["expiry_limit"] != expected_expiry:
+            raise ProofJobError("job_idempotency_conflict")
+        result = await self._open(row, "result") if row["result_ciphertext"] is not None else None
         return JobSnapshot(
             row["job_id"],
             row["status"],
@@ -208,10 +210,8 @@ class ProofJobQueue:
             if previous:
                 if previous["actor_id"] != principal.actor_id:
                     raise ProofJobError("job_idempotency_conflict")
-                snapshot = self._snapshot(previous)
-                if self._open(previous, "request")["expiry_limit"] != expires_at or not hmac.compare_digest(
-                    canonical_bytes(snapshot.request), encoded
-                ):
+                snapshot = await self._snapshot(previous, expected_expiry=expires_at)
+                if not hmac.compare_digest(canonical_bytes(snapshot.request), encoded):
                     raise ProofJobError("job_idempotency_conflict")
                 return snapshot
             if expires_at <= now:
@@ -222,7 +222,7 @@ class ProofJobQueue:
             expires_at = min(expiry_limit, now + 300)
             await self._admit(cur, control, principal.tenant_id)
             job = secrets.token_hex(32)
-            seal = self._cipher.seal(
+            seal = await self._cipher.aseal(
                 principal.tenant_id,
                 "proof-job-request",
                 job,
@@ -250,7 +250,7 @@ class ProofJobQueue:
                     seal["ciphertext"],
                 ),
             )
-            return self._snapshot(await cur.fetchone())
+            return await self._snapshot(await cur.fetchone())
 
     async def read(self, principal: Principal, job_id: str) -> JobSnapshot:
         authorize(principal)
@@ -266,7 +266,7 @@ class ProofJobQueue:
             if row is None:
                 raise ProofJobError("job_not_found")
             try:
-                return self._snapshot(row)
+                return await self._snapshot(row)
             except RecordIntegrityError:
                 if row["status"] != "failed" or row["last_error"] != "stored_input_rejected":
                     raise
@@ -362,7 +362,7 @@ class ProofJobQueue:
                         # DB clock (strictly beyond the worker's 30s max backoff) without burning an
                         # attempt, while permanent RecordIntegrityError quarantines the job.
                         try:
-                            snapshot = self._snapshot(row)
+                            snapshot = await self._snapshot(row)
                         except KeyProviderUnavailableError as exc:
                             deferred_target = (
                                 row["tenant_id"],
@@ -598,7 +598,7 @@ class ProofJobQueue:
                 status, error = "failed", "job_expired"
             elif result is not None:
                 status = "completed"
-                seal = self._cipher.seal(row["tenant_id"], "proof-job-result", row["job_id"], 1, result)
+                seal = await self._cipher.aseal(row["tenant_id"], "proof-job-result", row["job_id"], 1, result)
                 # Re-sample clock after potentially slow KMS wrap_dek; final lease and job
                 # expiry are enforced atomically inside the UPDATE below via clock_timestamp().
                 now = await self._clock(cur)

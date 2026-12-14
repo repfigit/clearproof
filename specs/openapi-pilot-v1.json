@@ -372,6 +372,3383 @@
         "title": "PilotCredential",
         "type": "object"
       },
+      "Private_ActivationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "activation": {
+            "$ref": "#/components/schemas/Private_PolicyActivationRequest"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "activation",
+          "idempotency_key"
+        ],
+        "title": "ActivationBody",
+        "type": "object"
+      },
+      "Private_ApprovalBody": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "review": {
+            "$ref": "#/components/schemas/Private_PolicyReviewRequest"
+          }
+        },
+        "required": [
+          "review",
+          "idempotency_key"
+        ],
+        "title": "ApprovalBody",
+        "type": "object"
+      },
+      "Private_AssetDefinition": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "maxLength": 100,
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "decimals": {
+            "maximum": 18,
+            "minimum": 0,
+            "title": "Decimals",
+            "type": "integer"
+          },
+          "symbol": {
+            "maxLength": 16,
+            "pattern": "^[A-Z0-9]{1,16}$",
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "symbol",
+          "decimals"
+        ],
+        "title": "AssetDefinition",
+        "type": "object"
+      },
+      "Private_AuthorizationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "fact_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Fact Ids",
+            "type": "array"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "proof_json": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Proof Json",
+            "type": "string"
+          },
+          "public_signals": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 8,
+            "title": "Public Signals",
+            "type": "array"
+          },
+          "target_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id",
+          "credential_id",
+          "proof_json",
+          "public_signals",
+          "fact_ids",
+          "idempotency_key"
+        ],
+        "title": "AuthorizationBody",
+        "type": "object"
+      },
+      "Private_BilateralProbeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "recipient_did": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Recipient Did",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recipient_did"
+        ],
+        "title": "BilateralProbeRequest",
+        "type": "object"
+      },
+      "Private_BilateralSendRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "delivery_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Delivery Id",
+            "type": "string"
+          },
+          "receipt_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "recipient_did": {
+            "maxLength": 512,
+            "title": "Recipient Did",
+            "type": "string"
+          },
+          "source_sequence": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Source Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "delivery_id",
+          "source_sequence",
+          "recipient_did"
+        ],
+        "title": "BilateralSendRequest",
+        "type": "object"
+      },
+      "Private_CreateApiKeyRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires At"
+          },
+          "issuer_dids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Issuer Dids",
+            "type": "array"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Label",
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "enum": [
+                "credential:issue",
+                "credential:revoke",
+                "proof:generate",
+                "proof:inspect",
+                "proof:consume",
+                "evidence:read",
+                "evidence:decrypt",
+                "evidence:export",
+                "events:ingest",
+                "facts:ingest",
+                "observations:write",
+                "usage:read",
+                "policy:read",
+                "policy:approve",
+                "policy:activate",
+                "tenant:admin"
+              ],
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Roles",
+            "type": "array"
+          }
+        },
+        "required": [
+          "actor_id",
+          "roles"
+        ],
+        "title": "CreateApiKeyRequest",
+        "type": "object"
+      },
+      "Private_CreateTransferSessionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "context": {
+            "$ref": "#/components/schemas/Private_VerificationContext"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "information_approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Private_SignedInformationApproval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "issuance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Private_SignedRootSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "issuers": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Private_SignedRootSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "pii_base64": {
+            "anyOf": [
+              {
+                "maxLength": 43692,
+                "minLength": 4,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pii Base64"
+          },
+          "profile_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "profile_revision": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Revision"
+          },
+          "recipient_key_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recipient Key Id"
+          },
+          "root_pins": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Private_CurrentRootPins"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "sanctions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Private_SignedRootSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "session_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "transfer": {
+            "$ref": "#/components/schemas/Private_Transfer"
+          },
+          "valuation_approval": {
+            "$ref": "#/components/schemas/Private_SignedValuationApproval"
+          }
+        },
+        "required": [
+          "session_id",
+          "profile_id",
+          "transfer",
+          "context",
+          "valuation_approval",
+          "idempotency_key"
+        ],
+        "title": "CreateTransferSessionRequest",
+        "type": "object"
+      },
+      "Private_CurrentRootPins": {
+        "additionalProperties": false,
+        "description": "Operator/current-state configuration. Never accept these pins from a proof request.",
+        "properties": {
+          "chain_id": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Chain Id",
+            "type": "integer"
+          },
+          "issuance_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Issuance Digest",
+            "type": "string"
+          },
+          "issuer_did": {
+            "maxLength": 512,
+            "title": "Issuer Did",
+            "type": "string"
+          },
+          "issuer_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Issuer Digest",
+            "type": "string"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "sanctions_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sanctions Digest",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "chain_id",
+          "registry_address",
+          "issuer_did",
+          "issuance_digest",
+          "issuer_digest",
+          "sanctions_digest"
+        ],
+        "title": "CurrentRootPins",
+        "type": "object"
+      },
+      "Private_CustodyWebhookPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "event_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Occurred At",
+            "type": "integer"
+          },
+          "provider": {
+            "enum": [
+              "bitgo",
+              "anchorage",
+              "coinbase-prime",
+              "custom"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "provider_transfer_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Provider Transfer Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "clearproof-custody-webhook-v1",
+            "default": "clearproof-custody-webhook-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "sequence": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "status": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "event_id",
+          "provider_transfer_id",
+          "asset_id",
+          "sequence",
+          "status",
+          "occurred_at"
+        ],
+        "title": "CustodyWebhookPayload",
+        "type": "object"
+      },
+      "Private_EnrollmentBackfillRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After"
+          },
+          "limit": {
+            "default": 64,
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "EnrollmentBackfillRequest",
+        "type": "object"
+      },
+      "Private_EnrollmentPageRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After"
+          },
+          "issuer_did": {
+            "maxLength": 512,
+            "title": "Issuer Did",
+            "type": "string"
+          },
+          "limit": {
+            "default": 64,
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "issuer_did"
+        ],
+        "title": "EnrollmentPageRequest",
+        "type": "object"
+      },
+      "Private_EvaluationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "fact_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Fact Ids",
+            "type": "array"
+          },
+          "proof_json": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Proof Json",
+            "type": "string"
+          },
+          "public_signals": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 8,
+            "title": "Public Signals",
+            "type": "array"
+          },
+          "target_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id",
+          "credential_id",
+          "proof_json",
+          "public_signals",
+          "fact_ids"
+        ],
+        "title": "EvaluationBody",
+        "type": "object"
+      },
+      "Private_EvidenceExportBody": {
+        "additionalProperties": false,
+        "properties": {
+          "receipt_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Receipt Id",
+            "type": "string"
+          },
+          "reviewer_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Reviewer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "receipt_id",
+          "reviewer_id"
+        ],
+        "title": "EvidenceExportBody",
+        "type": "object"
+      },
+      "Private_FactAuthority": {
+        "additionalProperties": false,
+        "properties": {
+          "chain_id": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Chain Id",
+            "type": "integer"
+          },
+          "compromised_at": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compromised At"
+          },
+          "max_lifetime_seconds": {
+            "maximum": 86400,
+            "minimum": 1,
+            "title": "Max Lifetime Seconds",
+            "type": "integer"
+          },
+          "max_observation_age_seconds": {
+            "maximum": 86400,
+            "minimum": 1,
+            "title": "Max Observation Age Seconds",
+            "type": "integer"
+          },
+          "not_after": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not After",
+            "type": "integer"
+          },
+          "not_before": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not Before",
+            "type": "integer"
+          },
+          "predicates": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Predicates",
+            "type": "array"
+          },
+          "public_key": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Public Key",
+            "type": "string"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "source_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "tenant_id",
+          "chain_id",
+          "registry_address",
+          "source_ids",
+          "predicates",
+          "not_before",
+          "not_after",
+          "max_lifetime_seconds",
+          "max_observation_age_seconds"
+        ],
+        "title": "FactAuthority",
+        "type": "object"
+      },
+      "Private_GenerationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "holder_secret": {
+            "maxLength": 77,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,76})$",
+            "title": "Holder Secret",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "target_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id",
+          "credential_id",
+          "holder_secret",
+          "idempotency_key"
+        ],
+        "title": "GenerationBody",
+        "type": "object"
+      },
+      "Private_InformationApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "context_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Context Digest",
+            "type": "string"
+          },
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "expires_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "information_schema": {
+            "const": "clearproof-transfer-information-v1",
+            "default": "clearproof-transfer-information-v1",
+            "title": "Information Schema",
+            "type": "string"
+          },
+          "key_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "payload_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Payload Digest",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "clearproof-information-approval-v1",
+            "default": "clearproof-information-approval-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "signed_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Signed At",
+            "type": "integer"
+          },
+          "source_evidence_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Evidence Digest",
+            "type": "string"
+          },
+          "source_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "transfer_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Transfer Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "transfer_digest",
+          "context_digest",
+          "credential_id",
+          "payload_digest",
+          "source_id",
+          "source_evidence_digest",
+          "signed_at",
+          "expires_at",
+          "key_id"
+        ],
+        "title": "InformationApproval",
+        "type": "object"
+      },
+      "Private_InformationAuthority": {
+        "additionalProperties": false,
+        "properties": {
+          "chain_id": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Chain Id",
+            "type": "integer"
+          },
+          "compromised_at": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compromised At"
+          },
+          "max_lifetime_seconds": {
+            "maximum": 86400,
+            "minimum": 1,
+            "title": "Max Lifetime Seconds",
+            "type": "integer"
+          },
+          "not_after": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not After",
+            "type": "integer"
+          },
+          "not_before": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not Before",
+            "type": "integer"
+          },
+          "public_key": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Public Key",
+            "type": "string"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "source_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "tenant_id",
+          "chain_id",
+          "registry_address",
+          "source_ids",
+          "not_before",
+          "not_after",
+          "max_lifetime_seconds"
+        ],
+        "title": "InformationAuthority",
+        "type": "object"
+      },
+      "Private_InspectionBody": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "proof_json": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Proof Json",
+            "type": "string"
+          },
+          "public_signals": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 8,
+            "title": "Public Signals",
+            "type": "array"
+          },
+          "target_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id",
+          "credential_id",
+          "proof_json",
+          "public_signals"
+        ],
+        "title": "InspectionBody",
+        "type": "object"
+      },
+      "Private_ObservationBody": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Credential Id",
+            "type": "string"
+          },
+          "fact_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Fact Ids",
+            "type": "array"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "proof_json": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Proof Json",
+            "type": "string"
+          },
+          "public_signals": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "minItems": 8,
+            "title": "Public Signals",
+            "type": "array"
+          },
+          "target_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id",
+          "credential_id",
+          "proof_json",
+          "public_signals",
+          "fact_ids",
+          "idempotency_key"
+        ],
+        "title": "ObservationBody",
+        "type": "object"
+      },
+      "Private_ObservationCase": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline_outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ALLOW",
+                  "REVIEW",
+                  "DENY",
+                  "INDETERMINATE"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Baseline Outcome"
+          },
+          "case_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "observation_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Id"
+          }
+        },
+        "required": [
+          "case_id",
+          "observation_id"
+        ],
+        "title": "ObservationCase",
+        "type": "object"
+      },
+      "Private_ObservationCohort": {
+        "additionalProperties": false,
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/Private_ObservationCase"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Cases",
+            "type": "array"
+          },
+          "cohort_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Cohort Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cohort_id",
+          "cases"
+        ],
+        "title": "ObservationCohort",
+        "type": "object"
+      },
+      "Private_ObservationPageRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After"
+          },
+          "limit": {
+            "default": 32,
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "ObservationPageRequest",
+        "type": "object"
+      },
+      "Private_ObservationReadBody": {
+        "additionalProperties": false,
+        "properties": {
+          "observation_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Observation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "observation_id"
+        ],
+        "title": "ObservationReadBody",
+        "type": "object"
+      },
+      "Private_OperatorRootAttestation": {
+        "additionalProperties": false,
+        "description": "One operator's Ed25519 signature over a root snapshot.\n\n``signed_at`` is not covered by the signature. Verifiers treat it as informational only\nand never use it for authority-validity or freshness decisions.",
+        "properties": {
+          "key_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "signature": {
+            "maxLength": 128,
+            "minLength": 128,
+            "pattern": "^[0-9a-f]{128}$",
+            "title": "Signature",
+            "type": "string"
+          },
+          "signed_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Signed At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key_id",
+          "signature",
+          "signed_at"
+        ],
+        "title": "OperatorRootAttestation",
+        "type": "object"
+      },
+      "Private_Participant": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "vasp",
+              "self_hosted"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "vasp_did": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vasp Did"
+          },
+          "wallet": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Wallet",
+            "type": "string"
+          }
+        },
+        "required": [
+          "wallet",
+          "kind",
+          "vasp_did"
+        ],
+        "title": "Participant",
+        "type": "object"
+      },
+      "Private_PilotPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_registry_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Asset Registry Digest",
+            "type": "string"
+          },
+          "chain_id": {
+            "maxLength": 39,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,38})$",
+            "title": "Chain Id",
+            "type": "string"
+          },
+          "effective_from": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Effective From",
+            "type": "integer"
+          },
+          "effective_until": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Effective Until",
+            "type": "integer"
+          },
+          "jurisdiction": {
+            "maxLength": 2,
+            "minLength": 2,
+            "pattern": "^[A-Z]{2}$",
+            "title": "Jurisdiction",
+            "type": "string"
+          },
+          "policy_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Policy Id",
+            "type": "string"
+          },
+          "previous_digest": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Digest"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "rules": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Private_PolicyRule"
+            },
+            "maxItems": 64,
+            "title": "Rules",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": "clearproof-pilot-policy-v1",
+            "default": "clearproof-pilot-policy-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/Private_PolicySource"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Sources",
+            "type": "array"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "tier_thresholds_usd_cents": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "maxLength": 39,
+                "minLength": 1,
+                "pattern": "^(0|[1-9][0-9]{0,38})$",
+                "type": "string"
+              },
+              {
+                "maxLength": 39,
+                "minLength": 1,
+                "pattern": "^(0|[1-9][0-9]{0,38})$",
+                "type": "string"
+              },
+              {
+                "maxLength": 39,
+                "minLength": 1,
+                "pattern": "^(0|[1-9][0-9]{0,38})$",
+                "type": "string"
+              }
+            ],
+            "title": "Tier Thresholds Usd Cents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policy_id",
+          "revision",
+          "tenant_id",
+          "chain_id",
+          "registry_address",
+          "jurisdiction",
+          "asset_registry_digest",
+          "effective_from",
+          "effective_until",
+          "tier_thresholds_usd_cents",
+          "sources"
+        ],
+        "title": "PilotPolicy",
+        "type": "object"
+      },
+      "Private_PolicyActivationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision"
+          },
+          "policy_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy_digest"
+        ],
+        "title": "PolicyActivationRequest",
+        "type": "object"
+      },
+      "Private_PolicyCase": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "context": {
+            "$ref": "#/components/schemas/Private_VerificationContext"
+          },
+          "evaluated_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Evaluated At",
+            "type": "integer"
+          },
+          "facts": {
+            "$ref": "#/components/schemas/Private_PolicyFacts"
+          },
+          "transfer": {
+            "$ref": "#/components/schemas/Private_Transfer"
+          }
+        },
+        "required": [
+          "case_id",
+          "transfer",
+          "context",
+          "facts",
+          "evaluated_at"
+        ],
+        "title": "PolicyCase",
+        "type": "object"
+      },
+      "Private_PolicyDiffRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/Private_PilotPolicy"
+          },
+          "before": {
+            "$ref": "#/components/schemas/Private_PilotPolicy"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/Private_PolicyCase"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Cases",
+            "type": "array"
+          }
+        },
+        "required": [
+          "before",
+          "after",
+          "cases"
+        ],
+        "title": "PolicyDiffRequest",
+        "type": "object"
+      },
+      "Private_PolicyFact": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Evidence Digest",
+            "type": "string"
+          },
+          "expires_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "observed_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Observed At",
+            "type": "integer"
+          },
+          "predicate": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Predicate",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "predicate",
+          "value",
+          "observed_at",
+          "expires_at",
+          "evidence_digest"
+        ],
+        "title": "PolicyFact",
+        "type": "object"
+      },
+      "Private_PolicyFacts": {
+        "additionalProperties": false,
+        "properties": {
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/Private_PolicyFact"
+            },
+            "maxItems": 64,
+            "title": "Facts",
+            "type": "array"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "transfer_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Transfer Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "transfer_digest",
+          "facts"
+        ],
+        "title": "PolicyFacts",
+        "type": "object"
+      },
+      "Private_PolicyReviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/Private_ReviewedCase"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Cases",
+            "type": "array"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/Private_PilotPolicy"
+          }
+        },
+        "required": [
+          "policy",
+          "cases"
+        ],
+        "title": "PolicyReviewRequest",
+        "type": "object"
+      },
+      "Private_PolicyRule": {
+        "additionalProperties": false,
+        "properties": {
+          "effect": {
+            "enum": [
+              "ALLOW",
+              "REVIEW",
+              "DENY"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "operator": {
+            "enum": [
+              "is_true",
+              "is_false",
+              "at_least",
+              "below"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "predicate": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Predicate",
+            "type": "string"
+          },
+          "rule_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "source_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "threshold_usd_cents": {
+            "anyOf": [
+              {
+                "maxLength": 39,
+                "minLength": 1,
+                "pattern": "^(0|[1-9][0-9]{0,38})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Threshold Usd Cents"
+          }
+        },
+        "required": [
+          "rule_id",
+          "predicate",
+          "operator",
+          "effect",
+          "source_ids"
+        ],
+        "title": "PolicyRule",
+        "type": "object"
+      },
+      "Private_PolicySource": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Evidence Digest",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "synthetic",
+              "reviewed-reference"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reference": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Reference",
+            "type": "string"
+          },
+          "reviewed_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Reviewed At",
+            "type": "integer"
+          },
+          "source_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "valid_until": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Valid Until",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source_id",
+          "kind",
+          "reference",
+          "evidence_digest",
+          "reviewed_at",
+          "valid_until"
+        ],
+        "title": "PolicySource",
+        "type": "object"
+      },
+      "Private_QueueRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After"
+          },
+          "limit": {
+            "default": 8,
+            "maximum": 16,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "minimum_age_seconds": {
+            "default": 0,
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Minimum Age Seconds",
+            "type": "integer"
+          }
+        },
+        "title": "QueueRequest",
+        "type": "object"
+      },
+      "Private_QuorumAttestedRoot": {
+        "additionalProperties": false,
+        "properties": {
+          "attestations": {
+            "items": {
+              "$ref": "#/components/schemas/Private_OperatorRootAttestation"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Attestations",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": "clearproof-root-quorum-v1",
+            "default": "clearproof-root-quorum-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/Private_RootSnapshot"
+          }
+        },
+        "required": [
+          "snapshot",
+          "attestations"
+        ],
+        "title": "QuorumAttestedRoot",
+        "type": "object"
+      },
+      "Private_QuorumClearHaltBody": {
+        "additionalProperties": false,
+        "properties": {
+          "issuer_did": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issuer Did"
+          },
+          "kind": {
+            "enum": [
+              "issuance-root",
+              "issuer-root",
+              "sanctions-root"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "default": "admin_cleared",
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[\\x20-\\x7e]{1,256}$",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "QuorumClearHaltBody",
+        "type": "object"
+      },
+      "Private_QuorumPublishRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/Private_QuorumAttestedRoot"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Candidates",
+            "type": "array"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidates",
+          "idempotency_key"
+        ],
+        "title": "QuorumPublishRequest",
+        "type": "object"
+      },
+      "Private_RecipientAuthority": {
+        "additionalProperties": false,
+        "properties": {
+          "chain_id": {
+            "exclusiveMaximum": 18446744073709551616,
+            "minimum": 1,
+            "title": "Chain Id",
+            "type": "integer"
+          },
+          "not_after": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not After",
+            "type": "integer"
+          },
+          "not_before": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not Before",
+            "type": "integer"
+          },
+          "public_key": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Public Key",
+            "type": "string"
+          },
+          "recipient_did": {
+            "maxLength": 512,
+            "title": "Recipient Did",
+            "type": "string"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "chain_id",
+          "registry_address",
+          "recipient_did",
+          "public_key",
+          "not_before",
+          "not_after"
+        ],
+        "title": "RecipientAuthority",
+        "type": "object"
+      },
+      "Private_ReviewedCase": {
+        "additionalProperties": false,
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/Private_PolicyCase"
+          },
+          "expected": {
+            "enum": [
+              "ALLOW",
+              "REVIEW",
+              "DENY",
+              "INDETERMINATE"
+            ],
+            "title": "Expected",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case",
+          "expected"
+        ],
+        "title": "ReviewedCase",
+        "type": "object"
+      },
+      "Private_RootAuthority": {
+        "additionalProperties": false,
+        "description": "Pinned verification key and scope, supplied outside untrusted evidence.",
+        "properties": {
+          "chain_id": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Chain Id",
+            "type": "integer"
+          },
+          "compromised_at": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compromised At"
+          },
+          "issuer_dids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Issuer Dids",
+            "type": "array"
+          },
+          "kinds": {
+            "items": {
+              "enum": [
+                "issuance-root",
+                "issuer-root",
+                "sanctions-root"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Kinds",
+            "type": "array"
+          },
+          "not_after": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not After",
+            "type": "integer"
+          },
+          "not_before": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not Before",
+            "type": "integer"
+          },
+          "public_key": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Public Key",
+            "type": "string"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "tenant_id",
+          "chain_id",
+          "registry_address",
+          "kinds",
+          "not_before",
+          "not_after"
+        ],
+        "title": "RootAuthority",
+        "type": "object"
+      },
+      "Private_RootSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "chain_id": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Chain Id",
+            "type": "integer"
+          },
+          "expires_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "issued_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Issued At",
+            "type": "integer"
+          },
+          "issuer_did": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issuer Did"
+          },
+          "key_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "issuance-root",
+              "issuer-root",
+              "sanctions-root"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "previous_digest": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Previous Digest"
+          },
+          "proof_profile": {
+            "const": "clearproof-credential-v1",
+            "default": "clearproof-credential-v1",
+            "title": "Proof Profile",
+            "type": "string"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "root": {
+            "maxLength": 77,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,76})$",
+            "title": "Root",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "clearproof-root-snapshot-v1",
+            "default": "clearproof-root-snapshot-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Digest",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "tree_depth": {
+            "maximum": 32,
+            "minimum": 1,
+            "title": "Tree Depth",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "chain_id",
+          "registry_address",
+          "kind",
+          "root",
+          "tree_depth",
+          "source_digest",
+          "revision",
+          "issued_at",
+          "expires_at",
+          "key_id"
+        ],
+        "title": "RootSnapshot",
+        "type": "object"
+      },
+      "Private_RotateApiKeyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires At"
+          }
+        },
+        "title": "RotateApiKeyBody",
+        "type": "object"
+      },
+      "Private_SanctionsRescreenRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_revoke": {
+            "default": false,
+            "title": "Auto Revoke",
+            "type": "boolean"
+          },
+          "idempotency_key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740990,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Start at zero, then use next_page.",
+            "title": "Page"
+          },
+          "reason_code": {
+            "default": "sanctions-rescreen-hit",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Reason Code",
+            "type": "string"
+          },
+          "sanctions_addresses": {
+            "items": {
+              "maxLength": 42,
+              "minLength": 42,
+              "pattern": "^0x[0-9a-f]{40}$",
+              "type": "string"
+            },
+            "maxItems": 4096,
+            "minItems": 1,
+            "title": "Sanctions Addresses",
+            "type": "array"
+          },
+          "sanctions_root": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sanctions Root"
+          }
+        },
+        "required": [
+          "sanctions_addresses",
+          "idempotency_key"
+        ],
+        "title": "SanctionsRescreenRequest",
+        "type": "object"
+      },
+      "Private_SignedBilateralRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "key_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "profile": {
+            "const": "clearproof-trp-pilot-v3",
+            "default": "clearproof-trp-pilot-v3",
+            "title": "Profile",
+            "type": "string"
+          },
+          "recipient_did": {
+            "maxLength": 512,
+            "title": "Recipient Did",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "clearproof-trp-pilot-request-v3",
+            "default": "clearproof-trp-pilot-request-v3",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "sender_did": {
+            "maxLength": 512,
+            "title": "Sender Did",
+            "type": "string"
+          },
+          "sent_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Sent At",
+            "type": "integer"
+          },
+          "signature": {
+            "maxLength": 128,
+            "minLength": 128,
+            "pattern": "^[0-9a-f]{128}$",
+            "title": "Signature",
+            "type": "string"
+          },
+          "trp_version": {
+            "const": "3.1.0",
+            "default": "3.1.0",
+            "title": "Trp Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "sender_did",
+          "recipient_did",
+          "sent_at",
+          "key_id",
+          "payload",
+          "signature"
+        ],
+        "title": "SignedBilateralRequest",
+        "type": "object"
+      },
+      "Private_SignedInformationApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/Private_InformationApproval"
+          },
+          "signature": {
+            "maxLength": 128,
+            "minLength": 128,
+            "pattern": "^[0-9a-f]{128}$",
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval",
+          "signature"
+        ],
+        "title": "SignedInformationApproval",
+        "type": "object"
+      },
+      "Private_SignedRootSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "signature": {
+            "maxLength": 128,
+            "minLength": 128,
+            "pattern": "^[0-9a-f]{128}$",
+            "title": "Signature",
+            "type": "string"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/Private_RootSnapshot"
+          }
+        },
+        "required": [
+          "snapshot",
+          "signature"
+        ],
+        "title": "SignedRootSnapshot",
+        "type": "object"
+      },
+      "Private_SignedValuationApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/Private_ValuationApproval"
+          },
+          "signature": {
+            "maxLength": 128,
+            "minLength": 128,
+            "pattern": "^[0-9a-f]{128}$",
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "approval",
+          "signature"
+        ],
+        "title": "SignedValuationApproval",
+        "type": "object"
+      },
+      "Private_SourceEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "block_hash": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Block Hash"
+          },
+          "block_number": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Block Number"
+          },
+          "dimension": {
+            "enum": [
+              "compliance",
+              "proof",
+              "counterparty",
+              "custody",
+              "chain",
+              "evidence"
+            ],
+            "title": "Dimension",
+            "type": "string"
+          },
+          "evidence_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Evidence Digest",
+            "type": "string"
+          },
+          "occurred_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Occurred At",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "clearproof-transfer-event-v1",
+            "default": "clearproof-transfer-event-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Private_TransferScope"
+          },
+          "source_event_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Source Event Id",
+            "type": "string"
+          },
+          "source_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_sequence": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Source Sequence",
+            "type": "integer"
+          },
+          "state": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "source_id",
+          "source_event_id",
+          "source_sequence",
+          "dimension",
+          "state",
+          "occurred_at",
+          "evidence_digest"
+        ],
+        "title": "SourceEvent",
+        "type": "object"
+      },
+      "Private_StoredPolicyComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "after_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "After Digest",
+            "type": "string"
+          },
+          "before_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Before Digest",
+            "type": "string"
+          },
+          "case_digests": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Case Digests",
+            "type": "array"
+          }
+        },
+        "required": [
+          "before_digest",
+          "after_digest",
+          "case_digests"
+        ],
+        "title": "StoredPolicyComparison",
+        "type": "object"
+      },
+      "Private_SupervisorExportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "max_entries": {
+            "default": 1000,
+            "maximum": 5000,
+            "minimum": 1,
+            "title": "Max Entries",
+            "type": "integer"
+          }
+        },
+        "title": "SupervisorExportRequest",
+        "type": "object"
+      },
+      "Private_TenantTrustProfile": {
+        "additionalProperties": false,
+        "description": "Durable per-tenant trust anchors persisted encrypted in PostgreSQL.",
+        "properties": {
+          "assets": {
+            "items": {
+              "$ref": "#/components/schemas/Private_AssetDefinition"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Assets",
+            "type": "array"
+          },
+          "current_policy_digests": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 64,
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Current Policy Digests",
+            "type": "array"
+          },
+          "fact_authorities": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Private_FactAuthority"
+            },
+            "maxItems": 64,
+            "title": "Fact Authorities",
+            "type": "array"
+          },
+          "information_authorities": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Private_InformationAuthority"
+            },
+            "maxItems": 64,
+            "title": "Information Authorities",
+            "type": "array"
+          },
+          "issuance": {
+            "$ref": "#/components/schemas/Private_SignedRootSnapshot"
+          },
+          "issuers": {
+            "$ref": "#/components/schemas/Private_SignedRootSnapshot"
+          },
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/Private_PilotPolicy"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Policies",
+            "type": "array"
+          },
+          "profile_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "recipient_authorities": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Private_RecipientAuthority"
+            },
+            "maxItems": 64,
+            "title": "Recipient Authorities",
+            "type": "array"
+          },
+          "root_authorities": {
+            "items": {
+              "$ref": "#/components/schemas/Private_RootAuthority"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Root Authorities",
+            "type": "array"
+          },
+          "root_pins": {
+            "$ref": "#/components/schemas/Private_CurrentRootPins"
+          },
+          "sanctions": {
+            "$ref": "#/components/schemas/Private_SignedRootSnapshot"
+          },
+          "schema_version": {
+            "const": "clearproof-trust-profile-v1",
+            "default": "clearproof-trust-profile-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "valuation_authorities": {
+            "items": {
+              "$ref": "#/components/schemas/Private_ValuationAuthority"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Valuation Authorities",
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile_id",
+          "tenant_id",
+          "assets",
+          "policies",
+          "current_policy_digests",
+          "valuation_authorities",
+          "root_authorities",
+          "root_pins",
+          "issuance",
+          "issuers",
+          "sanctions"
+        ],
+        "title": "TenantTrustProfile",
+        "type": "object"
+      },
+      "Private_Transfer": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_base_units": {
+            "maxLength": 39,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,38})$",
+            "title": "Amount Base Units",
+            "type": "string"
+          },
+          "asset_id": {
+            "maxLength": 100,
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "asset_registry_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Asset Registry Digest",
+            "type": "string"
+          },
+          "beneficiary": {
+            "$ref": "#/components/schemas/Private_Participant"
+          },
+          "created_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Created At",
+            "type": "integer"
+          },
+          "expires_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "jurisdiction": {
+            "maxLength": 2,
+            "minLength": 2,
+            "pattern": "^[A-Z]{2}$",
+            "title": "Jurisdiction",
+            "type": "string"
+          },
+          "nonce": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Nonce",
+            "type": "string"
+          },
+          "originator": {
+            "$ref": "#/components/schemas/Private_Participant"
+          },
+          "policy_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "clearproof-transfer-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "transfer_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Transfer Id",
+            "type": "string"
+          },
+          "usd_cents": {
+            "maxLength": 39,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,38})$",
+            "title": "Usd Cents",
+            "type": "string"
+          },
+          "valuation": {
+            "$ref": "#/components/schemas/Private_Valuation"
+          }
+        },
+        "required": [
+          "schema_version",
+          "tenant_id",
+          "transfer_id",
+          "nonce",
+          "originator",
+          "beneficiary",
+          "asset_id",
+          "asset_registry_digest",
+          "amount_base_units",
+          "valuation",
+          "usd_cents",
+          "jurisdiction",
+          "policy_digest",
+          "created_at",
+          "expires_at"
+        ],
+        "title": "Transfer",
+        "type": "object"
+      },
+      "Private_TransferConsumptionBackfillRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 64,
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After"
+          },
+          "limit": {
+            "default": 64,
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "TransferConsumptionBackfillRequest",
+        "type": "object"
+      },
+      "Private_TransferScope": {
+        "additionalProperties": false,
+        "properties": {
+          "chain_id": {
+            "maxLength": 39,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,38})$",
+            "title": "Chain Id",
+            "type": "string"
+          },
+          "registry_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Registry Address",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "transfer_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Transfer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "transfer_id",
+          "chain_id",
+          "registry_address"
+        ],
+        "title": "TransferScope",
+        "type": "object"
+      },
+      "Private_TransferSessionReadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "TransferSessionReadRequest",
+        "type": "object"
+      },
+      "Private_TrustProfileReadRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "profile_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Revision"
+          }
+        },
+        "required": [
+          "profile_id"
+        ],
+        "title": "TrustProfileReadRequest",
+        "type": "object"
+      },
+      "Private_TrustProfileUpsertRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/Private_TenantTrustProfile"
+          }
+        },
+        "required": [
+          "profile"
+        ],
+        "title": "TrustProfileUpsertRequest",
+        "type": "object"
+      },
+      "Private_Valuation": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "maxLength": 100,
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "currency": {
+            "const": "USD",
+            "title": "Currency",
+            "type": "string"
+          },
+          "denominator": {
+            "maxLength": 39,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,38})$",
+            "title": "Denominator",
+            "type": "string"
+          },
+          "expires_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "numerator": {
+            "maxLength": 39,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,38})$",
+            "title": "Numerator",
+            "type": "string"
+          },
+          "observed_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Observed At",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "clearproof-valuation-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_evidence_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Source Evidence Digest",
+            "type": "string"
+          },
+          "source_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "asset_id",
+          "currency",
+          "numerator",
+          "denominator",
+          "observed_at",
+          "expires_at",
+          "source_id",
+          "source_evidence_digest"
+        ],
+        "title": "Valuation",
+        "type": "object"
+      },
+      "Private_ValuationApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_registry_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Asset Registry Digest",
+            "type": "string"
+          },
+          "key_id": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Key Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "clearproof-valuation-approval-v1",
+            "default": "clearproof-valuation-approval-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "signed_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Signed At",
+            "type": "integer"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "valuation": {
+            "$ref": "#/components/schemas/Private_Valuation"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "asset_registry_digest",
+          "valuation",
+          "signed_at",
+          "key_id"
+        ],
+        "title": "ValuationApproval",
+        "type": "object"
+      },
+      "Private_ValuationAuthority": {
+        "additionalProperties": false,
+        "description": "Operator-configured source, catalog, asset and tenant scope for one key.",
+        "properties": {
+          "asset_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Asset Ids",
+            "type": "array"
+          },
+          "asset_registry_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Asset Registry Digest",
+            "type": "string"
+          },
+          "compromised_at": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compromised At"
+          },
+          "max_observation_age_seconds": {
+            "maximum": 86400,
+            "minimum": 1,
+            "title": "Max Observation Age Seconds",
+            "type": "integer"
+          },
+          "max_quote_lifetime_seconds": {
+            "maximum": 86400,
+            "minimum": 1,
+            "title": "Max Quote Lifetime Seconds",
+            "type": "integer"
+          },
+          "not_after": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not After",
+            "type": "integer"
+          },
+          "not_before": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Not Before",
+            "type": "integer"
+          },
+          "public_key": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Public Key",
+            "type": "string"
+          },
+          "source_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "public_key",
+          "tenant_id",
+          "asset_registry_digest",
+          "asset_ids",
+          "source_ids",
+          "not_before",
+          "not_after",
+          "max_quote_lifetime_seconds",
+          "max_observation_age_seconds"
+        ],
+        "title": "ValuationAuthority",
+        "type": "object"
+      },
+      "Private_VerificationContext": {
+        "additionalProperties": false,
+        "description": "Expected values supplied by the verifier, never copied from an untrusted proof.",
+        "properties": {
+          "artifact_manifest_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Artifact Manifest Digest",
+            "type": "string"
+          },
+          "deployment_address": {
+            "maxLength": 42,
+            "minLength": 42,
+            "pattern": "^0x[0-9a-f]{40}$",
+            "title": "Deployment Address",
+            "type": "string"
+          },
+          "deployment_chain_id": {
+            "maxLength": 39,
+            "minLength": 1,
+            "pattern": "^(0|[1-9][0-9]{0,38})$",
+            "title": "Deployment Chain Id",
+            "type": "string"
+          },
+          "evaluated_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Evaluated At",
+            "type": "integer"
+          },
+          "issuance_snapshot_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Issuance Snapshot Digest",
+            "type": "string"
+          },
+          "issuer_snapshot_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Issuer Snapshot Digest",
+            "type": "string"
+          },
+          "max_transfer_age_seconds": {
+            "maximum": 86400,
+            "minimum": 0,
+            "title": "Max Transfer Age Seconds",
+            "type": "integer"
+          },
+          "policy_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Policy Digest",
+            "type": "string"
+          },
+          "proof_profile": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Proof Profile",
+            "type": "string"
+          },
+          "revocation_snapshot_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revocation Snapshot Digest",
+            "type": "string"
+          },
+          "sanctions_snapshot_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sanctions Snapshot Digest",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "clearproof-verification-context-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "transfer_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Transfer Digest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "tenant_id",
+          "transfer_digest",
+          "deployment_chain_id",
+          "deployment_address",
+          "policy_digest",
+          "artifact_manifest_digest",
+          "proof_profile",
+          "sanctions_snapshot_digest",
+          "issuer_snapshot_digest",
+          "issuance_snapshot_digest",
+          "revocation_snapshot_digest",
+          "evaluated_at",
+          "max_transfer_age_seconds"
+        ],
+        "title": "VerificationContext",
+        "type": "object"
+      },
+      "Private_WormAuditAppendRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "event_type": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Event Type",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "occurred_at": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Occurred At",
+            "type": "integer"
+          },
+          "transfer_ref": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_.:-]{0,127}$",
+            "title": "Transfer Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_type",
+          "transfer_ref",
+          "occurred_at"
+        ],
+        "title": "WormAuditAppendRequest",
+        "type": "object"
+      },
       "ReadinessChecks": {
         "additionalProperties": false,
         "properties": {
@@ -472,6 +3849,303 @@
           "checks"
         ],
         "title": "ReadinessReport",
+        "type": "object"
+      },
+      "RescreenCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "hit_credential_count": {
+            "title": "Hit Credential Count",
+            "type": "integer"
+          },
+          "hit_session_count": {
+            "title": "Hit Session Count",
+            "type": "integer"
+          },
+          "revoked_credential_count": {
+            "title": "Revoked Credential Count",
+            "type": "integer"
+          },
+          "scanned_credentials": {
+            "title": "Scanned Credentials",
+            "type": "integer"
+          },
+          "scanned_sessions": {
+            "title": "Scanned Sessions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scanned_credentials",
+          "scanned_sessions",
+          "hit_credential_count",
+          "hit_session_count",
+          "revoked_credential_count"
+        ],
+        "title": "RescreenCounts",
+        "type": "object"
+      },
+      "RescreenPage": {
+        "additionalProperties": false,
+        "description": "Per-page hits and cumulative counts. Only completed establishes full inventory coverage.",
+        "properties": {
+          "action_required": {
+            "title": "Action Required",
+            "type": "boolean"
+          },
+          "credential_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Cursor"
+          },
+          "hit_credential_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Hit Credential Ids",
+            "type": "array"
+          },
+          "hit_session_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Hit Session Ids",
+            "type": "array"
+          },
+          "next_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Page"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "rescreened_at": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Rescreened At",
+            "type": "integer"
+          },
+          "revoked_credential_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Revoked Credential Ids",
+            "type": "array"
+          },
+          "sanctions_list_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sanctions List Digest",
+            "type": "string"
+          },
+          "sanctions_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sanctions Root"
+          },
+          "scanned_credentials": {
+            "title": "Scanned Credentials",
+            "type": "integer"
+          },
+          "scanned_sessions": {
+            "title": "Scanned Sessions",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "clearproof-sanctions-rescreen-page-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "session_cursor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Cursor"
+          },
+          "status": {
+            "enum": [
+              "in_progress",
+              "completed",
+              "restart_required"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/RescreenCounts"
+          },
+          "visited": {
+            "title": "Visited",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "rescreened_at",
+          "sanctions_root",
+          "sanctions_list_digest",
+          "scanned_credentials",
+          "scanned_sessions",
+          "hit_credential_ids",
+          "revoked_credential_ids",
+          "hit_session_ids",
+          "action_required",
+          "schema_version",
+          "page",
+          "next_page",
+          "status",
+          "credential_cursor",
+          "session_cursor",
+          "visited",
+          "totals"
+        ],
+        "title": "RescreenPage",
+        "type": "object"
+      },
+      "RescreenReport": {
+        "additionalProperties": false,
+        "properties": {
+          "action_required": {
+            "title": "Action Required",
+            "type": "boolean"
+          },
+          "hit_credential_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Hit Credential Ids",
+            "type": "array"
+          },
+          "hit_session_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Hit Session Ids",
+            "type": "array"
+          },
+          "rescreened_at": {
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Rescreened At",
+            "type": "integer"
+          },
+          "revoked_credential_ids": {
+            "items": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Revoked Credential Ids",
+            "type": "array"
+          },
+          "sanctions_list_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sanctions List Digest",
+            "type": "string"
+          },
+          "sanctions_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sanctions Root"
+          },
+          "scanned_credentials": {
+            "title": "Scanned Credentials",
+            "type": "integer"
+          },
+          "scanned_sessions": {
+            "title": "Scanned Sessions",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "clearproof-sanctions-rescreen-v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "rescreened_at",
+          "sanctions_root",
+          "sanctions_list_digest",
+          "scanned_credentials",
+          "scanned_sessions",
+          "hit_credential_ids",
+          "revoked_credential_ids",
+          "hit_session_ids",
+          "action_required",
+          "schema_version"
+        ],
+        "title": "RescreenReport",
         "type": "object"
       },
       "RevocationRequest": {
@@ -822,6 +4496,18 @@
       },
       "post": {
         "operationId": "create_api_key_pilot_admin_api_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_CreateApiKeyRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 4096 bytes.",
+          "required": true,
+          "x-max-body-bytes": 4096
+        },
         "responses": {
           "201": {
             "content": {
@@ -830,6 +4516,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Create a durable tenant-scoped API key (secret returned once)",
@@ -898,6 +4593,18 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_RotateApiKeyBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": false,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "201": {
             "content": {
@@ -906,6 +4613,12 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
           },
           "422": {
             "content": {
@@ -927,6 +4640,18 @@
     "/pilot/audit/append": {
       "post": {
         "operationId": "append_audit_pilot_audit_append_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_WormAuditAppendRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 16384 bytes.",
+          "required": true,
+          "x-max-body-bytes": 16384
+        },
         "responses": {
           "201": {
             "content": {
@@ -935,6 +4660,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Append a hash-chained encrypted entry to the tenant WORM audit log",
@@ -946,6 +4680,18 @@
     "/pilot/audit/export": {
       "post": {
         "operationId": "export_audit_pilot_audit_export_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_SupervisorExportRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": false,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "200": {
             "content": {
@@ -954,6 +4700,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Export a signed, SAR-redacted FATF supervision evidence pack",
@@ -984,6 +4739,18 @@
     "/pilot/bilateral/probe": {
       "post": {
         "operationId": "probe_bilateral_pilot_bilateral_probe_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_BilateralProbeRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 2048 bytes.",
+          "required": true,
+          "x-max-body-bytes": 2048
+        },
         "responses": {
           "200": {
             "content": {
@@ -992,6 +4759,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Probe counterparty TRP-v3 peer trust and optional .well-known HPKE continuity",
@@ -1003,6 +4779,18 @@
     "/pilot/bilateral/receive": {
       "post": {
         "operationId": "receive_bilateral_pilot_bilateral_receive_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_SignedBilateralRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 131072 bytes.",
+          "required": true,
+          "x-max-body-bytes": 131072
+        },
         "responses": {
           "200": {
             "content": {
@@ -1011,6 +4799,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Receive and verify a signed peer-to-peer HTTP TRP-v3 bilateral transfer evidence message",
@@ -1022,6 +4819,18 @@
     "/pilot/bilateral/send": {
       "post": {
         "operationId": "send_bilateral_pilot_bilateral_send_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_BilateralSendRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 4096 bytes.",
+          "required": true,
+          "x-max-body-bytes": 4096
+        },
         "responses": {
           "200": {
             "content": {
@@ -1030,6 +4839,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Deliver an authorized pilot-transfer-v3 receipt and HPKE envelope to a counterparty over HTTP TRP-v3",
@@ -1041,6 +4859,18 @@
     "/pilot/credential/backfill": {
       "post": {
         "operationId": "backfill_enrollment_inventory_pilot_credential_backfill_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_EnrollmentBackfillRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "200": {
             "content": {
@@ -1051,6 +4881,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Validate and index one retained enrollment page",
@@ -1101,6 +4940,18 @@
     "/pilot/credential/list": {
       "post": {
         "operationId": "list_enrollment_pilot_credential_list_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_EnrollmentPageRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "200": {
             "content": {
@@ -1111,6 +4962,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Discover scoped enrolled credentials with bounded live pagination",
@@ -1173,8 +5033,36 @@
               "title": "Integration Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "x-clearproof-signature",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-clearproof-timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_CustodyWebhookPayload"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 65536 bytes.",
+          "required": true,
+          "x-max-body-bytes": 65536
+        },
         "responses": {
           "200": {
             "content": {
@@ -1183,6 +5071,12 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
           },
           "422": {
             "content": {
@@ -1204,6 +5098,18 @@
     "/pilot/events/ingest": {
       "post": {
         "operationId": "ingest_event_pilot_events_ingest_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_SourceEvent"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 65536 bytes.",
+          "required": true,
+          "x-max-body-bytes": 65536
+        },
         "responses": {
           "200": {
             "content": {
@@ -1212,6 +5118,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Retain an observation from an authorized internal source actor",
@@ -1223,6 +5138,18 @@
     "/pilot/events/investigate": {
       "post": {
         "operationId": "investigate_events_pilot_events_investigate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_TransferScope"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 4096 bytes.",
+          "required": true,
+          "x-max-body-bytes": 4096
+        },
         "responses": {
           "200": {
             "content": {
@@ -1231,6 +5158,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Replay retained observations without moving funds or consuming authorization",
@@ -1242,6 +5178,18 @@
     "/pilot/events/queue": {
       "post": {
         "operationId": "investigation_queue_pilot_events_queue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_QueueRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 4096 bytes.",
+          "required": true,
+          "x-max-body-bytes": 4096
+        },
         "responses": {
           "200": {
             "content": {
@@ -1250,6 +5198,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Page through tenant investigations with aged unresolved findings",
@@ -1261,6 +5218,18 @@
     "/pilot/evidence/export": {
       "post": {
         "operationId": "export_evidence_bundle_pilot_evidence_export_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_EvidenceExportBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 2048 bytes.",
+          "required": true,
+          "x-max-body-bytes": 2048
+        },
         "responses": {
           "200": {
             "content": {
@@ -1269,6 +5238,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Export an HPKE-encrypted authorization evidence bundle for an approved offline reviewer",
@@ -1289,8 +5267,92 @@
               "title": "Integration Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "fireblocks-webhook-signature",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "createdAt": {
+                    "description": "Unix time in milliseconds",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "properties": {
+                      "assetId": {
+                        "type": "string"
+                      },
+                      "externalTxId": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "operation": {
+                        "const": "TRANSFER"
+                      },
+                      "status": {
+                        "enum": [
+                          "SUBMITTED",
+                          "BROADCASTING",
+                          "CONFIRMING",
+                          "COMPLETED",
+                          "FAILED",
+                          "CANCELLED"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "externalTxId",
+                      "assetId",
+                      "operation",
+                      "status"
+                    ],
+                    "type": "object"
+                  },
+                  "eventType": {
+                    "enum": [
+                      "transaction.created",
+                      "transaction.status.updated"
+                    ]
+                  },
+                  "id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "resourceId": {
+                    "type": "string"
+                  },
+                  "workspaceId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "eventType",
+                  "workspaceId",
+                  "createdAt",
+                  "data"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 65536 bytes.",
+          "required": true,
+          "x-max-body-bytes": 65536
+        },
         "responses": {
           "200": {
             "content": {
@@ -1299,6 +5361,12 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
           },
           "422": {
             "content": {
@@ -1320,6 +5388,18 @@
     "/pilot/policy/activate": {
       "post": {
         "operationId": "activate_policy_pilot_policy_activate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_ActivationBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1048576 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1048576
+        },
         "responses": {
           "200": {
             "content": {
@@ -1328,6 +5408,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Activate a previously reviewed and approved policy for its scope",
@@ -1339,6 +5428,18 @@
     "/pilot/policy/approve": {
       "post": {
         "operationId": "approve_policy_pilot_policy_approve_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_ApprovalBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1048576 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1048576
+        },
         "responses": {
           "200": {
             "content": {
@@ -1347,6 +5448,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Retain reviewed policy and expected cases without activating it",
@@ -1358,6 +5468,18 @@
     "/pilot/policy/diff": {
       "post": {
         "operationId": "policy_diff_pilot_policy_diff_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_PolicyDiffRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1048576 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1048576
+        },
         "responses": {
           "200": {
             "content": {
@@ -1366,6 +5488,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Compare policy versions against tenant-provided evidence snapshots",
@@ -1377,6 +5508,18 @@
     "/pilot/policy/diff/stored": {
       "post": {
         "operationId": "diff_stored_policy_pilot_policy_diff_stored_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_StoredPolicyComparison"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1048576 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1048576
+        },
         "responses": {
           "200": {
             "content": {
@@ -1385,6 +5528,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Compare retained policies and cases in the authenticated tenant",
@@ -1396,6 +5548,18 @@
     "/pilot/profiles": {
       "post": {
         "operationId": "upsert_profile_pilot_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_TrustProfileUpsertRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 65536 bytes.",
+          "required": true,
+          "x-max-body-bytes": 65536
+        },
         "responses": {
           "200": {
             "content": {
@@ -1404,6 +5568,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Create or update a tenant trust profile in encrypted storage",
@@ -1415,6 +5588,18 @@
     "/pilot/profiles/read": {
       "post": {
         "operationId": "read_profile_pilot_profiles_read_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_TrustProfileReadRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "200": {
             "content": {
@@ -1423,6 +5608,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Read an encrypted tenant trust profile by ID and optional revision",
@@ -1434,6 +5628,18 @@
     "/pilot/proof/authorize": {
       "post": {
         "operationId": "authorize_proof_pilot_proof_authorize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_AuthorizationBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 16384 bytes.",
+          "required": true,
+          "x-max-body-bytes": 16384
+        },
         "responses": {
           "200": {
             "content": {
@@ -1442,6 +5648,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Consume a local pilot authorization or retrieve its exact retry receipt",
@@ -1453,6 +5668,18 @@
     "/pilot/proof/backfill-consumptions": {
       "post": {
         "operationId": "backfill_transfer_consumptions_pilot_proof_backfill_consumptions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_TransferConsumptionBackfillRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "200": {
             "content": {
@@ -1463,6 +5690,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Validate and index one page of pre-upgrade transfer consumptions",
@@ -1474,6 +5710,18 @@
     "/pilot/proof/evaluate": {
       "post": {
         "operationId": "evaluate_proof_pilot_proof_evaluate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_EvaluationBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 16384 bytes.",
+          "required": true,
+          "x-max-body-bytes": 16384
+        },
         "responses": {
           "200": {
             "content": {
@@ -1482,6 +5730,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Evaluate current proof and retained facts without consuming authorization",
@@ -1493,6 +5750,18 @@
     "/pilot/proof/inspect": {
       "post": {
         "operationId": "inspect_proof_pilot_proof_inspect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_InspectionBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 16384 bytes.",
+          "required": true,
+          "x-max-body-bytes": 16384
+        },
         "responses": {
           "200": {
             "content": {
@@ -1501,6 +5770,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Inspect a current pilot proof without authorizing or consuming it",
@@ -1529,6 +5807,18 @@
       },
       "post": {
         "operationId": "enqueue_job_pilot_proof_jobs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_GenerationBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 2048 bytes.",
+          "required": true,
+          "x-max-body-bytes": 2048
+        },
         "responses": {
           "202": {
             "content": {
@@ -1537,6 +5827,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Queue an encrypted current pilot proving request",
@@ -1668,6 +5967,18 @@
     "/pilot/proof/observations/list": {
       "post": {
         "operationId": "discover_observations_pilot_proof_observations_list_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_ObservationPageRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "200": {
             "content": {
@@ -1676,6 +5987,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Discover retained tenant observations with bounded live pagination",
@@ -1687,6 +6007,18 @@
     "/pilot/proof/observations/read": {
       "post": {
         "operationId": "get_observation_pilot_proof_observations_read_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_ObservationReadBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "200": {
             "content": {
@@ -1695,6 +6027,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Read a retained tenant observation without current reevaluation",
@@ -1706,6 +6047,18 @@
     "/pilot/proof/observations/report": {
       "post": {
         "operationId": "report_observations_pilot_proof_observations_report_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_ObservationCohort"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 16384 bytes.",
+          "required": true,
+          "x-max-body-bytes": 16384
+        },
         "responses": {
           "200": {
             "content": {
@@ -1714,6 +6067,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Summarize an explicit cohort of retained tenant observations",
@@ -1725,6 +6087,18 @@
     "/pilot/proof/observe": {
       "post": {
         "operationId": "observe_proof_pilot_proof_observe_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_ObservationBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 16384 bytes.",
+          "required": true,
+          "x-max-body-bytes": 16384
+        },
         "responses": {
           "200": {
             "content": {
@@ -1733,6 +6107,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Retain a non-enforcing proof observation with idempotent retries",
@@ -1817,6 +6200,18 @@
     "/pilot/roots/quorum-clear-halt": {
       "post": {
         "operationId": "quorum_clear_halt_pilot_roots_quorum_clear_halt_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_QuorumClearHaltBody"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 4096 bytes.",
+          "required": true,
+          "x-max-body-bytes": 4096
+        },
         "responses": {
           "200": {
             "content": {
@@ -1825,6 +6220,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Clear a durable root quorum disagreement halt after operator investigation",
@@ -1836,6 +6240,18 @@
     "/pilot/roots/quorum-publish": {
       "post": {
         "operationId": "quorum_publish_root_pilot_roots_quorum_publish_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_QuorumPublishRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 65536 bytes.",
+          "required": true,
+          "x-max-body-bytes": 65536
+        },
         "responses": {
           "201": {
             "content": {
@@ -1844,6 +6260,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Publish an N-of-M operator-attested root snapshot (halts on operator disagreement)",
@@ -1874,14 +6299,48 @@
     "/pilot/sanctions/rescreen": {
       "post": {
         "operationId": "rescreen_sanctions_pilot_sanctions_rescreen_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_SanctionsRescreenRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 262144 bytes.",
+          "required": true,
+          "x-max-body-bytes": 262144
+        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RescreenReport"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RescreenPage"
+                    }
+                  ],
+                  "title": "Response Rescreen Sanctions Pilot Sanctions Rescreen Post"
+                }
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "409": {
+            "description": "Request changed, previous page missing or scan already terminal"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Re-screen active tenant enrollments and transfer sessions against updated sanctions addresses",
@@ -1893,6 +6352,18 @@
     "/pilot/sessions": {
       "post": {
         "operationId": "create_session_pilot_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_CreateTransferSessionRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 65536 bytes.",
+          "required": true,
+          "x-max-body-bytes": 65536
+        },
         "responses": {
           "201": {
             "content": {
@@ -1901,6 +6372,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Create a dynamic transfer session bound to a tenant trust profile",
@@ -1912,6 +6392,18 @@
     "/pilot/sessions/read": {
       "post": {
         "operationId": "read_session_pilot_sessions_read_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Private_TransferSessionReadRequest"
+              }
+            }
+          },
+          "description": "Maximum encoded body size is 1024 bytes.",
+          "required": true,
+          "x-max-body-bytes": 1024
+        },
         "responses": {
           "200": {
             "content": {
@@ -1920,6 +6412,15 @@
               }
             },
             "description": "Successful Response"
+          },
+          "408": {
+            "description": "Upload timed out"
+          },
+          "413": {
+            "description": "Body too large"
+          },
+          "422": {
+            "description": "Invalid input"
           }
         },
         "summary": "Read non-PII metadata for a dynamic transfer session",

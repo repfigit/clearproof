@@ -10,6 +10,27 @@ Command-line tool for Clearproof. Nothing here is audited, and no production pro
 | `explain` | Current pilot | Describe one of the eight public signals. |
 | `help`, `recipes`, `report` | General | Documentation, recipes and a pre-filled issue link. |
 
+## Evaluate from the unreleased source checkout
+
+After building, run `node packages/cli/dist/index.js evaluate --out ./evaluation --cases 100`
+from the repository root. Use a new directory. The CLI writes a synthetic
+two-party exchange, signed supervisor pack, timing samples, file digests and
+an offline HTML report. It creates no proof. The default is 25 measured cases.
+
+Add `--html review.html` to `verify-pack` for an independent, aggregate-only
+review of a supplied pack. Supply a separately trusted checkpoint key. The
+HTML file must be new. A rejected pack still sets a failing exit code.
+
+## Inspect cryptography from the unreleased checkout
+
+```sh
+node packages/cli/dist/index.js crypto assess
+uv sync --locked --all-extras
+node packages/cli/dist/index.js crypto benchmark --python .venv/bin/python --cases 100
+```
+
+The assessment prints the bundled source inventory offline. Add `--require-hybrid` to the assessment to exit 1 when either hybrid encryption or dual signatures are optional or absent, as they are in the current pilot. The benchmark runs a trusted Python executable in the current checkout with synthetic data and ephemeral keys. It does not enable the experimental packet in the pilot.
+
 ## Install
 
 ```bash

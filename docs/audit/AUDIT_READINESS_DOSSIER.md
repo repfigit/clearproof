@@ -2,7 +2,7 @@
 
 **Status:** Pre-audit (`development-unapproved`)  
 **Target Profile:** `pilot-transfer-v3` (8 public signals, 32/20/20 Merkle depths)  
-**Baseline Version:** `0.9.0`
+**Source version:** `0.11.0` plus unreleased changes. Pin the reviewed commit using the scope manifest below.
 
 ---
 
@@ -68,3 +68,49 @@ All contracts compile with Solidity `0.8.24` (`optimizer runs = 200`) and enforc
 | Coverage Floor | 100% branch coverage on Python `src/`, 100% Stmts/Branches/Funcs/Lines across TS & audited Solidity contracts | `pytest --cov-branch`, `vitest --coverage`, `hardhat coverage` |
 | Trusted Setup Ceremony | Multi-party Phase-2 ceremony + pinned Phase-1 `.ptau` + independent transcript verification | `docs/internal/CEREMONY_RUNBOOK.md` |
 | Live Multi-VASP Demo | Declarative 2-VASP + PostgreSQL 18 + Vault Transit dev validation | `compose.demo.yaml` |
+
+
+## 4. Assemble a reproducible handoff
+
+Work from a clean, reviewed checkout. Keep handoff files outside the repository.
+The manifest tool validates the pinned circuit sources and records SHA-256
+digests of tracked working files in the listed runtime, test, SDK, contract,
+script, specification and build paths. It flags pending edits and untracked
+files in those paths. It omits untracked content, development artifacts and
+operator configuration. A dirty export is a local preview only.
+
+```bash
+packet=$(mktemp -d)
+uv run python scripts/export_audit_scope.py > "$packet/scope.json"
+uv run python scripts/export_audit_scope.py --check "$packet/scope.json"
+uv run python scripts/generate_signal_constants.py --check
+uv run python scripts/export_openapi.py --check
+uv run python -m pytest -q tests/unit/test_preaudit_profile.py tests/unit/test_release_versions.py
+```
+
+Transmit the reviewed commit ID and the digest of the scope file through
+an independent channel. A reviewer should check out that commit and run
+`--check` against the received file. The check rejects pending changes,
+a different revision or any difference in the exported bytes. The tool
+does not sign the manifest, compile circuits or approve proving keys.
+
+For a separate artifact review, provide the independently trusted pre-audit
+manifest digest, compiled R1CS directory and build provenance. Run
+`uv run python -m src.prover.preaudit_profile --trusted-digest "$PIN" --r1cs-dir "$R1CS_DIR"`.
+Keep the development setup distinct from the [ceremony record](../internal/CEREMONY_RUNBOOK.md).
+
+### Review evidence to request
+
+| Boundary | Evidence for the independent reviewer |
+| --- | --- |
+| Circuit and verifier | Signal order, statement and witness mappings, compiler versions, R1CS hashes and negative fixture results |
+| Authorization | Replay and concurrent revocation tests, policy validity at commit and database migration tests |
+| Storage | Key rotation, cancellation under provider latency, tenant isolation and recovery tests |
+| Re-screening | Exact retries, changed address sets, inserts behind cursors, per-page revocations and final coverage counts |
+| Offline review | Independently pinned signer key, original signed pack, redaction boundaries and rejected tamper cases |
+
+Record the reviewer, scope exclusions, tool versions, failed or skipped
+checks, unresolved findings and retest commit. The
+[synthetic evaluation](../evaluation/offline-evaluation.md) exercises only
+the local exchange and supervisor pack. It cannot close the circuit,
+trusted setup or deployment review gates.

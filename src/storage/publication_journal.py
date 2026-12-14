@@ -103,12 +103,12 @@ class PublicationJournal:
                 raise ValueError("Publication requires an existing consumed receipt")
             existing = await self._row(tx, identity)
             if existing:
-                if self._open(identity, existing) != value:
+                if await self._open(identity, existing) != value:
                     raise RecordConflict("Publication intent differs from retained transaction")
                 if existing["abandoned_at"] is not None:
                     raise RecordConflict("Publication intent was previously abandoned")
                 return identity
-            sealed = self.cipher.seal(tx.tenant_id, "publication-intent", identity, 1, value)
+            sealed = await self.cipher.aseal(tx.tenant_id, "publication-intent", identity, 1, value)
             try:
                 await tx._conn.execute(
                     "INSERT INTO pilot_publications "
@@ -143,8 +143,8 @@ class PublicationJournal:
             )
             return await cur.fetchone()
 
-    def _open(self, identity, row):
-        value = self.cipher.open(
+    async def _open(self, identity, row):
+        value = await self.cipher.aopen(
             self.store.tenant_id, "publication-intent", identity, {**row, "nonce": row["cipher_nonce"], "revision": 1}
         )
         binding = PublicationBinding.model_validate(value["binding"])
@@ -176,7 +176,7 @@ class PublicationJournal:
             row = await self._row(tx, identity)
             if row is None:
                 return None
-            value = self._open(identity, row)
+            value = await self._open(identity, row)
             return {
                 "intent_id": identity,
                 "binding": value["binding"],
@@ -216,7 +216,7 @@ class PublicationJournal:
             row = await self._row(tx, identity)
             if row is None:
                 raise ValueError("Publication intent is unavailable")
-            value = self._open(identity, row)
+            value = await self._open(identity, row)
             binding = PublicationBinding.model_validate(value["binding"])
             if row["abandoned_at"] is not None:
                 return {
@@ -238,7 +238,7 @@ class PublicationJournal:
                 obs_row = await cur.fetchone()
             if obs_row is None or obs_row["observation_id"] != observation_id:
                 raise ValueError("Abandonment requires the latest retained publication observation")
-            observed = PublicationHistory(self)._open(obs_row)
+            observed = await PublicationHistory(self)._open(obs_row)
             obs = observed["observation"]
             observed_at = observed["observed_at"]
             if obs.get("abandonment_verified") is not True:
@@ -292,7 +292,7 @@ class PublicationJournal:
         await revalidate(PublicationBinding.model_validate(observed["binding"]))
         async with self.store.transaction() as tx:
             row = await self._row(tx, identity)
-            value = self._open(identity, row)
+            value = await self._open(identity, row)
             if row["abandoned_at"] is not None:
                 raise RecordConflict("Publication intent was abandoned")
             if row["broadcast_attempts"] != expected_attempts:

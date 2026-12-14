@@ -1,8 +1,9 @@
 # Pilot tenant storage
 
-`PilotStore` is the encrypted persistence boundary for the adoption pilot. It is
-not yet connected to legacy issuance/proving routes. Migration 9 adds tables;
-legacy unscoped rows are left untouched because their ownership cannot be inferred.
+`PilotStore` is the encrypted persistence boundary for the adoption pilot. The
+legacy issuance and proving routes have been removed. Migration 9 introduced
+tenant-scoped tables and left older unscoped rows untouched because their
+ownership cannot be inferred.
 
 Construct a store from an authenticated `Principal`, a connected `Database` and a
 `RecordCipher` containing the current and retained storage keys. Never construct
@@ -17,14 +18,34 @@ IDs must be opaque identifiers, never names, email addresses or wallet addresses
 Tenant, kind, record ID, revision, key fingerprint and keyed content tag are visible
 metadata. Payloads and cached operation results are encrypted with AES-256-GCM.
 HKDF separates tenant encryption and content-tag keys. Ciphertext authentication
-binds routing metadata and revision. Content tags reveal equality within a tenant;
-they are keyed to resist guessing low-entropy plaintext from a database copy.
+binds routing metadata and revision. Local content tags
+include the random record nonce. Provider-backed writes derive the tag key
+from a fresh per-record data encryption key. Repeated writes of the same
+payload therefore produce different tags.
 
 Use `transaction()` for short database operations. It takes a transaction-scoped
-advisory lock per tenant with a 30-second total deadline. Do not nest store
-transactions, perform network calls or generate proofs while holding this lock.
+advisory lock per tenant with a 30-second total deadline. Keep proof generation,
+pairing and unrelated network requests outside this lock. Do not nest store
+transactions.
 Failure or cancellation rolls back the entire transaction. Separate tenants can
 write concurrently. Transactions cannot be reused after leaving their context.
+
+### Provider latency and cancellation
+
+Use `await cipher.aseal(...)` and `await cipher.aopen(...)` from asynchronous
+storage code. With `CLEARPROOF_KMS_PROVIDER` unset, the cipher performs local
+encryption inline. With a provider configured, each shared `RecordCipher`
+allows up to eight concurrent worker calls. This limit applies per instance,
+so additional API processes and proof workers can increase aggregate demand.
+The synchronous `seal` and `open` methods remain available to synchronous callers.
+
+If a request is cancelled, a running provider call can finish in its worker.
+It retains its slot until completion. The worker only handles cipher operations.
+Database queries and transaction cleanup stay on the event loop. Provider
+latency still uses transaction time and can delay other writers for that tenant.
+Track provider latency alongside PostgreSQL lock waits when diagnosing slow writes.
+
+### Records and retries
 
 Credentials, proofs, transfers, events, receipts, policies and revocations are
 immutable. Root records accept an explicit expected revision and append a new
@@ -67,12 +88,12 @@ fails the build rather than being treated as an expired credential to omit.
 Consent expiry limits when enrollment may be accepted; it does not shorten an
 already accepted credential's lifetime. Callers must still independently establish
 issuer/root authority, policy, valuation, transfer binding and proof validity.
-The loader neither authorizes a transfer nor consumes its nullifier. Current
-verification must run these checks in the same tenant transaction as consumption
-to prevent a revocation racing that decision. `ProofAuthorizationService` runs
-these checks through `_inspect_transaction` before recording the encrypted proof,
-receipt and nullifier in the same idempotent tenant transaction. Exact retries
-return the historical receipt; they are not a fresh current-policy decision.
+The loader neither authorizes a transfer nor consumes its nullifier. The
+authorization service performs pairing outside the tenant lock. Before consuming
+authorization it rechecks enrollment, policy, facts and root state inside the
+write transaction so a concurrent revocation can invalidate the earlier result.
+It records the encrypted proof, receipt and nullifier atomically. An exact retry
+returns the historical receipt without making a new policy decision.
 
 ### Witness preparation from retained issuance
 

@@ -43,7 +43,7 @@ async def pg_db():
         await db.close()
 
 
-async def test_sprint2_pg_quorum_and_sanctions_rescreening(pg_db):
+async def test_sprint2_pg_quorum_and_sanctions_rescreening(pg_db, monkeypatch):
     cipher = RecordCipher(KeyRing(KeyVersion("v1", bytes.fromhex("b" * 64), 0)))
     now = int(time.time())
     tenant = f"s2-tenant-{now % 100000}"
@@ -236,3 +236,45 @@ async def test_sprint2_pg_quorum_and_sanctions_rescreening(pg_db):
     )
     pub2 = await q_svc.publish(QuorumPublishRequest(candidates=(cand_rev2,), idempotency_key="pg-q-2"), now=now + 3)
     assert pub2["status"] == "published" and pub2["revision"] == 2
+
+    # Restart the service between pages, including a lost response and conflicting continuations.
+    monkeypatch.setattr("src.services.sanctions_rescreening.PAGE_SIZE", 1)
+    request = SanctionsRescreenRequest(
+        sanctions_addresses=(acct_ok.address.lower(), *(f"0x{i:040x}" for i in range(4095))),
+        auto_revoke=True,
+        page=0,
+        idempotency_key="paged",
+    )
+    second = request.model_copy(update={"page": 1})
+    with pytest.raises(RecordConflict):
+        await rescreen_svc.rescreen(second, now=now + 4)
+    first = await rescreen_svc.rescreen(request, now=now + 4)
+    assert first["status"] == "in_progress" and first["next_page"] == 1
+    assert first["visited"] == 1 and first["scanned_credentials"] == 0  # already revoked
+    resumed = SanctionsRescreeningService(pg_db, cipher, principal)
+    assert await resumed.rescreen(request, now=now + 5) == first
+    for change in ({"auto_revoke": False}, {"sanctions_addresses": (acct_bad.address.lower(),)}):
+        with pytest.raises(RecordConflict):
+            await resumed.rescreen(second.model_copy(update=change), now=now + 5)
+    other = SanctionsRescreeningService(pg_db, cipher, principal.model_copy(update={"actor_id": "another"}))
+    with pytest.raises(RecordConflict):
+        await other.rescreen(second, now=now + 5)
+    final = await resumed.rescreen(second, now=now + 5)
+    assert final["status"] == "completed" and final["next_page"] is None
+    assert final["revoked_credential_ids"] == ["2" * 64]
+    assert final["visited"] == 2 and final["totals"]["revoked_credential_count"] == 1
+    assert await resumed.rescreen(second, now=now + 6) == final
+    with pytest.raises(RecordConflict):
+        await resumed.rescreen(second.model_copy(update={"page": 2}), now=now + 6)
+    assert [e["event_type"] for e in (await ledger.list_entries())[-2:]] == [
+        "credential_revoked",
+        "sanctions_rescreen_completed",
+    ]
+
+    # A late insert before the cursor must invalidate the inventory coverage claim.
+    new = request.model_copy(update={"idempotency_key": "concurrent", "auto_revoke": False})
+    await resumed.rescreen(new, now=now + 7)
+    async with resumed._store.transaction() as tx:
+        await tx.put("credential", "0" * 64, await tx.get("credential", "1" * 64))
+    stale = await resumed.rescreen(new.model_copy(update={"page": 1}), now=now + 8)
+    assert stale["status"] == "restart_required" and stale["action_required"]

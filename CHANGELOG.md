@@ -11,6 +11,25 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Offline `crypto assess` and `crypto benchmark` commands, an experimental signed hybrid HPKE packet for synthetic data and a Node-to-Python interoperability fixture.
+- Opt-in paged sanctions screening with encrypted retries, cumulative counts and a final inventory check.
+- CLI `evaluate` for offline synthetic exchange benchmarks and `verify-pack --html` for aggregate review.
+- `scripts/export_audit_scope.py` to fingerprint tracked audit inputs and compare clean checkouts.
+
+- OpenAPI request schemas for 35 pilot operations, including upload limits and required webhook headers.
+  The API continues to authenticate private requests before parsing their bounded bodies.
+
+### Fixed
+
+- Re-screening now accepts up to 4,096 addresses through bounded commitments and reads retained
+  sessions containing encrypted authorization information using the canonical JSON decoder.
+
+- Provider-backed record encryption and decryption now run in bounded worker threads during asynchronous
+  storage operations. Proof job retries decrypt the original request once.
+- PostgreSQL collation tests preserve hostless Unix socket connection settings.
+
 ## [0.11.0] - 2026-12-06
 
 Pre-production release across all five `@clearproof/*` npm packages and the Python project. Circuits and contracts remain unaudited with development-only proving keys.

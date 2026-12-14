@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
@@ -11,8 +12,13 @@ from src.api.middleware.principal import TenantPrincipalDependency
 from src.api.middleware.rate_limit import pilot_rescreen_limiter
 from src.api.request_body import read_private_body
 from src.auth.principal import Principal
+from src.protocol.transfer import Epoch, Hex32, OpaqueId, Record
 from src.prover.pilot_artifacts import strict_json
-from src.services.sanctions_rescreening import SanctionsRescreeningService, SanctionsRescreenRequest
+from src.services.sanctions_rescreening import (
+    RescreenPageRequired,
+    SanctionsRescreeningService,
+    SanctionsRescreenRequest,
+)
 from src.storage.pilot import RecordConflict
 
 router = APIRouter(
@@ -22,12 +28,52 @@ router = APIRouter(
 )
 
 
+class RescreenCounts(Record):
+    scanned_credentials: int
+    scanned_sessions: int
+    hit_credential_count: int
+    hit_session_count: int
+    revoked_credential_count: int
+
+
+class RescreenResult(Record):
+    tenant_id: OpaqueId
+    rescreened_at: Epoch
+    sanctions_root: str | None
+    sanctions_list_digest: Hex32
+    scanned_credentials: int
+    scanned_sessions: int
+    hit_credential_ids: list[OpaqueId]
+    revoked_credential_ids: list[OpaqueId]
+    hit_session_ids: list[OpaqueId]
+    action_required: bool
+
+
+class RescreenReport(RescreenResult):
+    schema_version: Literal["clearproof-sanctions-rescreen-v1"]
+
+
+class RescreenPage(RescreenResult):
+    """Per-page hits and cumulative counts. Only completed establishes full inventory coverage."""
+
+    schema_version: Literal["clearproof-sanctions-rescreen-page-v1"]
+    page: int
+    next_page: int | None
+    status: Literal["in_progress", "completed", "restart_required"]
+    credential_cursor: OpaqueId | None
+    session_cursor: OpaqueId | None
+    visited: int
+    totals: RescreenCounts
+
+
 def rescreen_time() -> int:
     return int(time.time())
 
 
 @router.post(
     "/rescreen",
+    response_model=RescreenReport | RescreenPage,
+    responses={409: {"description": "Request changed, previous page missing or scan already terminal"}},
     summary="Re-screen active tenant enrollments and transfer sessions against updated sanctions addresses",
 )
 async def rescreen_sanctions(
@@ -58,5 +104,9 @@ async def rescreen_sanctions(
     service = SanctionsRescreeningService(db, cipher, principal)
     try:
         return await service.rescreen(body, now=rescreen_time())
+    except RescreenPageRequired:
+        raise HTTPException(
+            status_code=422, detail="Too many matches for one report. Start again with page 0."
+        ) from None
     except RecordConflict:
         raise HTTPException(status_code=409, detail="Sanctions rescreening idempotency conflict") from None

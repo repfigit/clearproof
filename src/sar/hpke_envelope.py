@@ -11,10 +11,8 @@ Suite: DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / AES-256-GCM, base mode.
 (Authenticated mode — binding the originator's static key — is a documented
 follow-up once VASP signing keys are standardized in the registry.)
 
-Post-quantum note: draft-ietf-hpke-pq adds ML-KEM and hybrid suites
-(e.g. X-Wing = X25519 + ML-KEM-768). The envelope format carries explicit
-kem/kdf/aead identifiers so PQ-hybrid suites can be introduced as v3 without
-a format break. See docs/internal/SOTA_PLAN_2026.md item #1.
+The pilot accepts only the v2 suite. The synthetic hybrid experiment is
+isolated in src.crypto.hybrid. See docs/internal/PQ_EXPOSURE.md.
 
 Envelope JSON (``v=2``)::
 

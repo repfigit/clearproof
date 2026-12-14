@@ -92,9 +92,9 @@ class PublicationHistory:
             )
             return await cur.fetchall()
 
-    def _open(self, row):
+    async def _open(self, row):
         identity = row["observation_id"]
-        value = self.journal.cipher.open(
+        value = await self.journal.cipher.aopen(
             self.journal.store.tenant_id,
             "publication-observation",
             identity,
@@ -142,7 +142,7 @@ class PublicationHistory:
             intent = await self.journal._row(tx, identity)
             if intent is None:
                 raise ValueError("Publication intent is unavailable")
-            retained = self.journal._open(identity, intent)
+            retained = await self.journal._open(identity, intent)
             if parsed.transaction_hash != retained["transaction_hash"] or parsed.phase != retained["binding"]["phase"]:
                 raise ValueError("Observation does not bind the retained transaction")
             async with tx._conn.cursor(row_factory=dict_row) as cur:
@@ -152,7 +152,7 @@ class PublicationHistory:
                     (tx.tenant_id, identity),
                 )
                 row = await cur.fetchone()
-            previous = self._open(row) if row else None
+            previous = await self._open(row) if row else None
             if previous:
                 if observed_at < previous["observed_at"]:
                     raise RecordConflict("Observation clock precedes retained history; obtain a fresh observation")
@@ -173,7 +173,7 @@ class PublicationHistory:
                 observation=observation,
             )
             record_id = record_digest("clearproof/publication-observation/v1", value)
-            sealed = self.journal.cipher.seal(tx.tenant_id, "publication-observation", record_id, 1, value)
+            sealed = await self.journal.cipher.aseal(tx.tenant_id, "publication-observation", record_id, 1, value)
             await tx._conn.execute(
                 "INSERT INTO pilot_publication_observations "
                 "(tenant_id,intent_id,sequence,observation_id,previous_observation_id,key_id,content_tag,"
@@ -202,11 +202,11 @@ class PublicationHistory:
             prior = await self._rows(tx, identity, after=after - 1, limit=1) if after else []
             if after and (not prior or prior[0]["sequence"] != after):
                 raise ValueError("History cursor does not identify a retained observation")
-            previous = self._open(prior[0]) if prior else None
+            previous = await self._open(prior[0]) if prior else None
             rows = await self._rows(tx, identity, after=after, limit=limit + 1)
             items = []
             for row in rows[:limit]:
-                value = self._open(row)
+                value = await self._open(row)
                 if value["sequence"] != (previous["sequence"] + 1 if previous else 1) or value[
                     "previous_observation_id"
                 ] != (previous["observation_id"] if previous else None):

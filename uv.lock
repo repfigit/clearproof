@@ -599,6 +599,7 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "cryptography" },
     { name = "grpcio" },
     { name = "httpx" },
     { name = "pytest" },
@@ -614,12 +615,16 @@ dev = [
     { name = "pytest-cov" },
     { name = "ruff" },
 ]
+pq = [
+    { name = "cryptography" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "abnf", specifier = "==2.6.0" },
-    { name = "clearproof", extras = ["dev"], marker = "extra == 'all'" },
+    { name = "clearproof", extras = ["dev", "pq"], marker = "extra == 'all'" },
     { name = "cryptography", specifier = ">=42.0" },
+    { name = "cryptography", marker = "extra == 'pq'", specifier = ">=51.0.0,<52" },
     { name = "fastapi", specifier = ">=0.110" },
     { name = "grpcio", specifier = ">=1.62" },
     { name = "grpcio", marker = "extra == 'dev'", specifier = ">=1.62" },
@@ -641,7 +646,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.29" },
     { name = "web3", specifier = ">=7.0" },
 ]
-provides-extras = ["dev", "all"]
+provides-extras = ["pq", "dev", "all"]
 
 [[package]]
 name = "click"

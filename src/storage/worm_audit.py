@@ -196,7 +196,7 @@ async def append_worm_entry_on_conn(
             "occurred_at": request.occurred_at,
             "metadata": metadata,
         }
-        sealed = cipher.seal(tenant_id, "worm-audit", entry_id, next_seq, record_body)
+        sealed = await cipher.aseal(tenant_id, "worm-audit", entry_id, next_seq, record_body)
         await cur.execute(
             "INSERT INTO pilot_worm_audit "
             "(tenant_id, sequence, entry_id, prev_hash, entry_hash, event_type, occurred_at, "
@@ -269,7 +269,7 @@ class WormAuditLedger:
                 rows = await cur.fetchall()
         entries: list[dict[str, Any]] = []
         for row in rows:
-            opened = self._cipher.open(
+            opened = await self._cipher.aopen(
                 self.tenant_id,
                 "worm-audit",
                 row["entry_id"],
@@ -326,7 +326,7 @@ class WormAuditLedger:
                     if not rows:
                         break
                     for row in rows:
-                        entry = self._cipher.open(
+                        entry = await self._cipher.aopen(
                             self.tenant_id,
                             "worm-audit",
                             row["entry_id"],

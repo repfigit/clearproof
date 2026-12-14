@@ -74,6 +74,37 @@ without application startup. The schema documents implementation shape, not
 configured trust or production readiness. `/health` reports process liveness.
 API-key pilot access needs operator-selected tenant, actor and role settings.
 
+Open the [committed OpenAPI document](../../specs/openapi-pilot-v1.json) to
+inspect the API without credentials. To check it against the installed Python
+application, run these commands from the repository root after dependency setup.
+
+```bash
+uv run python scripts/export_openapi.py --check
+uv run python scripts/export_openapi.py --output /tmp/clearproof-openapi.json
+```
+
+For a private JSON operation, follow the `requestBody.content.application/json.schema`
+reference to `components.schemas`. The `x-max-body-bytes` extension counts
+encoded bytes, including JSON escaping and whitespace. Keep private selectors
+in the body and use synthetic inputs in interactive documentation.
+
+| Endpoint | Body limit | Result |
+| --- | ---: | --- |
+| `POST /pilot/proof/inspect` | 16,384 bytes | Checks the proof against current state |
+| `POST /pilot/proof/evaluate` | 16,384 bytes | Adds policy evaluation using retained fact IDs |
+| `POST /pilot/proof/observe` | 16,384 bytes | Records an observation without consuming authorization |
+| `POST /pilot/proof/authorize` | 16,384 bytes | Consumes a successful local authorization once, or returns the original receipt on an exact retry |
+
+For these four operations, `proof_json` is a JSON **string** and
+`public_signals` contains eight decimal strings in the current profile order.
+Authorization does not settle funds. A retry receipt describes the original
+decision and cannot establish current validity.
+
+Private uploads can return HTTP 408 on timeout, 413 above the byte limit or
+422 for invalid input. Schema validation alone cannot check signatures, trust,
+expiry or policy. For signed webhooks, send the exact signed bytes and the
+headers listed in the operation. Reformatting JSON can invalidate a signature.
+
 Start with [current SDK inspection](https://docs.clearproof.world/docs/sdk):
 `inspectCurrentProof` needs `proof:inspect` and `evidence:decrypt`, leaves
 authorization unconsumed and uses the selected API as its trust boundary.

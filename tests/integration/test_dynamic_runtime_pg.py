@@ -13,6 +13,7 @@ from src.api.routes import transfer_sessions as sessions_route
 from src.api.routes import trust_profiles as profiles_route
 from src.auth.principal import Principal
 from src.protocol.transfer import Transfer, VerificationContext
+from src.services.sanctions_rescreening import SanctionsRescreeningService, SanctionsRescreenRequest
 from src.services.transfer_session import CreateTransferSessionRequest, TransferSessionNotFound, TransferSessionService
 from src.services.trust_profile import (
     OperatorRuntime,
@@ -134,6 +135,17 @@ async def test_pg_migration_29_and_dynamic_multi_transfer_lifecycle(pg_db):
     assert t1_prov.configuration.transfer.transfer_id == "tx-pg-dynamic-1"
     assert t2_insp.configuration.transfer.transfer_id == "tx-pg-dynamic-2"
     assert t1_auth.configuration.transfer.digest != t2_insp.configuration.transfer.digest
+
+    screening = SanctionsRescreeningService(pg_db, ciph, principal)
+    page = await screening.rescreen(
+        SanctionsRescreenRequest(
+            idempotency_key="session-screen", page=0, sanctions_addresses=(fx1["transfer"].beneficiary.wallet,)
+        ),
+        now=fx1["now"],
+    )
+    assert page["status"] == "completed"
+    assert page["hit_session_ids"] == ["pg-sess-1", "pg-sess-2"]
+    assert page["totals"]["hit_session_count"] == 2 and page["action_required"]
 
     # Cross-tenant isolation: another tenant cannot read profile or sessions
     foreign = Principal(
