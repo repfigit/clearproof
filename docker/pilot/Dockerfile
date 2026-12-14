@@ -3,7 +3,7 @@
 # Local pilot acceptance image. DEVELOPMENT ONLY.
 #
 # Packages the host prerequisites of docs/operations/local-pilot-acceptance.md
-# (Node 24, Python 3.12 via uv, PostgreSQL 18, Circom 2.2.2) with the built
+# (Node 26, Python 3.12 via uv, PostgreSQL 18, Circom 2.2.2) with the built
 # workspaces, so `docker compose -f compose.pilot.yaml up` reproduces the
 # source-checkout acceptance run without installing them on the host.
 #

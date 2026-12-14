@@ -28,3 +28,21 @@ Require up-to-date branches (`strict: true`) or GitHub Merge Queue (`merge_group
 - Enforce admins: **no**
 - Force pushes: **no**
 - Branch deletions: **no**
+
+## Sanctions refresh checks awaiting approval
+
+The scheduled job pushes to `sanctions-update/pending` using `GITHUB_TOKEN`.
+GitHub can [require workflow approval](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
+on the new pull request head. A review approval alone does not run CI or DCO.
+
+1. Check the latest head and its base. Review the two artifact changes, source manifest, address additions and removals, and the count floor. If the trailer no longer matches current main, rerun the update on main and review the replacement head.
+2. To inspect runs missing from the visible check list, use the exact pending revision.
+
+   ```sh
+   head=$(gh pr view sanctions-update/pending --json headRefOid --jq .headRefOid)
+   gh api "repos/{owner}/{repo}/actions/runs?head_sha=$head" \
+     --jq '.workflow_runs[] | [.name, .conclusion, .html_url] | @tsv'
+   ```
+
+3. If CI or DCO reports `action_required`, a maintainer with write access can select **Approve workflows to run** on the reviewed PR. Confirm all required checks pass on that same head before merging. Keep branch protection enabled.
+4. For each pilot deployment, complete the separate human-confirmed sanctions head publication after the artifact update. Merging a PR has no on-chain effect.

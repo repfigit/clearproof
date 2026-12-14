@@ -39,6 +39,20 @@ Use a synthetic workflow to decide whether Clearproof's evidence is useful for y
 
 If this is your first run, use the [five-minute synthetic walkthrough](https://github.com/repfigit/clearproof/blob/main/docs/evaluation/five-minute-walkthrough.md). It inspects the committed historical fixture with no database, keys or testnet funds and takes about five minutes.
 
+## Review a held transfer
+
+Start with a fictional transfer that a reviewer needs to explain. Time how long it takes to identify the decision, its supporting evidence and any missing information. Repeat with the same case using your current reporting tools. Compare staff time, manual lookups and unresolved questions. Keep customer data and production keys out of the exercise.
+
+## Cryptography and release status
+
+| Capability | Availability | Limit |
+| --- | --- | --- |
+| Offline sandbox and pack verification | Published 0.11.0 | Simulated exchange with no transfer authorization |
+| Transfer proof and recipient encryption | Development pilot | Groth16 with unapproved development keys and HPKE v2 with X25519 |
+| [Offline evaluation and cryptography checks](/docs/cli#cryptography-checks-in-the-unreleased-checkout) | Unreleased source | Synthetic benchmark only. The pilot API does not accept experimental hybrid packets. |
+
+Independent audits of the current circuits and contracts are outstanding. An evidence review cannot establish legal compliance or end-to-end quantum resistance.
+
 ## Choose a path
 
 | Path | What you can assess | Setup |
