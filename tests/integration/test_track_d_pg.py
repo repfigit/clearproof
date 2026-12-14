@@ -587,7 +587,7 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
             _sample_commit_clock(lambda v=bad_val: v, lower_bound=now)
 
     # Subsecond budget check: with info_authority compromised at now+11 and subsecond clock
-    # at now+10.9 -> now+10.95, remaining budget passed to PG is <= 60ms (not 1000ms).
+    # at now+10.9 -> now+10.95, the calculated budget must be exactly 50ms.
     comp_info_key = Ed25519PrivateKey.generate()
     comp_info_auth = InformationAuthority(
         public_key=comp_info_key.public_key().public_bytes_raw().hex(),
@@ -615,17 +615,21 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
         ),
         comp_info_key,
     )
+    # Isolate the conversion from DB latency. Live timeout arming and expiry
+    # are exercised above, and the next transaction commits with a real deadline.
+    db_start = 1000.0
     seen_remaining: list[float] = []
-    real_enforce = PilotTransaction.enforce_commit_deadline
 
-    async def capture_budget(self_tx, *, deadline_db: float):
-        seen_remaining.append(deadline_db - await self_tx.db_clock_seconds())
-        return await real_enforce(self_tx, deadline_db=deadline_db)
+    async def fixed_db_start(_self):
+        return db_start
+
+    async def capture_budget(_self, *, deadline_db: float):
+        seen_remaining.append(deadline_db - db_start)
 
     with monkeypatch.context() as patch:
+        patch.setattr(authorization_module, "time", SimpleNamespace(monotonic=lambda: 0.0))
+        patch.setattr(PilotTransaction, "db_clock_seconds", fixed_db_start)
         patch.setattr(PilotTransaction, "enforce_commit_deadline", capture_budget)
-        # At T+10.9 -> T+10.95 (50ms left before info_authority.compromised_at at T+11),
-        # the conservative DB deadline leaves <= 60ms on PostgreSQL's live clock.
         it_subsec = iter([now + 10.9, now + 10.95])
         receipt_subsec = await authorizer.authorize(
             env["credential"].credential_nonce,
@@ -641,7 +645,7 @@ async def test_w1_7_commit_clock_revalidates_all_expiries_and_stamps_commit_now(
             },
         )
     assert receipt_subsec["authorized_at"] == now + 10
-    assert len(seen_remaining) == 1 and 0.0 < seen_remaining[0] <= 0.06
+    assert seen_remaining == pytest.approx([0.05], abs=1e-6)
 
     # 5. Valid advance both before and during persist(tx) (with stable final read clock) commits cleanly
     async with pg_db.connection() as conn, conn.transaction():
