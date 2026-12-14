@@ -831,15 +831,14 @@ def test_w3_12_run_pilot_refuses_missing_circom_or_node(tmp_path):
         pytest.skip("refuses root")
     bins = tmp_path / "bin"
     bins.mkdir()
-    for name in ("id", "date", "mv", "mkdir", "rm", "echo", "bash", "sha256sum"):
+    for name in ("id", "date", "mv", "mkdir", "rm", "echo", "bash"):
         (bins / name).symlink_to(shutil.which(name))
     data = tmp_path / "data"
     data.mkdir()
     ptau = data / "ppot_0080_17.ptau"
     ptau.write_text("x")
-    # Stub sha256sum --check to succeed so we reach compute_build_fingerprint without circom/node
-    (bins / "sha256sum").unlink()
-    (bins / "sha256sum").write_text("#!/bin/bash\nexit 0\n")
+    # Read the checksum line like sha256sum --check, so pipefail cannot see a premature close.
+    (bins / "sha256sum").write_text("#!/bin/bash\nread -r digest path\n")
     (bins / "sha256sum").chmod(0o755)
     res = subprocess.run(
         ["/bin/bash", str(ROOT / "docker/pilot/run-pilot.sh")],
