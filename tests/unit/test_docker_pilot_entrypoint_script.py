@@ -54,13 +54,15 @@ def harness(tmp_path):
         path.write_text("#!/bin/bash\n" + body)
         path.chmod(0o755)
 
-    # Real sha256sum for fingerprinting; stubbed --check for pinned ptau verification.
+    # Consume the checksum line before exiting. An early exit can give the
+    # upstream echo SIGPIPE and make pipefail reject a successful stub check.
     stub(
         "sha256sum",
-        f'if [ "${{1:-}}" = "--check" ]; then exit "${{SHA_EXIT:-0}}"; fi\nexec "{real_sha256sum}" "$@"\n',
+        'if [ "${1:-}" = "--check" ]; then read -r digest path || exit 2; exit "${SHA_EXIT:-0}"; fi\n'
+        f'exec "{real_sha256sum}" "$@"\n',
     )
     stub("circom", 'echo "circom compiler ${CIRCOM_VER:-2.2.2}"\n')
-    stub("node", 'echo "${NODE_VER:-v25.0.0}"\n')
+    stub("node", 'echo "${NODE_VER:-v26.0.0}"\n')
     stub("curl", 'echo curl >> "$CALLS"\nwhile [ "$1" != "-o" ]; do shift; done\necho ptau > "$2"\n')
 
     def run(**env):

@@ -3,7 +3,7 @@
 #
 # Runs the same three steps as "Start from a source checkout" in the README:
 #   1. fetch and SHA-256-check the pinned powers-of-tau file,
-#   2. build fresh UNAPPROVED development circuits and keys for both profiles,
+#   2. build the pilot-transfer-v3 circuit and fresh UNAPPROVED development keys,
 #   3. run the complete pilot acceptance (preflight, then the full run) with an
 #      owned PostgreSQL 18 cluster and a loopback EVM.
 #
