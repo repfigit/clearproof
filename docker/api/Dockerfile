@@ -19,11 +19,15 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src/ ./src/
 COPY specs/ ./specs/
 
+# The runtime user cannot traverse root's home to follow uv's interpreter symlink.
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
 RUN uv sync --frozen --no-dev --python 3.12 \
     && useradd --system --uid 10001 clearproof \
     && chown -R clearproof:clearproof /app
 
 USER clearproof
+# Fail the build if the final user cannot launch the service interpreter or load the ASGI app.
+RUN .venv/bin/uvicorn --version && .venv/bin/python -c "from src.api.main import app"
 EXPOSE 8000
 
 HEALTHCHECK --interval=5s --timeout=3s --retries=12 \
