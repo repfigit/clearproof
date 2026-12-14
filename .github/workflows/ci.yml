@@ -291,6 +291,7 @@ jobs:
           tests/unit/test_build_pilot_sanctions_tree_script.py
           tests/unit/test_publish_pilot_sanctions_head_script.py
           tests/unit/test_cycle2_sprint2_quorum_writer.py
+          tests/unit/test_export_audit_scope.py
           tests/unit/test_export_openapi.py
           tests/unit/test_check_licenses_script.py
           tests/unit/test_sanctions_tree_diff_script.py
@@ -299,7 +300,7 @@ jobs:
       - name: Preserve completed operational script coverage
         run: >-
           uv run python -m coverage report
-          --include="scripts/hpke_keygen.py,scripts/l2_cost_model.py,scripts/generate_poseidon_constants.py,scripts/generate_signal_constants.py,scripts/build_sanctions_tree.py,scripts/test_checkpoint_evm.py,scripts/test_pilot_local.py,scripts/test_pilot_mirror.py,scripts/build_pilot_sanctions_tree.py,scripts/publish_pilot_sanctions_head.py,scripts/export_openapi.py,scripts/check_licenses.py"
+          --include="scripts/hpke_keygen.py,scripts/l2_cost_model.py,scripts/generate_poseidon_constants.py,scripts/generate_signal_constants.py,scripts/build_sanctions_tree.py,scripts/test_checkpoint_evm.py,scripts/test_pilot_local.py,scripts/test_pilot_mirror.py,scripts/build_pilot_sanctions_tree.py,scripts/publish_pilot_sanctions_head.py,scripts/export_audit_scope.py,scripts/export_openapi.py,scripts/check_licenses.py"
           --fail-under=100
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

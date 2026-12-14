@@ -1,6 +1,8 @@
 import hashlib
 import json
+import runpy
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -37,3 +39,17 @@ def test_audit_scope_repeatability_and_drift(tmp_path, monkeypatch, capsys):
     source.symlink_to(saved)
     with pytest.raises(ValueError, match="regular files"):
         scope.manifest(tmp_path)
+
+
+def test_audit_scope_script_entrypoint(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["export_audit_scope.py"])
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(scope.__file__, run_name="__main__")
+    assert result.value.code == 0
+    output = json.loads(capsys.readouterr().out)
+    assert (
+        output["base_commit"]
+        == subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=scope.ROOT, text=True).strip()
+    )
+    assert output["production_eligible"] is False
+    assert "scripts/export_audit_scope.py" in output["tracked_file_sha256"]
