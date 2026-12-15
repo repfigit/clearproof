@@ -236,7 +236,11 @@ async def test_key_rotation_and_ciphertext_tampering(queue, db):
     # AESGCM ciphertext bytes are uniformly random, so overwriting the first byte with
     # 0x00 is a no-op roughly 1/256 of the runs (DID NOT RAISE flake in CI). XOR-shift
     # the byte by 1 instead so the tamper always changes the value.
-    await sql(db, "UPDATE proof_jobs SET request_ciphertext=set_byte(request_ciphertext,0,get_byte(request_ciphertext,0) # 1)")
+    await sql(
+        db,
+        "UPDATE proof_jobs SET request_ciphertext = set_byte("
+        "request_ciphertext, 0, get_byte(request_ciphertext, 0) # 1)",
+    )
     with pytest.raises(RecordIntegrityError):
         await rotated.read(principal(), job.job_id)
 
