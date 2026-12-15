@@ -170,6 +170,16 @@ async def test_fast_exiting_native_child_with_empty_or_broken_stdin_does_not_sur
         await target.prove(PRIVATE, expected_signals=SIGNALS)
 
     # Also cover payload-bearing child exiting early (BrokenPipeError/ConnectionResetError on drain).
+    # Reap the child before the parent writes so the stdin pipe is already closed when
+    # drain() runs; otherwise the branch is a create/exit race that goes uncovered on
+    # faster runners (pipe transports absorb EPIPE during a normal buffered write loop).
+    async def reaped_settled(task):
+        proc, cancelled = await original_settled(task)
+        if not cancelled:
+            await proc.wait()
+        return proc, cancelled
+
+    monkeypatch.setattr(module, "_settled", reaped_settled)
     with pytest.raises(PilotProvingError, match="native_runtime_failed"):
         await module._run(
             [sys.executable, "-c", "import sys; sys.exit(1)"],
