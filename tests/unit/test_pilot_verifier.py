@@ -129,36 +129,46 @@ async def test_pinned_snapshot_and_environment_isolation(tmp_path, artifacts, mo
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-async def test_timeout_and_cancellation_reap_owned_process(tmp_path, artifacts, cancel):
-    pid_file = tmp_path / "owned.pid"
-    source = (
-        "const fs=require('node:fs');"
-        f"fs.writeFileSync({json.dumps(str(pid_file) + '.tmp')},String(process.pid));"
-        f"fs.renameSync({json.dumps(str(pid_file) + '.tmp')},{json.dumps(str(pid_file))});\n"
-        "const snarkjs={groth16:{verify:async()=>new Promise(()=>{setInterval(()=>{},1000)})}};"
-    ).encode()
+async def test_timeout_and_cancellation_reap_owned_process(tmp_path, artifacts, cancel, monkeypatch):
+    source = b"const snarkjs={groth16:{verify:async()=>new Promise(()=>{setInterval(()=>{},1000)})}};"
     verifier = runtime(tmp_path, artifacts, source)
+    exchange = PilotPairingVerifier._exchange
+    started = asyncio.get_running_loop().create_future()
+
+    async def observe_exchange(self, worker, payload, timeout):
+        # The child has completed the startup handshake and is owned by this inspection.
+        started.set_result(worker.proc)
+        return await exchange(self, worker, payload, timeout)
+
+    monkeypatch.setattr(PilotPairingVerifier, "_exchange", observe_exchange)
     task = asyncio.create_task(
         verifier.inspect(
             json.dumps(synthetic_proof()).encode(),
             ["0"] * 8,
             expected_signals=["0"] * 8,
-            timeout=1,
+            # Only the timeout case should race a short deadline.
+            timeout=60 if cancel else 1,
         )
     )
-    async with asyncio.timeout(5):
-        while not pid_file.exists():
-            await asyncio.sleep(0.01)
-    pid = int(pid_file.read_text())
-    if cancel:
+    try:
+        done, _ = await asyncio.wait({started, task}, return_when=asyncio.FIRST_COMPLETED)
+        if started not in done:
+            await task
+            pytest.fail("inspection ended before the worker exchange")
+        proc = started.result()
+        if cancel:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            with pytest.raises(ProofInspectionError, match="pairing_timeout"):
+                await task
+        assert proc.returncode is not None
+        with pytest.raises(ProcessLookupError):
+            os.kill(proc.pid, 0)
+    finally:
         task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    else:
-        with pytest.raises(ProofInspectionError, match="pairing_timeout"):
-            await task
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+        await asyncio.gather(task, return_exceptions=True)
 
 
 def test_bundle_mismatch_and_symlink_rejected(tmp_path):

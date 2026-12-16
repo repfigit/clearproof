@@ -11,6 +11,20 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-16
+
+### Changed
+
+- Moved routine dependency checks to a monthly schedule.
+- Separated verifier cancellation testing from the short timeout used to test worker expiry.
+- Updated the Python lockfile from FastAPI 0.167.0 to 0.168.0.
+- Refreshed the OFAC and EU address snapshot and verified the pilot tree.
+  The snapshot contains 142 unique addresses, down from 143. Each pilot deployment
+  requires separate approval and publication of its sanctions head.
+
+The five npm packages follow the workspace version. The proof profile, CLI behavior
+and synthetic evaluation scope are unchanged.
+
 ## [0.12.0] - 2026-12-15
 
 Public developer preview for synthetic evaluation. The pilot still uses Groth16 and HPKE v2.

@@ -4,7 +4,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       github-actions:
         patterns: ["*"]
@@ -13,7 +13,7 @@ updates:
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 10
     groups:
       npm-minor-and-patch:
@@ -30,7 +30,7 @@ updates:
   - package-ecosystem: uv
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 10
     groups:
       uv-minor-and-patch:
@@ -46,4 +46,4 @@ updates:
   - package-ecosystem: docker
     directories: ["/docker/api", "/docker/pilot"]
     schedule:
-      interval: weekly
+      interval: monthly
