@@ -2,7 +2,7 @@
 
 **Status:** Pre-audit (`development-unapproved`)  
 **Target Profile:** `pilot-transfer-v3` (8 public signals, 32/20/20 Merkle depths)  
-**Source version:** `0.11.0` plus unreleased changes. Pin the reviewed commit using the scope manifest below.
+**Source version:** `0.12.0`. Pin the reviewed commit using the scope manifest below.
 
 ---
 
