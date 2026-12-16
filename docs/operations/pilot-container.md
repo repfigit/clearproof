@@ -2,7 +2,7 @@
 
 This is the shortest path from a clean machine to the complete current-profile
 pilot. It packages the host prerequisites of the
-[local acceptance guide](local-pilot-acceptance.md) (Node 24, Python 3.12,
+[local acceptance guide](local-pilot-acceptance.md) (Node 26, Python 3.12,
 PostgreSQL 18 and Circom 2.2.2) in one image and runs the same commands as the
 README's source-checkout path.
 

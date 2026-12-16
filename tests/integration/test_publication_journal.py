@@ -525,7 +525,7 @@ async def test_retry_rejects_different_authenticated_retained_value(db):
     raw = bytes(account.sign_transaction(transaction).raw_transaction)
     identity = await journal.reserve(binding, raw, now=1)
     async with journal.store.transaction() as tx:
-        value = journal._open(identity, await journal._row(tx, identity))
+        value = await journal._open(identity, await journal._row(tx, identity))
         value["synthetic_extra"] = "different-retained-value"
         sealed = journal.cipher.seal(tx.tenant_id, "publication-intent", identity, 1, value)
         await tx._conn.execute(

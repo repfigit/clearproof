@@ -34,6 +34,7 @@ Any change to a `candidate` or `stable` spec requires:
 
 | Spec | Version | Status | Purpose |
 |------|---------|--------|---------|
+| [`experimental-hybrid-v1.md`](experimental-hybrid-v1.md) | v1 | draft | Synthetic signed hybrid HPKE packet outside the pilot |
 | [`well-known-clearproof.md`](well-known-clearproof.md) | 0.4.0 profile | development | Exact-identity discovery, HPKE keys and connection/egress policy |
 | [`transfer-evidence-v1.md`](transfer-evidence-v1.md) | v1 | development | Canonical transfer, verification context, projection and separated evidence results |
 | [`pilot-transfer-v3.md`](pilot-transfer-v3.md) | v3 profile | development | Current eight-signal credential-bound proof statement with production tree depths (32/20/20) |

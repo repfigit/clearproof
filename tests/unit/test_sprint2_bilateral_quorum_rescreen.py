@@ -910,6 +910,15 @@ async def test_sanctions_rescreening_service_and_route():
     )
     assert rep3["scanned_credentials"] == 0 and rep3["scanned_sessions"] == 0
 
+    svc._store = _FakePilotStore(
+        principal, {("credential", f"{i:064x}"): initial["credential", cid_hit] for i in range(257)}
+    )
+    with pytest.raises(rescreen_route.RescreenPageRequired):
+        await svc.rescreen(
+            SanctionsRescreenRequest(sanctions_addresses=(hit_acct.address.lower(),), idempotency_key="many"),
+            now=now,
+        )
+
     # Route tests
     app = FastAPI()
     app.state.db = SimpleNamespace(is_ready=True)
@@ -923,6 +932,8 @@ async def test_sanctions_rescreening_service_and_route():
         "sanctions_addresses": [hit_acct.address.lower()],
         "idempotency_key": "rr-1",
     }
+    with patch.object(SanctionsRescreeningService, "rescreen", side_effect=rescreen_route.RescreenPageRequired):
+        assert client.post("/pilot/sanctions/rescreen", json=body).status_code == 422
     with patch.object(rescreen_route, "rescreen_time", return_value=now):
         with patch.object(SanctionsRescreeningService, "rescreen", new=AsyncMock(return_value=rep1)):
             assert client.post("/pilot/sanctions/rescreen", json=body).status_code == 200

@@ -37,6 +37,18 @@ Start with [the two onboarding paths](docs/operations/onboarding.md): a Node-onl
 synthetic sandbox with a tamper case, or the complete current pilot with
 preflight and recovery.
 
+For a [synthetic evaluation and benchmark](docs/evaluation/offline-evaluation.md),
+run the following from a built source checkout with a new output directory.
+
+```bash
+node packages/cli/dist/index.js evaluate --cases 100 --out "$(mktemp -d)/evaluation"
+```
+
+Open the printed HTML path for timings and verification results. This offline
+exercise creates no Groth16 proof. Operators can also
+[resume sanctions re-screening](docs/operations/sanctions-rescreening.md)
+and [prepare an independent review packet](docs/audit/AUDIT_READINESS_DOSSIER.md).
+
 With Docker, one command builds development keys and runs the complete pilot
 acceptance without installing the prerequisites on the host; see the
 [container guide](docs/operations/pilot-container.md):
@@ -72,6 +84,11 @@ same guide provides exact offline-reproduction commands and private-output rules
 The [compatibility matrix](docs/operations/pilot-compatibility.md) and
 [operator runbook](docs/operations/pilot-observability.md) describe version,
 migration, recovery and observability limits.
+
+Use the [OpenAPI specification](specs/openapi-pilot-v1.json) to inspect request
+models, upload limits and signed webhook headers offline. The
+[API walkthrough](docs/operations/onboarding.md#explore-the-api-and-current-sdk)
+shows how to check the specification and distinguish inspection from authorization.
 
 The API requires valid independently configured storage keys and tenant/trust
 configuration. Start with [.env.example](.env.example) and the
@@ -110,6 +127,10 @@ and its credential circuit had no issuance-tree check, so anyone could mint a
 credential. Never accept a legacy proof as evidence. All current artifact
 manifests retain development assurance; production configuration rejects
 unapproved keys.
+
+## Post-quantum experiments
+
+From a built checkout, run `node packages/cli/dist/index.js crypto assess` to see the pilot's cryptographic dependencies. The [synthetic benchmark](docs/internal/PQ_EXPOSURE.md) exercises ML-KEM-768 with X25519 and requires both Ed25519 and ML-DSA-65 signatures. The [draft packet](specs/experimental-hybrid-v1.md) stays outside the live API. The pilot still uses HPKE v2 and Groth16.
 
 ## Packages and deployments
 

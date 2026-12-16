@@ -37,6 +37,7 @@ _OPERATIONS = {
     "observe-proof": "observations:write",
     "approve-policy": "policy:approve",
     "activate-policy": "policy:activate",
+    "sanctions-rescreen-page": "tenant:admin",
     "update-root": "tenant:admin",
     "upsert-trust-profile": "tenant:admin",
     "create-transfer-session": "proof:generate",
@@ -142,7 +143,7 @@ class PilotStore:
         row = await tx._row("idempotency", record_id)
         if not row:
             return None
-        cached = self._cipher.open(self.tenant_id, "idempotency", record_id, row)
+        cached = await self._cipher.aopen(self.tenant_id, "idempotency", record_id, row)
         if not hmac.compare_digest(cached["request_digest"], request_digest):
             raise RecordConflict("Idempotency key belongs to a different request or actor")
         return cached["result"]
@@ -165,7 +166,7 @@ class PilotStore:
         async with self.transaction() as tx:
             row = await tx._row("idempotency", record_id)
             if row:
-                cached = self._cipher.open(self.tenant_id, "idempotency", record_id, row)
+                cached = await self._cipher.aopen(self.tenant_id, "idempotency", record_id, row)
                 if not hmac.compare_digest(cached["request_digest"], request_digest):
                     raise RecordConflict("Idempotency key belongs to a different request or actor")
                 return cached["result"]
@@ -253,7 +254,8 @@ class PilotTransaction:
         row = await self._row(_kind(kind), _identifier(record_id), revision)
         if row is None:
             return None
-        return RecordSnapshot(row["revision"], self._cipher.open(self._principal.tenant_id, kind, record_id, row))
+        value = await self._cipher.aopen(self.tenant_id, kind, record_id, row)
+        return RecordSnapshot(row["revision"], value)
 
     async def get(self, kind: str, record_id: str) -> dict | None:
         snapshot = await self.read(kind, record_id)
@@ -299,6 +301,38 @@ class PilotTransaction:
         ).fetchall()
         return [row[0] for row in rows]
 
+    async def rescreen_records(self, credentials: list[str], sessions: list[str]) -> dict[tuple[str, str], dict]:
+        """Fetch both immutable inventories and revocations in one tenant-scoped query."""
+        self._check_open()
+        self.require_admin()
+        self._principal.require("evidence:decrypt")
+        async with self._conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """SELECT * FROM pilot_records WHERE tenant_id=%s AND
+                ((kind IN ('credential','revocation') AND record_id = ANY(%s))
+                 OR (kind='transfer-session' AND record_id = ANY(%s)))""",
+                (self.tenant_id, credentials, sessions),
+            )
+            rows = await cur.fetchall()
+        records = {}
+        for row in rows:
+            kind, key = row["kind"], row["record_id"]
+            records[kind, key] = await self._cipher.aopen(self.tenant_id, kind, key, row)
+        return records
+
+    async def rescreen_inventory_count(self) -> int:
+        """Both inventories are append-only, with one row per ID."""
+        self._check_open()
+        self.require_admin()
+        self._principal.require("evidence:decrypt")
+        row = await (
+            await self._conn.execute(
+                "SELECT count(*) FROM pilot_records WHERE tenant_id=%s AND kind IN ('credential','transfer-session')",
+                (self.tenant_id,),
+            )
+        ).fetchone()
+        return row[0]
+
     async def _put(self, kind: str, record_id: str, value: dict, expected_revision: int | None) -> int:
         self._check_open()
         if expected_revision is not None and (
@@ -312,7 +346,7 @@ class PilotTransaction:
         if row and kind not in MUTABLE_PILOT_RECORD_KINDS:
             raise RecordConflict("Pilot record is immutable")
         revision = (row["revision"] if row else 0) + 1
-        sealed = self._cipher.seal(self._principal.tenant_id, kind, record_id, revision, value)
+        sealed = await self._cipher.aseal(self._principal.tenant_id, kind, record_id, revision, value)
         await self._conn.execute(
             """INSERT INTO pilot_records
             (tenant_id,kind,record_id,revision,key_id,content_tag,nonce,ciphertext)
@@ -356,7 +390,7 @@ class PilotTransaction:
         legacy = await self._row(legacy_kind, legacy_record_id)
         if legacy is None or revision != legacy["revision"] + 1:
             raise RecordConflict("Adopted quorum head must extend the retained legacy revision")
-        legacy_value = self._cipher.open(self._principal.tenant_id, legacy_kind, legacy_record_id, legacy)
+        legacy_value = await self._cipher.aopen(self._principal.tenant_id, legacy_kind, legacy_record_id, legacy)
         if not isinstance(legacy_value, dict) or legacy_value.get("schema_version") != "clearproof-root-quorum-v1":
             raise RecordConflict("Legacy record is not a quorum-attested root")
         try:
@@ -383,7 +417,7 @@ class PilotTransaction:
             or new_snap.issuer_did != legacy_snap.issuer_did
         ):
             raise RecordConflict("Adopted quorum head payload does not extend legacy root")
-        sealed = self._cipher.seal(self._principal.tenant_id, "root-quorum", record_id, revision, value)
+        sealed = await self._cipher.aseal(self._principal.tenant_id, "root-quorum", record_id, revision, value)
         await self._conn.execute(
             """INSERT INTO pilot_records
             (tenant_id,kind,record_id,revision,key_id,content_tag,nonce,ciphertext)
@@ -436,7 +470,7 @@ class PilotTransaction:
                 raise RecordConflict("Enrollment inventory audience capacity exceeded")
         count = 0
         if head:
-            value = self._cipher.open(self.tenant_id, "enrollment-inventory", scope_digest, head)
+            value = await self._cipher.aopen(self.tenant_id, "enrollment-inventory", scope_digest, head)
             if (
                 type(value.get("count")) is not int
                 or not 1 <= value["count"] < 2**53 - 1

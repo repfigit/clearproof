@@ -3,7 +3,7 @@
 # DEVELOPMENT ONLY — uses development configuration; never ship with dev secrets.
 
 # Pinned by digest; dependabot (docker ecosystem) proposes updates.
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -19,11 +19,15 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src/ ./src/
 COPY specs/ ./specs/
 
+# The runtime user cannot traverse root's home to follow uv's interpreter symlink.
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
 RUN uv sync --frozen --no-dev --python 3.12 \
     && useradd --system --uid 10001 clearproof \
     && chown -R clearproof:clearproof /app
 
 USER clearproof
+# Fail the build if the final user cannot launch the service interpreter or load the ASGI app.
+RUN .venv/bin/uvicorn --version && .venv/bin/python -c "from src.api.main import app"
 EXPOSE 8000
 
 HEALTHCHECK --interval=5s --timeout=3s --retries=12 \

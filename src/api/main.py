@@ -24,6 +24,7 @@ from src.api.config import (
 )
 from src.api.middleware.body_limit import RequestBodyLimitMiddleware
 from src.api.middleware.rate_limit import parse_trusted_proxies
+from src.api.openapi import PilotAPI
 from src.api.routes.admin_api_keys import router as admin_api_keys_router
 from src.api.routes.audit import evidence_router
 from src.api.routes.audit import router as audit_router
@@ -318,7 +319,7 @@ class SecurityHeadersMiddleware:
 
 def create_app() -> FastAPI:
     """Build and return the configured FastAPI application."""
-    app = FastAPI(
+    app = PilotAPI(
         title="ZK Travel Rule Compliance Bridge",
         version=VERSION,
         description=(

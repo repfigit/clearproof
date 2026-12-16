@@ -75,8 +75,10 @@ async def authorize_proof(request: Request, principal: Principal = Depends(Tenan
             raise ValueError("Missing authorization authority")
         if target.verifier.artifacts.manifest.assurance != "development-unapproved":
             raise ValueError("Unsupported authorization assurance")
-        pii, approval = target.information.open(
-            require_record_cipher(request),
+        cipher = require_record_cipher(request)
+        pii, approval = await cipher.run(
+            target.information.open,
+            cipher,
             tenant_id=principal.tenant_id,
             target_id=body.target_id,
         )

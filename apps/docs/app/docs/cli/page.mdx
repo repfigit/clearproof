@@ -46,6 +46,33 @@ clearproof --help
 
 Installation from npm was verified on September 26, 2026. You can also build from a source checkout; see [quickstart](/docs/quickstart).
 
+## Offline evaluation in the source checkout
+
+After building the current source, run
+`node packages/cli/dist/index.js evaluate --out ./evaluation --cases 100`
+from the repository root. Choose a new output directory. Open
+`summary.html` for the synthetic exchange and verification results.
+`evaluation.json` includes raw timings and file hashes. This command
+generates no Groth16 proof.
+
+Use `verify-pack --html review.html` with the usual pack and independently
+trusted public key arguments to save an offline review. These additions
+are available in the unreleased source checkout.
+
+## Cryptography checks in the unreleased checkout
+
+From a trusted checkout with the CLI built, inspect the bundled algorithm inventory or run a synthetic comparison.
+
+```sh
+node packages/cli/dist/index.js crypto assess
+uv sync --locked --all-extras
+node packages/cli/dist/index.js crypto benchmark --python .venv/bin/python --cases 100
+```
+
+The assessment describes this source profile. It cannot inspect a deployment. Adding `--require-hybrid` to `crypto assess` currently returns exit code 1 because the pilot uses HPKE v2 and does not require dual signatures.
+
+The benchmark uses disposable keys and 1 KiB synthetic payloads. It times v2 encryption and decryption alongside experimental hybrid encryption with two signatures. A successful run leaves the live pilot unchanged. See [evaluation limits](/docs/evaluate#cryptography-and-release-status).
+
 ## Pilot commands
 
 These commands are in 0.11.0 and the source checkout (`report` from 0.6.0; `sandbox` and `verify-pack` from 0.9.0). Most call the authenticated pilot API; `sandbox`, `verify-pack`, `verify-history` and `doctor` run offline.

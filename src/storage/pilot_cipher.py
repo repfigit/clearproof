@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
+from collections.abc import Callable
+from contextlib import suppress
 from types import MappingProxyType
+from typing import ParamSpec, TypeVar
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -17,6 +21,8 @@ from src.protocol.canonical import canonical_bytes
 from src.storage.key_provider import KeyProvider, KeyProviderError, KeyProviderUnavailableError, WrappedDek
 from src.storage.keyring import KeyRing
 
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
 _KMS_MAGIC = b"CPK1"
 
 
@@ -48,6 +54,31 @@ class RecordCipher:
             raise TypeError("Expected a KeyProvider implementation")
         self._keys = MappingProxyType(keys)
         self._key_provider = key_provider
+        self._kms_slots = asyncio.Semaphore(8)
+
+    async def run(self, operation: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
+        """Run only synchronous cipher work here. Keep transactions on the calling loop."""
+        if self._key_provider is None:
+            return operation(*args, **kwargs)
+
+        # Cancellation cannot interrupt a blocking provider. Keep its slot until
+        # the worker exits and retrieve late exceptions even if the caller left.
+        await self._kms_slots.acquire()
+        task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+
+        def finished(done: asyncio.Task) -> None:
+            self._kms_slots.release()
+            with suppress(asyncio.CancelledError):
+                done.exception()
+
+        task.add_done_callback(finished)
+        return await asyncio.shield(task)
+
+    async def aopen(self, tenant: str, kind: str, record_id: str, row: dict) -> dict:
+        return await self.run(self.open, tenant, kind, record_id, row)
+
+    async def aseal(self, tenant: str, kind: str, record_id: str, revision: int, value: dict) -> dict:
+        return await self.run(self.seal, tenant, kind, record_id, revision, value)
 
     @staticmethod
     def key_id(key: bytes) -> str:

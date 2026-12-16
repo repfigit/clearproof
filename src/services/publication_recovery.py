@@ -76,7 +76,7 @@ class PublicationRecoveryService:
                     )
             async with journal.store.transaction() as tx:
                 row = await journal._row(tx, identity)
-                value = journal._open(identity, row)
+                value = await journal._open(identity, row)
                 raw = bytes.fromhex("".join(value["raw_chunks"]))
             transaction = TypedTransaction.from_bytes(HexBytes(raw)).as_dict()
             await web3.eth.call(

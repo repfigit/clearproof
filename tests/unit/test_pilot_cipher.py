@@ -111,3 +111,48 @@ def test_authenticated_invalid_json_fails_with_bounded_error(raw):
     row, cipher = authenticated_row(raw)
     with pytest.raises(RecordIntegrityError, match="^Stored record authentication failed$"):
         cipher.open("tenant-a", "credential", "record-1", row)
+
+
+async def test_provider_operations_leave_loop_free_and_keep_capacity_after_cancellation():
+    import asyncio
+    import threading
+
+    from src.storage.key_provider import LocalKeyringProvider
+
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    entered = asyncio.Event()
+    release = threading.Event()
+    ring = KeyRing(KeyVersion("v1", b"a" * 32, 0))
+
+    class BlockingProvider(LocalKeyringProvider):
+        def wrap_dek(self, *args, **kwargs):
+            assert threading.get_ident() != loop_thread
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            return super().wrap_dek(*args, **kwargs)
+
+        def unwrap_dek(self, *args, **kwargs):
+            assert threading.get_ident() != loop_thread
+            return super().unwrap_dek(*args, **kwargs)
+
+    cipher = RecordCipher(ring, key_provider=BlockingProvider(ring))
+    cipher._kms_slots = asyncio.Semaphore(1)
+    args = ("tenant", "test", "record")
+    task = asyncio.create_task(cipher.aseal(*args, 1, {"sample": 1}))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cipher._kms_slots.locked()
+        retry = asyncio.create_task(cipher.aseal(*args, 1, {"sample": 2}))
+        await asyncio.sleep(0)
+        assert not retry.done()
+    finally:
+        release.set()
+    row = await asyncio.wait_for(retry, 3)
+    assert await cipher.aopen(*args, {**row, "revision": 1}) == {"sample": 2}
+    with pytest.raises(RecordIntegrityError):
+        await cipher.aopen(*args, {**row, "revision": 2})
+    assert not cipher._kms_slots.locked()

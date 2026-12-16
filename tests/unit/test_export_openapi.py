@@ -41,3 +41,44 @@ def test_export_openapi_script_entrypoint(tmp_path, monkeypatch):
     except SystemExit as exc:
         assert exc.code == 0
     assert out.is_file()
+
+
+def test_private_json_contracts_and_references():
+    app = export_openapi.create_app()
+    schema = app.openapi()
+    assert app.openapi() is schema
+    posts = {path: item["post"] for path, item in schema["paths"].items() if "post" in item}
+    assert {path for path, op in posts.items() if "requestBody" not in op} == {
+        "/auth/logout",
+        "/pilot/admin/api-keys/{key_id}/revoke",
+        "/pilot/audit/verify",
+        "/pilot/proof/jobs/{job_id}/cancel",
+        "/pilot/proof/jobs/{job_id}/retry",
+    }
+    for path in ("/pilot/admin/api-keys/{key_id}/rotate", "/pilot/audit/export"):
+        assert posts[path]["requestBody"]["required"] is False
+
+    def check_refs(node):
+        if isinstance(node, dict):
+            if "$ref" in node:
+                assert node["$ref"].startswith("#/components/schemas/")
+                assert node["$ref"].split("/")[-1] in schema["components"]["schemas"]
+            for child in node.values():
+                check_refs(child)
+        elif isinstance(node, list):
+            for child in node:
+                check_refs(child)
+
+    check_refs(schema)
+    authorize = posts["/pilot/proof/authorize"]
+    body = authorize["requestBody"]
+    assert body["required"] and body["x-max-body-bytes"] == 16384
+    ref = body["content"]["application/json"]["schema"]["$ref"]
+    model = schema["components"]["schemas"][ref.split("/")[-1]]
+    assert {"idempotency_key", "proof_json", "public_signals", "fact_ids"} <= set(model["required"])
+    signals = model["properties"]["public_signals"]
+    assert signals["minItems"] == signals["maxItems"] == 8
+    assert {"408", "413", "422"} <= authorize["responses"].keys()
+    for provider, header in (("custody", "x-clearproof-signature"), ("fireblocks", "fireblocks-webhook-signature")):
+        params = posts[f"/pilot/{provider}/{{integration_id}}"]["parameters"]
+        assert any(p["in"] == "header" and p["name"] == header and p["required"] for p in params)

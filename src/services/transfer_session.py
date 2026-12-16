@@ -285,7 +285,8 @@ class TransferSessionService:
         ):
             raise ValueError("Dynamic session or runtime lacks authorization authority")
         pii = _decode_canonical_pii("".join(session.pii_base64_chunks))
-        sealed = SealedAuthorizationInformation.seal(
+        sealed = await self._cipher.run(
+            SealedAuthorizationInformation.seal,
             self._cipher,
             tenant_id=self._principal.tenant_id,
             target_id=session.session_id,

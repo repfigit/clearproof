@@ -26,6 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+pq = ["cryptography>=51.0.0,<52"]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
@@ -34,7 +35,7 @@ dev = [
     "grpcio>=1.62",
     "pytest-cov>=7.1.0",
 ]
-all = ["clearproof[dev]"]
+all = ["clearproof[dev,pq]"]
 
 [build-system]
 requires = ["setuptools>=68"]
