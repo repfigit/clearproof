@@ -305,9 +305,9 @@ class PilotPairingVerifier:
         holder["worker"] = worker
         self._workers.append(worker)
         self._unready.add(worker)
-        if cancelled:
-            raise asyncio.CancelledError
         try:
+            if cancelled:
+                raise asyncio.CancelledError
             await self._await_ready(worker)
         finally:
             self._unready.discard(worker)

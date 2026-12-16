@@ -19,17 +19,17 @@ The legacy 16-signal `compliance.circom` profile was **retired and removed**. It
 
 ## Packages and source versions
 
-The [main source repository](https://github.com/repfigit/clearproof) is public. This developer preview uses version 0.12.0 of the npm packages.
+The [main source repository](https://github.com/repfigit/clearproof) is public. This developer preview uses version 0.12.1 of the npm packages.
 
 ```bash
-npm install @clearproof/proof@0.12.0
+npm install @clearproof/proof@0.12.1
 ```
 
-A source checkout of `main` can contain changes made after that release, even while its `package.json` files still say 0.12.0. `CHANGELOG.md` lists them under `[Unreleased]`. Compare the two before relying on either:
+A source checkout of `main` can contain changes made after that release, even while its `package.json` files still say 0.12.1. `CHANGELOG.md` lists them under `[Unreleased]`. Compare the two before relying on either:
 
 ```bash
 npm view @clearproof/proof version
-git log --oneline v0.12.0..HEAD
+git log --oneline v0.12.1..HEAD
 ```
 
 The published SDK and CLI include the pilot commands and API clients for `pilot-transfer-v3`. They do not include circuit artifacts: `@clearproof/circuits` publishes circuit sources only, with no compiled WASM and no keys. Installing a package does not create a proving environment.
