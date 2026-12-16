@@ -16,7 +16,9 @@ maintains its own version line in this file.
 ### Changed
 
 - Moved routine dependency checks to a monthly schedule.
-- Separated verifier cancellation testing from the short timeout used to test worker expiry.
+- Updated transitive npm dependencies and removed a stale nested PostCSS entry from the lockfile.
+- Fixed verifier shutdown after cancellation during worker startup. Added a regression test
+  and separated cancellation testing from the short timeout used to test worker expiry.
 - Updated the Python lockfile from FastAPI 0.167.0 to 0.168.0.
 - Refreshed the OFAC and EU address snapshot and verified the pilot tree.
   The snapshot contains 142 unique addresses, down from 143. Each pilot deployment

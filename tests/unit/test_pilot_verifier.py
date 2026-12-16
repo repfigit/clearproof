@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 from collections import deque
+from contextlib import aclosing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -123,7 +124,8 @@ async def test_pinned_snapshot_and_environment_isolation(tmp_path, artifacts, mo
     verifier = runtime(tmp_path, artifacts, b"const snarkjs={groth16:{verify:async()=>true}};")
     (tmp_path / "bundle.js").write_bytes(b"throw new Error('replacement')")
     monkeypatch.setenv("NODE_OPTIONS", "--nonexistent-option-that-would-fail")
-    result = await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["0"] * 8, expected_signals=["0"] * 8)
+    async with aclosing(verifier):
+        result = await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["0"] * 8, expected_signals=["0"] * 8)
     assert result.cryptographic_valid is True
     assert not hasattr(result, "authorized") and not hasattr(result, "valid")
 
@@ -243,7 +245,8 @@ async def test_runtime_failure_is_bounded_and_private(tmp_path, artifacts, sourc
 
 async def test_negative_pairing_result_preserves_profile(tmp_path, artifacts):
     verifier = runtime(tmp_path, artifacts, b"const snarkjs={groth16:{verify:async()=>false}};")
-    result = await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["0"] * 8, expected_signals=["0"] * 8)
+    async with aclosing(verifier):
+        result = await verifier.inspect(json.dumps(synthetic_proof()).encode(), ["0"] * 8, expected_signals=["0"] * 8)
     assert result.cryptographic_valid is False
     assert result.manifest_digest == artifacts.manifest.digest
     assert result.proof_profile == artifacts.manifest.proof_profile
@@ -302,6 +305,10 @@ async def test_cancellation_during_spawn_retains_process_ownership(tmp_path, art
         assert owned["script"].exists()
         with pytest.raises(ProcessLookupError):
             os.kill(owned["process"].pid, 0)
+        # A cancelled spawn must release readiness waiters as well as reap the child.
+        async with asyncio.timeout(2):
+            await verifier.aclose()
+        assert not verifier._directory.exists()
     finally:
         release.set()
         if not task.done():
@@ -705,8 +712,11 @@ async def test_retire_park_and_borrow_tolerate_untracked_workers(tmp_path, artif
     assert verifier._idle == deque()
     # A dead idle worker that is no longer tracked is skipped before spawning.
     verifier._idle.append(dead)
-    worker = await verifier._borrow({"worker": None})
+    holder = {"worker": None}
+    worker = await verifier._borrow(holder)
     assert worker is not dead and dead not in verifier._idle
+    await verifier._retire(holder)
+    assert worker.proc.returncode is not None
     await verifier.aclose()
 
 
@@ -725,6 +735,9 @@ async def test_aclose_waits_for_an_in_flight_spawn(tmp_path, artifacts):
     await verifier.aclose()
     assert not directory.exists()
     assert (await task).cryptographic_valid
+    # The in-flight request can park its worker after the first close returns.
+    await verifier.aclose()
+    assert not verifier.runtime_processes()
 
 
 async def test_worker_readiness_is_bounded_and_fail_closed(tmp_path, artifacts, monkeypatch):
