@@ -35,7 +35,7 @@ export const metadata = {
 
 # CLI
 
-`@clearproof/cli` provides the pilot commands (`sandbox`, `verify-pack`, `inspect-current`, `authorize-current`, `verify-history`, `doctor`, and more) for the current `pilot-transfer-v3` profile. Published npm version: **0.11.0**, checked December 6, 2026. It requires Node.js 22.12 or later.
+`@clearproof/cli` provides the pilot commands (`sandbox`, `verify-pack`, `inspect-current`, `authorize-current`, `verify-history`, `doctor`, and more) for the current `pilot-transfer-v3` profile. This developer preview uses **0.12.0**. It requires Node.js 22.12 or later.
 
 ## Install
 
@@ -46,20 +46,17 @@ clearproof --help
 
 Installation from npm was verified on September 26, 2026. You can also build from a source checkout; see [quickstart](/docs/quickstart).
 
-## Offline evaluation in the source checkout
+## Offline evaluation
 
-After building the current source, run
-`node packages/cli/dist/index.js evaluate --out ./evaluation --cases 100`
-from the repository root. Choose a new output directory. Open
+Run `clearproof evaluate --out ./evaluation --cases 100` after installation. Choose a new output directory. Open
 `summary.html` for the synthetic exchange and verification results.
 `evaluation.json` includes raw timings and file hashes. This command
 generates no Groth16 proof.
 
 Use `verify-pack --html review.html` with the usual pack and independently
-trusted public key arguments to save an offline review. These additions
-are available in the unreleased source checkout.
+trusted public key arguments to save an offline review.
 
-## Cryptography checks in the unreleased checkout
+## Cryptography checks
 
 From a trusted checkout with the CLI built, inspect the bundled algorithm inventory or run a synthetic comparison.
 
@@ -75,7 +72,7 @@ The benchmark uses disposable keys and 1 KiB synthetic payloads. It times v2 enc
 
 ## Pilot commands
 
-These commands are in 0.11.0 and the source checkout (`report` from 0.6.0; `sandbox` and `verify-pack` from 0.9.0). Most call the authenticated pilot API; `sandbox`, `verify-pack`, `verify-history` and `doctor` run offline.
+These commands are in 0.12.0 and the source checkout (`report` from 0.6.0; `sandbox` and `verify-pack` from 0.9.0). Most call the authenticated pilot API; `sandbox`, `verify-pack`, `verify-history` and `doctor` run offline.
 
 | Command | Purpose |
 | --- | --- |
