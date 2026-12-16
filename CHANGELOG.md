@@ -11,13 +11,18 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
+Public developer preview for synthetic evaluation. The pilot still uses Groth16 and HPKE v2.
+Experimental hybrid packets stay offline. Circuits and contracts await independent audit,
+and proving keys remain development-only.
+
 ### Added
 
 - Offline `crypto assess` and `crypto benchmark` commands, an experimental signed hybrid HPKE packet for synthetic data and a Node-to-Python interoperability fixture.
 - Opt-in paged sanctions screening with encrypted retries, cumulative counts and a final inventory check.
 - CLI `evaluate` for offline synthetic exchange benchmarks and `verify-pack --html` for aggregate review.
 - `scripts/export_audit_scope.py` to fingerprint tracked audit inputs and compare clean checkouts.
-
 - OpenAPI request schemas for 35 pilot operations, including upload limits and required webhook headers.
   The API continues to authenticate private requests before parsing their bounded bodies.
 
@@ -25,7 +30,7 @@ maintains its own version line in this file.
 
 - Re-screening now accepts up to 4,096 addresses through bounded commitments and reads retained
   sessions containing encrypted authorization information using the canonical JSON decoder.
-
+- The API image now installs Python where the non-root runtime user can start the service.
 - Provider-backed record encryption and decryption now run in bounded worker threads during asynchronous
   storage operations. Proof job retries decrypt the original request once.
 - PostgreSQL collation tests preserve hostless Unix socket connection settings.
