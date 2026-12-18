@@ -13,7 +13,7 @@
 
 # linux/amd64 only: the pinned Circom release binary below is amd64. On arm64 hosts
 # Docker runs the image under emulation, which is slower but produces the same result.
-FROM --platform=linux/amd64 ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM --platform=linux/amd64 ghcr.io/astral-sh/uv:0.13.16@sha256:492bbd8e3e2c99944a4c1d7b27710e89394d969552b744997797029223094c09 AS uv
 
 FROM --platform=linux/amd64 node:26-bookworm@sha256:b355f0cc26c413eda7a4e04be3d14a992b5aa37ee2a5d772f626f01f77c47255
 
