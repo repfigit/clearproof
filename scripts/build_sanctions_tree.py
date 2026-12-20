@@ -67,15 +67,10 @@ OFAC_CONS_ADVANCED_XML_URL = os.environ.get(
     "OFAC_CONS_ADVANCED_XML_URL",
     "https://sanctionslistservice.ofac.treas.gov/api/download/cons_advanced.xml",
 )
-# EU FSF requires a stable, well-known public token. Without it the endpoint
-# returns 403. The token is base64("token-2017") and has been treated as a
-# de-facto public handle by DG FISMA since 2017; OpenSanctions and every
-# mainstream open-source sanctions tool use it. If the EU ever rotates it,
-# override via the EU_SANCTIONS_URL env var.
-EU_SANCTIONS_URL = os.environ.get(
-    "EU_SANCTIONS_URL",
-    "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw",
-)
+# Public catalogue link. An operator's crawler URL can contain a private token.
+# Read it only for the request. Never persist it in the public source manifest.
+EU_SANCTIONS_URL = "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content"
+EU_PUBLIC_DOWNLOAD = EU_SANCTIONS_URL + "?token=dG9rZW4tMjAxNw"
 
 HTTP_TIMEOUT = 60  # seconds
 
@@ -323,28 +318,45 @@ async def fetch_ofac_consolidated_xml(client: httpx.AsyncClient) -> tuple[list[s
 
 async def fetch_eu_sanctions_xml(client: httpx.AsyncClient) -> tuple[list[str], dict[str, Any]]:
     addresses: list[str] = []
-    meta: dict[str, Any] = {"source": EU_SANCTIONS_URL, "fetched": False, "error": None}
+    url = os.environ.get("EU_SANCTIONS_URL") or EU_PUBLIC_DOWNLOAD
+    source = EU_SANCTIONS_URL if url.partition("?")[0] == EU_SANCTIONS_URL else "configured EU sanctions XML"
+    meta: dict[str, Any] = {"source": source, "fetched": False, "error": None}
 
     try:
-        print(f"  Fetching EU sanctions XML from {EU_SANCTIONS_URL} ...")
-        resp = await client.get(EU_SANCTIONS_URL, timeout=HTTP_TIMEOUT, follow_redirects=True)
+        print("  Fetching EU sanctions XML ...")
+        resp = await client.get(url, timeout=HTTP_TIMEOUT, follow_redirects=True)
         resp.raise_for_status()
         meta["status_code"] = resp.status_code
         meta["content_length"] = len(resp.content)
         meta["sha256"] = sha256_bytes(resp.content)
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
-        root = ET.fromstring(resp.content)
-        entities = _validate_eu_sanctions_xml(root)
-        addresses.extend(_extract_addresses_from_entries(entities, check_crypto_tags=False))
+        media_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+        prefix = resp.content[:512].lstrip().lower()
+        if media_type in {"text/html", "application/xhtml+xml"} or prefix.startswith((b"<!doctype html", b"<html")):
+            meta["error"] = "EU feed returned HTML instead of XML. Check EU Login and the EU_SANCTIONS_URL secret."
+        else:
+            root = ET.fromstring(resp.content)
+            entities = _validate_eu_sanctions_xml(root)
+            addresses.extend(_extract_addresses_from_entries(entities, check_crypto_tags=False))
+            meta["fetched"] = True
+            meta["addresses_found"] = len(set(addresses))
+            print(f"    Found {meta['addresses_found']} addresses in EU sanctions XML")
 
-        meta["fetched"] = True
-        meta["addresses_found"] = len(set(addresses))
-        print(f"    Found {meta['addresses_found']} addresses in EU sanctions XML")
-
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        meta["status_code"] = status
+        meta["error"] = f"HTTP {status}"
+        if status in (401, 403):
+            meta["error"] += ". Check the EU_SANCTIONS_URL crawler secret."
+    except ET.ParseError as exc:
+        line, column = exc.position
+        meta["error"] = f"Malformed EU sanctions XML at line {line}, column {column}"
     except Exception as exc:
-        meta["error"] = str(exc)
-        print(f"    EU sanctions XML fetch failed: {exc}")
+        # HTTPX exception messages may include the entire token-bearing URL.
+        meta["error"] = type(exc).__name__
+    if meta["error"]:
+        print(f"    EU sanctions XML fetch failed: {meta['error']}")
 
     return addresses, meta
 

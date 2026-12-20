@@ -617,6 +617,10 @@ def test_w3_11_sanctions_update_workflow_pins_base_sha_and_artifact_digests():
     update_job = wf["jobs"]["update-sanctions-tree"]
     publish_job = wf["jobs"]["publish-sanctions-pr"]
 
+    feed_step = next(s for s in update_job["steps"] if s.get("name") == "Build normalized sanctions address list")
+    assert feed_step["env"]["EU_SANCTIONS_URL"] == "${{ secrets.EU_SANCTIONS_URL }}"
+    assert str(wf).count("secrets.EU_SANCTIONS_URL") == 1
+
     assert "base_sha" in update_job["outputs"]
     assert "sanctions_sha256" in update_job["outputs"]
     assert "pilot_sanctions_sha256" in update_job["outputs"]

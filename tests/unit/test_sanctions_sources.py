@@ -20,6 +20,11 @@ FETCHERS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def isolate_eu_feed(monkeypatch):
+    monkeypatch.delenv("EU_SANCTIONS_URL", raising=False)
+
+
 @pytest.mark.parametrize("namespace", ["", ' xmlns="urn:synthetic-sanctions"'])
 async def test_ofac_xml_extracts_crypto_features_ids_and_raw_text(namespace):
     payload = (
@@ -188,7 +193,9 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
         assert requests == []
         assert manifest["sources"] == {"mode": "offline"}
     else:
-        assert requests == [url for _, url in FETCHERS]
+        assert requests == [builder.OFAC_SDN_XML_URL, builder.OFAC_CONS_ADVANCED_XML_URL, builder.EU_PUBLIC_DOWNLOAD]
+        assert manifest["sources"]["eu_sanctions_xml"]["source"] == builder.EU_SANCTIONS_URL
+        assert "?token=" not in listing.read_text()
         assert all(source["fetched"] and source["error"] is None for source in manifest["sources"].values())
     before = listing.read_bytes()
     assert builder.verify_list() is True
@@ -259,12 +266,13 @@ def test_committed_address_list_is_canonical():
 
 async def test_live_feed_failure_aborts_without_overwriting_existing_list(outputs, monkeypatch, capsys):
     listing = outputs
+    monkeypatch.setenv("EU_SANCTIONS_URL", "")
     await builder.main(offline=True)
     before = listing.read_bytes()
 
     def serve(request):
         url = str(request.url)
-        if url == builder.EU_SANCTIONS_URL:
+        if url == builder.EU_PUBLIC_DOWNLOAD:
             return httpx.Response(503, text="outage")
         if url == builder.OFAC_SDN_XML_URL:
             return httpx.Response(
@@ -338,3 +346,49 @@ async def test_xml_schema_validation_rejects_malformed_or_stub_feeds(fetcher, bo
     ) as client:
         addresses, meta = await fetcher(client)
     assert addresses == [] and meta["fetched"] is False and meta["error"]
+
+
+@pytest.mark.parametrize(
+    "status,body,media_type,reason",
+    [
+        (401, b"", "text/plain", "HTTP 401"),
+        (403, b"", "text/plain", "HTTP 403"),
+        (200, b"login", "text/html; charset=UTF-8", "HTML instead of XML"),
+        (200, b"  <!DOCTYPE html><html>EU Login</html>", "text/plain", "HTML instead of XML"),
+        (200, b"<export>", "application/xml", "Malformed EU sanctions XML"),
+    ],
+)
+async def test_eu_access_failures_are_actionable_and_private(monkeypatch, capsys, status, body, media_type, reason):
+    secret = "synthetic-crawler-identifier"
+    url = f"{builder.EU_SANCTIONS_URL}?token={secret}"
+    monkeypatch.setenv("EU_SANCTIONS_URL", url)
+
+    def serve(request):
+        assert str(request.url) == url
+        return httpx.Response(status, content=body, headers={"Content-Type": media_type})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        addresses, meta = await builder.fetch_eu_sanctions_xml(client)
+    assert addresses == [] and meta["fetched"] is False
+    assert reason in meta["error"] and meta["status_code"] == status
+    log = capsys.readouterr().out
+    assert reason in log
+    assert secret not in log + json.dumps(meta)
+
+
+@pytest.mark.parametrize("failure", [True, False])
+async def test_eu_configured_url_is_request_only(monkeypatch, capsys, failure):
+    url = "https://example.invalid/synthetic-private-path?token=synthetic-private-token"
+    monkeypatch.setenv("EU_SANCTIONS_URL", url)
+
+    def serve(request):
+        assert str(request.url) == url
+        if failure:
+            raise httpx.ReadTimeout(f"timeout for {url}", request=request)
+        return httpx.Response(200, text='<export><sanctionEntity logicalId="1"><nameAlias/></sanctionEntity></export>')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        _, meta = await builder.fetch_eu_sanctions_xml(client)
+    assert meta["fetched"] is not failure
+    assert meta["error"] == ("ReadTimeout" if failure else None)
+    assert "synthetic-private" not in capsys.readouterr().out + json.dumps(meta)
