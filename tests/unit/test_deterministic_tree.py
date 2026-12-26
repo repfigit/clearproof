@@ -48,7 +48,7 @@ class TestAddressNormalization:
 
 class TestAddressList:
     def test_version(self):
-        assert BUILD_SCRIPT_VERSION == "2.0.0"
+        assert BUILD_SCRIPT_VERSION == "2.1.0"
 
     def test_canonical_list_is_order_independent_and_deduplicated(self):
         addrs = [

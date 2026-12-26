@@ -125,7 +125,6 @@ async def test_fetch_reuses_feed_fetchers_without_network(tmp_path, monkeypatch)
     monkeypatch.setattr(feeds, "fetch_ofac_sdn_xml", fake("sdn", [A]))
     monkeypatch.setattr(feeds, "fetch_ofac_consolidated_xml", fake("xml", [B.upper().replace("0X", "0x")]))
     monkeypatch.setattr(feeds, "fetch_eu_sanctions_xml", fake("eu", [C, A]))
-    monkeypatch.setattr(feeds, "KNOWN_OFAC_ADDRESSES", [C])
     output = tmp_path / "pilot.json"
     assert await builder.main(["--fetch", "--output", str(output)]) == 0
     artifact = json.loads(output.read_text())
@@ -133,14 +132,13 @@ async def test_fetch_reuses_feed_fetchers_without_network(tmp_path, monkeypatch)
     assert artifact["sorted_addresses"] == sorted([A, B, C])
     assert artifact["input"]["kind"] == "live-feeds"
     assert set(artifact["input"]["sources"]) == {
-        "hardcoded_ofac",
         "ofac_sdn_xml",
         "ofac_consolidated_xml",
         "eu_sanctions_xml",
     }
 
 
-async def test_offline_fetch_uses_only_hardcoded_addresses(tmp_path, monkeypatch):
+async def test_offline_fetch_uses_only_synthetic_addresses(tmp_path, monkeypatch):
     async def forbidden(client):
         raise AssertionError("offline mode must not fetch")
 
@@ -149,7 +147,16 @@ async def test_offline_fetch_uses_only_hardcoded_addresses(tmp_path, monkeypatch
     assert await builder.main(["--fetch", "--offline", "--output", str(output)]) == 0
     artifact = json.loads(output.read_text())
     assert artifact["input"]["kind"] == "offline"
-    assert artifact["address_count"] == len({feeds.normalize_address(a) for a in feeds.KNOWN_OFAC_ADDRESSES})
+    assert artifact["sorted_addresses"] == sorted(feeds.OFFLINE_SYNTHETIC_ADDRESSES)
+    assert set(artifact["input"]["sources"]) == {"offline_synthetic"}
+
+
+async def test_empty_address_list_is_refused(tmp_path, capsys):
+    source = address_list(tmp_path / "feeds.json", [])
+    output = tmp_path / "pilot.json"
+    assert await builder.main(["--input", str(source), "--output", str(output)]) == 1
+    assert not output.exists()
+    assert "empty" in capsys.readouterr().err
 
 
 async def test_offline_requires_fetch(capsys):
@@ -183,9 +190,12 @@ def test_normalize_address_rejects_instead_of_padding_or_truncating(token):
     assert feeds._looks_like_eth_address(token) is False
 
 
-def test_hardcoded_lists_contain_only_well_formed_addresses():
-    for address in feeds.KNOWN_OFAC_ADDRESSES:
-        assert feeds.normalize_address(address) == address.lower()
+def test_offline_addresses_are_well_formed_and_absent_from_the_committed_list():
+    with open(feeds.OUTPUT_PATH) as handle:
+        committed = set(json.load(handle)["sorted_addresses"])
+    for address in feeds.OFFLINE_SYNTHETIC_ADDRESSES:
+        assert feeds.normalize_address(address) == address
+        assert address not in committed
 
 
 async def test_fetch_aborts_without_writing_when_a_feed_fails(tmp_path, monkeypatch, capsys):

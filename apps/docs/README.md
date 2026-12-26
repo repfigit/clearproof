@@ -58,11 +58,20 @@ inventory check prevents those declarations from drifting from the sitemap.
 Use Node.js 24 LTS to match the Vercel project. Run one docs build or development
 server at a time because they share `.next` output.
 
-The root npm overrides pin Zod to 4.3.6 for Nextra only. Nextra 4.6.1 removes
-`children` before validating its required layout schema, which fails with Zod
-4.4.3. See [upstream issue 5036](https://github.com/shuding/nextra/issues/5036).
-Remove these overrides after upgrading to a fixed Nextra release and checking
-all pages, including the 404 page. Development uses Webpack to avoid the current
+The root npm overrides select Zod 4.6.7 for Nextra and its documentation theme.
+Keep Zod at 4.6.6 or newer for [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5).
+Nextra 4.6.1 extracts `children` before validating the remaining layout options
+but still requires that field in the schema ([upstream issue 5036](https://github.com/shuding/nextra/issues/5036)).
+The Webpack loader in `nextra-layout-loader.cjs` omits only that field from the
+theme options check. Nextra renders the original children separately.
+
+When the theme changes, check whether it still needs this workaround. The loader
+fails the build if its target changes. Once upstream fixes the issue, remove the
+loader, its Webpack rule and its unit test. Check the resolved Zod version before
+removing the overrides. Run the production build and browser tests, including the
+404 page, and check `npm audit --omit=dev --audit-level=high` at the repository root.
+
+Development uses Webpack to avoid the current
 Turbopack MDX import-alias failure in this monorepo.
 
 The root PostCSS override selects 8.5.29 to replace Next 15's older transitive

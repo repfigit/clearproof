@@ -12,7 +12,7 @@ Poseidon tree, its ``--depth`` option and its leaf-hash test vectors were remove
 
 Usage:
     python scripts/build_sanctions_tree.py
-    python scripts/build_sanctions_tree.py --offline   # skip HTTP fetches
+    python scripts/build_sanctions_tree.py --offline   # synthetic development addresses only
     python scripts/build_sanctions_tree.py --verify    # re-check the written list
 
 Deterministic guarantee:
@@ -41,7 +41,7 @@ import httpx
 # Build script version — increment on any change to normalization or tree logic
 # ---------------------------------------------------------------------------
 
-BUILD_SCRIPT_VERSION = "2.0.0"  # 2.0.0: address list only; legacy Poseidon tree removed
+BUILD_SCRIPT_VERSION = "2.1.0"  # 2.1.0: live builds use feed addresses only; an SDN feed without addresses fails
 ARTIFACT_SCHEMA = "clearproof-sanctions-address-list-v1"
 
 # ---------------------------------------------------------------------------
@@ -67,39 +67,23 @@ OFAC_CONS_ADVANCED_XML_URL = os.environ.get(
     "OFAC_CONS_ADVANCED_XML_URL",
     "https://sanctionslistservice.ofac.treas.gov/api/download/cons_advanced.xml",
 )
-# EU FSF requires a stable, well-known public token. Without it the endpoint
-# returns 403. The token is base64("token-2017") and has been treated as a
-# de-facto public handle by DG FISMA since 2017; OpenSanctions and every
-# mainstream open-source sanctions tool use it. If the EU ever rotates it,
-# override via the EU_SANCTIONS_URL env var.
-EU_SANCTIONS_URL = os.environ.get(
-    "EU_SANCTIONS_URL",
-    "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content?token=dG9rZW4tMjAxNw",
-)
+# Public catalogue link. An operator's crawler URL can contain a private token.
+# Read it only for the request. Never persist it in the public source manifest.
+EU_SANCTIONS_URL = "https://webgate.ec.europa.eu/fsd/fsf/public/files/xmlFullSanctionsList_1_1/content"
+EU_PUBLIC_DOWNLOAD = EU_SANCTIONS_URL + "?token=dG9rZW4tMjAxNw"
 
 HTTP_TIMEOUT = 60  # seconds
 
 # ---------------------------------------------------------------------------
-# Known OFAC-sanctioned crypto addresses (hardcoded fallback)
+# Offline development addresses
 # ---------------------------------------------------------------------------
 
-KNOWN_OFAC_ADDRESSES: list[str] = [
-    "0x8589427373D6D84E98730D7795D8f6f8731FDA16",  # Tornado Cash
-    "0x722122dF12D4e14e13Ac3b6895a86e84145b6967",  # Tornado Cash
-    "0xDD4c48C0B24039969fC16D1cdF626eaB821d3384",  # Tornado Cash
-    "0xd90e2f925DA726b50C4Ed8D0Fb90Ad053324F31b",  # Tornado Cash
-    "0xd96f2B1c14Db8458374d9Aca76E26c3D18364307",  # Tornado Cash
-    "0x4736dCf1b7A3d580672CcE6E7c65cd5cc9cFBfA9",  # Tornado Cash
-    "0xD4B88Df4D29F5CedD6857912842cff3b20C8Cfa3",  # Tornado Cash
-    "0x910Cbd523D972eb0a6f4cAe4618aD62622b39DbF",  # Tornado Cash
-    "0xA160cdAB225685dA1d56aa342Ad8841c3b53f291",  # Tornado Cash
-    "0xFD8610d20aA15b7B2E3Be39B396a1bC3516c7144",  # Tornado Cash
-    "0xF60dD140cFf0706bAE9Cd734Ac3683696B445d00",  # Tornado Cash
-    "0x179f48C78f57A3A78f0608cC9197B8972921d1D2",  # Blender.io
-    "0xb541fc07bC7619fD4062A54d96268525cBC6FfEF",  # Blender.io
-    "0x7F367cC41522cE07553e823bf3be79A889debe1B",  # Lazarus Group
-    "0xd882cFc20F52f2599D84b8e8D58C7FB62cfE344b",  # Lazarus Group
-    "0x7f19720a857f834887fc9a7bc0a0fbe7fc7f8102",  # Garantex (was a truncated 39-hex-digit copy)
+# Synthetic and unlisted. Used only by `--offline`; never merged into a live build.
+# Do not add real addresses here: a hardcoded entry outlives its delisting.
+OFFLINE_SYNTHETIC_ADDRESSES: list[str] = [
+    "0x" + "a1" * 20,
+    "0x" + "b2" * 20,
+    "0x" + "c3" * 20,
 ]
 
 # Patterns that signal a crypto wallet address in XML/CSV text
@@ -275,6 +259,9 @@ async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict
         root = ET.fromstring(resp.content)
         entries = _validate_ofac_sdn_xml(root)
         addresses.extend(_extract_addresses_from_entries(entries, check_crypto_tags=True))
+        if not addresses:
+            # The SDN list always carries EVM addresses; none means the format changed.
+            raise ValueError("OFAC SDN XML contains no EVM addresses")
 
         meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
@@ -323,28 +310,45 @@ async def fetch_ofac_consolidated_xml(client: httpx.AsyncClient) -> tuple[list[s
 
 async def fetch_eu_sanctions_xml(client: httpx.AsyncClient) -> tuple[list[str], dict[str, Any]]:
     addresses: list[str] = []
-    meta: dict[str, Any] = {"source": EU_SANCTIONS_URL, "fetched": False, "error": None}
+    url = os.environ.get("EU_SANCTIONS_URL") or EU_PUBLIC_DOWNLOAD
+    source = EU_SANCTIONS_URL if url.partition("?")[0] == EU_SANCTIONS_URL else "configured EU sanctions XML"
+    meta: dict[str, Any] = {"source": source, "fetched": False, "error": None}
 
     try:
-        print(f"  Fetching EU sanctions XML from {EU_SANCTIONS_URL} ...")
-        resp = await client.get(EU_SANCTIONS_URL, timeout=HTTP_TIMEOUT, follow_redirects=True)
+        print("  Fetching EU sanctions XML ...")
+        resp = await client.get(url, timeout=HTTP_TIMEOUT, follow_redirects=True)
         resp.raise_for_status()
         meta["status_code"] = resp.status_code
         meta["content_length"] = len(resp.content)
         meta["sha256"] = sha256_bytes(resp.content)
         meta["last_modified"] = resp.headers.get("Last-Modified", "unknown")
 
-        root = ET.fromstring(resp.content)
-        entities = _validate_eu_sanctions_xml(root)
-        addresses.extend(_extract_addresses_from_entries(entities, check_crypto_tags=False))
+        media_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+        prefix = resp.content[:512].lstrip().lower()
+        if media_type in {"text/html", "application/xhtml+xml"} or prefix.startswith((b"<!doctype html", b"<html")):
+            meta["error"] = "EU feed returned HTML instead of XML. Check EU Login and the EU_SANCTIONS_URL secret."
+        else:
+            root = ET.fromstring(resp.content)
+            entities = _validate_eu_sanctions_xml(root)
+            addresses.extend(_extract_addresses_from_entries(entities, check_crypto_tags=False))
+            meta["fetched"] = True
+            meta["addresses_found"] = len(set(addresses))
+            print(f"    Found {meta['addresses_found']} addresses in EU sanctions XML")
 
-        meta["fetched"] = True
-        meta["addresses_found"] = len(set(addresses))
-        print(f"    Found {meta['addresses_found']} addresses in EU sanctions XML")
-
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        meta["status_code"] = status
+        meta["error"] = f"HTTP {status}"
+        if status in (401, 403):
+            meta["error"] += ". Check the EU_SANCTIONS_URL crawler secret."
+    except ET.ParseError as exc:
+        line, column = exc.position
+        meta["error"] = f"Malformed EU sanctions XML at line {line}, column {column}"
     except Exception as exc:
-        meta["error"] = str(exc)
-        print(f"    EU sanctions XML fetch failed: {exc}")
+        # HTTPX exception messages may include the entire token-bearing URL.
+        meta["error"] = type(exc).__name__
+    if meta["error"]:
+        print(f"    EU sanctions XML fetch failed: {meta['error']}")
 
     return addresses, meta
 
@@ -435,28 +439,24 @@ async def main(offline: bool = False, verify: bool = False) -> None:
     source_meta: dict[str, Any] = {}
     counts: dict[str, int] = {}
 
-    all_addresses.extend(KNOWN_OFAC_ADDRESSES)
-    counts["hardcoded_ofac"] = len(KNOWN_OFAC_ADDRESSES)
-    print(f"\n[1/4] Loaded {len(KNOWN_OFAC_ADDRESSES)} hardcoded OFAC addresses")
-
     if not offline:
         async with httpx.AsyncClient(
             headers={"User-Agent": "clearproof-sanctions-fetcher/1.0"},
             follow_redirects=True,
         ) as client:
-            print("\n[2/4] Fetching OFAC SDN XML ...")
+            print("\n[1/3] Fetching OFAC SDN XML ...")
             sdn_addrs, sdn_meta = await fetch_ofac_sdn_xml(client)
             all_addresses.extend(sdn_addrs)
             source_meta["ofac_sdn_xml"] = sdn_meta
             counts["ofac_sdn_xml"] = len(set(sdn_addrs))
 
-            print("\n[3/4] Fetching OFAC consolidated XML ...")
+            print("\n[2/3] Fetching OFAC consolidated XML ...")
             xml_addrs, cons_meta = await fetch_ofac_consolidated_xml(client)
             all_addresses.extend(xml_addrs)
             source_meta["ofac_consolidated_xml"] = cons_meta
             counts["ofac_consolidated_xml"] = len(set(xml_addrs))
 
-            print("\n[4/4] Fetching EU sanctions XML ...")
+            print("\n[3/3] Fetching EU sanctions XML ...")
             eu_addrs, eu_meta = await fetch_eu_sanctions_xml(client)
             all_addresses.extend(eu_addrs)
             source_meta["eu_sanctions_xml"] = eu_meta
@@ -470,7 +470,9 @@ async def main(offline: bool = False, verify: bool = False) -> None:
             )
             sys.exit(1)
     else:
-        print("\n[2-4/4] Skipped HTTP fetches (--offline mode)")
+        all_addresses.extend(OFFLINE_SYNTHETIC_ADDRESSES)
+        counts["offline_synthetic"] = len(OFFLINE_SYNTHETIC_ADDRESSES)
+        print("\nSkipped HTTP fetches (--offline mode); using synthetic development addresses")
         source_meta["mode"] = "offline"
 
     addresses = canonical_address_list(all_addresses)
@@ -507,7 +509,7 @@ async def main(offline: bool = False, verify: bool = False) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build the normalized sanctions address list (deterministic)")
-    parser.add_argument("--offline", action="store_true", help="Skip HTTP fetches; use only hardcoded addresses")
+    parser.add_argument("--offline", action="store_true", help="Skip HTTP fetches; synthetic addresses only")
     parser.add_argument("--verify", action="store_true", help="Re-check the written list is canonical")
     args = parser.parse_args()
     asyncio.run(main(offline=args.offline, verify=args.verify))

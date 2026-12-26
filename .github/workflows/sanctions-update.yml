@@ -66,6 +66,8 @@ jobs:
 
       - name: Build normalized sanctions address list
         # Normalized OFAC/EU address list; build_pilot_sanctions_tree.py derives the pilot tree from it.
+        env:
+          EU_SANCTIONS_URL: ${{ secrets.EU_SANCTIONS_URL }}
         run: uv run python scripts/build_sanctions_tree.py
 
       # Pilot tree is derived from the same normalized feed output and independently re-verified.

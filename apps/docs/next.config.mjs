@@ -1,5 +1,6 @@
 import nextra from 'nextra';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { securityHeaders } from './security-headers.mjs';
 
 const withNextra = nextra({});
@@ -30,6 +31,11 @@ export default withNextra({
     ];
   },
   webpack(config, { isServer }) {
+    config.module.rules.push({
+      test: /[\\/]nextra-theme-docs[\\/]dist[\\/]layout\.js$/,
+      enforce: 'pre',
+      loader: fileURLToPath(new URL('./nextra-layout-loader.cjs', import.meta.url)),
+    });
     if (isServer) {
       // Next 15's external-package matcher only matches node_modules paths;
       // npm workspaces resolve this package to packages/content instead.

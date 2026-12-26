@@ -99,7 +99,11 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def load_inputs(args: argparse.Namespace) -> tuple[PilotSanctionsTree, SignedRootSnapshot, RootTrustStore]:
-    tree = PilotSanctionsTree.from_artifact(json.loads(Path(args.artifact).read_text()))
+    artifact = json.loads(Path(args.artifact).read_text())
+    tree = PilotSanctionsTree.from_artifact(artifact)
+    provenance = artifact.get("input") or {}
+    if provenance.get("kind") == "offline" or provenance.get("sources") == {"mode": "offline"}:
+        raise PublishError("Artifact was built with --offline synthetic addresses; refusing to publish")
     signed = SignedRootSnapshot.model_validate_json(Path(args.approval).read_text())
     authorities = json.loads(Path(args.trust).read_text())
     if type(authorities) is not list:

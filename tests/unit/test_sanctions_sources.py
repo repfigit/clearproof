@@ -13,11 +13,18 @@ from scripts import build_sanctions_tree as builder
 
 ADDRESS = "0x" + "12" * 20
 OTHER = "0x" + "34" * 20
+SEED = "0x" + "56" * 20
+OTHER_SEED = "0x" + "78" * 20
 FETCHERS = [
     (builder.fetch_ofac_sdn_xml, builder.OFAC_SDN_XML_URL),
     (builder.fetch_ofac_consolidated_xml, builder.OFAC_CONS_ADVANCED_XML_URL),
     (builder.fetch_eu_sanctions_xml, builder.EU_SANCTIONS_URL),
 ]
+
+
+@pytest.fixture(autouse=True)
+def isolate_eu_feed(monkeypatch):
+    monkeypatch.delenv("EU_SANCTIONS_URL", raising=False)
 
 
 @pytest.mark.parametrize("namespace", ["", ' xmlns="urn:synthetic-sanctions"'])
@@ -134,7 +141,7 @@ def outputs(tmp_path, monkeypatch):
     listing = artifacts / "sanctions_tree.json"
     monkeypatch.setattr(builder, "ARTIFACTS_DIR", str(artifacts))
     monkeypatch.setattr(builder, "OUTPUT_PATH", str(listing))
-    monkeypatch.setattr(builder, "KNOWN_OFAC_ADDRESSES", [ADDRESS, ADDRESS.upper(), OTHER])
+    monkeypatch.setattr(builder, "OFFLINE_SYNTHETIC_ADDRESSES", [SEED, SEED.upper(), OTHER_SEED])
     return listing
 
 
@@ -156,7 +163,7 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
                 200,
                 text=(
                     f'<Sanctions><DistinctParties><DistinctParty FixedRef="2"><Profile ID="2"/> '
-                    f"{ADDRESS} </DistinctParty></DistinctParties></Sanctions>"
+                    f"{ADDRESS.upper()} {OTHER} </DistinctParty></DistinctParties></Sanctions>"
                 ),
             )
         return httpx.Response(
@@ -176,19 +183,24 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
     await builder.main(offline=offline)
     data = json.loads(listing.read_text())
     assert data["schema_version"] == builder.ARTIFACT_SCHEMA
-    # Duplicate normalized inputs collapse; the list is lexicographic.
-    assert data["sorted_addresses"] == sorted({ADDRESS, OTHER}) and data["address_count"] == 2
-    assert data["address_list_digest"] == hashlib.sha256(f"{ADDRESS}\n{OTHER}".encode()).hexdigest()
+    # Duplicate normalized inputs collapse; the list is lexicographic. Seeds never enter a live
+    # build, so an address that every feed has delisted cannot stay on the list.
+    expected = [SEED, OTHER_SEED] if offline else [ADDRESS, OTHER]
+    assert data["sorted_addresses"] == expected and data["address_count"] == len(expected)
+    assert data["address_list_digest"] == hashlib.sha256("\n".join(expected).encode()).hexdigest()
     assert "root" not in data and "depth" not in data
     manifest = data["source_manifest"]
-    assert manifest["total_unique_addresses"] == 2
+    assert manifest["total_unique_addresses"] == len(expected)
+    assert ("offline_synthetic" in manifest["address_counts_per_source"]) is offline
     assert manifest["normalization_spec"]["ens_resolution"] == "never"
     assert manifest["build_script_hash"] == hashlib.sha256(Path(builder.__file__).read_bytes()).hexdigest()
     if offline:
         assert requests == []
         assert manifest["sources"] == {"mode": "offline"}
     else:
-        assert requests == [url for _, url in FETCHERS]
+        assert requests == [builder.OFAC_SDN_XML_URL, builder.OFAC_CONS_ADVANCED_XML_URL, builder.EU_PUBLIC_DOWNLOAD]
+        assert manifest["sources"]["eu_sanctions_xml"]["source"] == builder.EU_SANCTIONS_URL
+        assert "?token=" not in listing.read_text()
         assert all(source["fetched"] and source["error"] is None for source in manifest["sources"].values())
     before = listing.read_bytes()
     assert builder.verify_list() is True
@@ -196,6 +208,30 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
         await builder.main(verify=True)
     assert result.value.code == 0
     assert listing.read_bytes() == before
+
+
+async def test_live_build_fails_when_only_the_sdn_feed_has_no_addresses(outputs, monkeypatch, capsys):
+    """Another feed's addresses must not hide an SDN format change that drops every OFAC wallet."""
+
+    async def other_feed(client):
+        return [OTHER], {"fetched": True, "error": None}
+
+    payload = "<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry></sdnList>"
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        builder.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, text=payload)), **kwargs
+        ),
+    )
+    monkeypatch.setattr(builder, "fetch_ofac_consolidated_xml", other_feed)
+    monkeypatch.setattr(builder, "fetch_eu_sanctions_xml", other_feed)
+    with pytest.raises(SystemExit) as result:
+        await builder.main()
+    assert result.value.code == 1
+    assert not outputs.exists()
+    assert "ofac_sdn_xml" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -259,12 +295,13 @@ def test_committed_address_list_is_canonical():
 
 async def test_live_feed_failure_aborts_without_overwriting_existing_list(outputs, monkeypatch, capsys):
     listing = outputs
+    monkeypatch.setenv("EU_SANCTIONS_URL", "")
     await builder.main(offline=True)
     before = listing.read_bytes()
 
     def serve(request):
         url = str(request.url)
-        if url == builder.EU_SANCTIONS_URL:
+        if url == builder.EU_PUBLIC_DOWNLOAD:
             return httpx.Response(503, text="outage")
         if url == builder.OFAC_SDN_XML_URL:
             return httpx.Response(
@@ -338,3 +375,49 @@ async def test_xml_schema_validation_rejects_malformed_or_stub_feeds(fetcher, bo
     ) as client:
         addresses, meta = await fetcher(client)
     assert addresses == [] and meta["fetched"] is False and meta["error"]
+
+
+@pytest.mark.parametrize(
+    "status,body,media_type,reason",
+    [
+        (401, b"", "text/plain", "HTTP 401"),
+        (403, b"", "text/plain", "HTTP 403"),
+        (200, b"login", "text/html; charset=UTF-8", "HTML instead of XML"),
+        (200, b"  <!DOCTYPE html><html>EU Login</html>", "text/plain", "HTML instead of XML"),
+        (200, b"<export>", "application/xml", "Malformed EU sanctions XML"),
+    ],
+)
+async def test_eu_access_failures_are_actionable_and_private(monkeypatch, capsys, status, body, media_type, reason):
+    secret = "synthetic-crawler-identifier"
+    url = f"{builder.EU_SANCTIONS_URL}?token={secret}"
+    monkeypatch.setenv("EU_SANCTIONS_URL", url)
+
+    def serve(request):
+        assert str(request.url) == url
+        return httpx.Response(status, content=body, headers={"Content-Type": media_type})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        addresses, meta = await builder.fetch_eu_sanctions_xml(client)
+    assert addresses == [] and meta["fetched"] is False
+    assert reason in meta["error"] and meta["status_code"] == status
+    log = capsys.readouterr().out
+    assert reason in log
+    assert secret not in log + json.dumps(meta)
+
+
+@pytest.mark.parametrize("failure", [True, False])
+async def test_eu_configured_url_is_request_only(monkeypatch, capsys, failure):
+    url = "https://example.invalid/synthetic-private-path?token=synthetic-private-token"
+    monkeypatch.setenv("EU_SANCTIONS_URL", url)
+
+    def serve(request):
+        assert str(request.url) == url
+        if failure:
+            raise httpx.ReadTimeout(f"timeout for {url}", request=request)
+        return httpx.Response(200, text='<export><sanctionEntity logicalId="1"><nameAlias/></sanctionEntity></export>')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        _, meta = await builder.fetch_eu_sanctions_xml(client)
+    assert meta["fetched"] is not failure
+    assert meta["error"] == ("ReadTimeout" if failure else None)
+    assert "synthetic-private" not in capsys.readouterr().out + json.dumps(meta)

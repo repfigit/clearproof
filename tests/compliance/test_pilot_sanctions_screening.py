@@ -7,8 +7,11 @@ these scenarios is an implementation check, not legal-compliance assurance.
 
 import pytest
 
-from scripts.build_sanctions_tree import KNOWN_OFAC_ADDRESSES, normalize_address
+from scripts.build_sanctions_tree import normalize_address
 from src.registry.pilot_sanctions import PilotSanctionsTree
+
+# Synthetic listed wallets, as a feed might spell them.
+LISTED_WALLETS = ["0x" + "A1" * 20, "0x" + "b2" * 20, "0x" + "C3" * 20]
 
 # Synthetic, unlisted counterparty wallets.
 CLEAN_WALLET = "0x" + "12" * 20
@@ -17,7 +20,7 @@ OTHER_CLEAN_WALLET = "0x" + "fe" * 20
 
 @pytest.fixture(scope="module")
 def tree() -> PilotSanctionsTree:
-    listed = sorted({normalize_address(address) for address in KNOWN_OFAC_ADDRESSES})
+    listed = sorted({normalize_address(address) for address in LISTED_WALLETS})
     return PilotSanctionsTree(listed, depth=8)
 
 
