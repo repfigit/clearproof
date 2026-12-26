@@ -248,6 +248,19 @@ def test_altered_artifact_is_rejected_before_rpc(case, capsys):
     assert "strictly sorted" in capsys.readouterr().err and provider.calls == []
 
 
+@pytest.mark.parametrize(
+    "provenance",
+    [{"kind": "offline"}, {"kind": "sanctions-address-list", "sources": {"mode": "offline"}}],
+)
+def test_offline_artifact_is_rejected_before_rpc(case, provenance, capsys):
+    provider, _, _, tmp_path = case
+    artifact = json.loads((tmp_path / "tree.json").read_text())
+    artifact["input"] = provenance
+    (tmp_path / "tree.json").write_text(json.dumps(artifact))
+    assert run(case) == 1
+    assert "--offline synthetic addresses" in capsys.readouterr().err and provider.calls == []
+
+
 def test_rpc_url_is_required_without_injected_client(case, capsys):
     _, argv, environ, _ = case
     assert cli.main(argv, environ=environ) == 1

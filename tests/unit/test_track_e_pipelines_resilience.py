@@ -470,12 +470,8 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
     assert set(addresses) == {addr_text, addr_attr, addr_tail}
     assert addr_outside not in addresses
 
-    # Valid EU/OFAC feeds with zero ETH addresses are still accepted (fetched=True, addresses_found=0)
+    # Valid EU and OFAC consolidated feeds may carry zero ETH addresses; the SDN feed may not.
     for fetcher, valid_zero_eth in (
-        (
-            sanctions_builder.fetch_ofac_sdn_xml,
-            b"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry></sdnList>",
-        ),
         (
             sanctions_builder.fetch_ofac_consolidated_xml,
             (
@@ -500,6 +496,10 @@ async def test_w2_10_eu_sanctions_xml_parses_tag_adjacent_and_rejects_malformed(
     # Malformed XML, wrong-root error XML, empty stub entries, partially malformed feeds, and misplaced entries fail
     bad_cases = (
         (sanctions_builder.fetch_ofac_sdn_xml, b"<error>down</error>"),
+        (
+            sanctions_builder.fetch_ofac_sdn_xml,
+            b"<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry></sdnList>",
+        ),
         (sanctions_builder.fetch_ofac_sdn_xml, b"<sdnList><sdnEntry/></sdnList>"),
         (
             sanctions_builder.fetch_ofac_sdn_xml,
