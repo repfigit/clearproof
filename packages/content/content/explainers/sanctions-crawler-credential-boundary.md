@@ -31,7 +31,7 @@ detected, and why a feed that fails validation writes nothing at all.
 
 The sanctions builder,
 [`scripts/build_sanctions_tree.py`](https://github.com/repfigit/clearproof/blob/93d2bcc43c4bae52cac58a08440fcf8db9e7077f/scripts/build_sanctions_tree.py),
-fetches the OFAC consolidated XML and the EU full sanctions list XML,
+fetches the OFAC SDN and consolidated XML and the EU full sanctions list XML,
 normalizes addresses, and writes an artifact whose `source_manifest` records
 per-source facts: status code, content length, SHA-256 digest,
 `Last-Modified`, and a source label. That manifest is committed to the
@@ -47,18 +47,19 @@ exactly what the fix required.
 
 The EU endpoint makes this concrete. The de-facto public download URL is a
 webgate address with a token in its query string (`?token=dG9rZW4tMjAxNw` —
-base64 for `token-2017`). By late December 2026 that URL was no longer
-honored from CI: without a configured crawler URL the daily
-sanctions-update run fails with HTTP 401, which is the correct failure —
-the pipeline reports it and writes no artifact — but it is also the point
-where an operator pastes a token-bearing URL into configuration. The design
+base64 for `token-2017`). From December 17 to 21, 2026 that URL stopped
+working from CI and the daily sanctions-update run failed. Once PR #213
+landed, the run reported the cause as HTTP 401. Access returned on December
+22 without a configured crawler URL. Failing was correct — the pipeline
+wrote no artifact — but an outage like this is also the point where an
+operator pastes a token-bearing URL into configuration. The design
 assumes that operator does the right thing; PR #213 makes the design enforce
 it.
 
 ## The change: request identity stays with the request
 
 [Pull request #213](https://github.com/repfigit/clearproof/pull/213)
-("support EU sanctions crawler access and identify login responses", merged
+("fix: support EU sanctions crawler access and identify login responses", merged
 2026-12-20) moves the credential boundary in three layers.
 
 **Configuration scope.** In the
@@ -73,12 +74,13 @@ recorded in the manifest only as the generic label `"configured EU sanctions
 XML"`. The public default records at most the bare webgate endpoint — never
 the query string. No code path writes a token-bearing URL into the manifest.
 
-**Diagnostics scoping.** When a fetch fails, the error that reaches output and
-the manifest is one of a few explicit strings: an HTML response (or an
+**Diagnostics scoping.** When an EU fetch fails, the error that reaches output
+and the returned metadata is one of a few explicit strings: an HTML response (or an
 `<!doctype html` / `<html` content prefix, the other shape of a login wall)
 produces "EU feed returned HTML instead of XML. Check EU Login and the
 EU_SANCTIONS_URL secret."; HTTP 401 and 403 produce "Check the
-EU_SANCTIONS_URL crawler secret."; any other transport exception is recorded
+EU_SANCTIONS_URL crawler secret."; malformed XML produces its line and column;
+any other exception is recorded
 as its type name only. The last one matters because httpx exception messages
 interpolate the full requested URL — recording the message would record the
 token. The label or bare endpoint is safe; the exception text is not.
@@ -93,11 +95,12 @@ metadata. The secret is a secret even in the failure path.
 ## Validate before writing
 
 The other half of the change is that access failures cannot turn into a green
-artifact. Every fetched feed must pass XML schema validation before any
+artifact. Every fetched feed must pass structural XML checks before any
 address is extracted, and a source that fails records an explicit error and
 contributes nothing. There is no path where a login page is parsed down to
 "0 sanctioned addresses" and quietly shipped as a fresh, reproducible-looking
-tree. The committed address list, the pilot tree derivation from it, and the
+tree. Since [PR #215](https://github.com/repfigit/clearproof/pull/215), an OFAC SDN
+feed that parses but contains no EVM addresses is also a failure. The committed address list, the pilot tree derivation from it, and the
 verify step that re-derives the pilot root from the published list all treat
 "the feed did not validate" and "the feed is fine" as different outcomes.
 
