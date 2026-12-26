@@ -11,7 +11,7 @@ Inputs (choose one):
     default            ``artifacts/sanctions_tree.json`` written by build_sanctions_tree.py
     --input PATH       another address-list artifact (uses its ``sorted_addresses``)
     --fetch            fetch OFAC/EU feeds directly with the build_sanctions_tree.py fetchers
-    --fetch --offline  only the hardcoded OFAC addresses (development)
+    --fetch --offline  only synthetic addresses (development)
 
 Output: ``artifacts/pilot_sanctions_tree.json`` with the root, source digest and the
 full sorted address list, so an auditor can rebuild the tree and check ordering:
@@ -41,7 +41,7 @@ from scripts import build_sanctions_tree as feeds  # noqa: E402
 from src.registry.pilot_sanctions import PilotSanctionsTree  # noqa: E402
 
 # Increment on any change to input selection, normalization or artifact layout.
-BUILD_SCRIPT_VERSION = "1.2.0"  # 1.2.0: reads the address-list artifact (old tree removed)
+BUILD_SCRIPT_VERSION = "1.3.0"  # 1.3.0: live fetches use feed addresses only; empty input is refused
 DEFAULT_INPUT = feeds.OUTPUT_PATH
 DEFAULT_OUTPUT = os.path.join(feeds.ARTIFACTS_DIR, "pilot_sanctions_tree.json")
 
@@ -79,9 +79,12 @@ def load_address_list(path: str) -> tuple[list[str], dict[str, Any]]:
 
 
 async def fetch_addresses(offline: bool) -> tuple[list[str], dict[str, Any]]:
-    addresses = list(feeds.KNOWN_OFAC_ADDRESSES)
-    sources: dict[str, Any] = {"hardcoded_ofac": {"addresses_found": len(addresses)}}
-    if not offline:
+    addresses: list[str] = []
+    sources: dict[str, Any] = {}
+    if offline:
+        addresses.extend(feeds.OFFLINE_SYNTHETIC_ADDRESSES)
+        sources["offline_synthetic"] = {"addresses_found": len(addresses)}
+    else:
         async with httpx.AsyncClient(
             headers={"User-Agent": "clearproof-sanctions-fetcher/1.0"}, follow_redirects=True
         ) as client:
@@ -144,7 +147,10 @@ def address_change(previous_path: str, addresses: list[str]) -> dict[str, Any] |
 
 
 def build_artifact(raw: list[str], provenance: dict[str, Any]) -> dict[str, Any]:
-    tree = PilotSanctionsTree(canonical_addresses(raw))
+    addresses = canonical_addresses(raw)
+    if not addresses:
+        raise ValueError("Sanctions address list is empty")
+    tree = PilotSanctionsTree(addresses)
     return {
         **tree.artifact(),
         "proof_profile": "pilot-transfer-v3",
@@ -169,7 +175,7 @@ async def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fetch", action="store_true", help="Fetch feeds directly with the build_sanctions_tree.py fetchers"
     )
-    parser.add_argument("--offline", action="store_true", help="With --fetch: hardcoded addresses only")
+    parser.add_argument("--offline", action="store_true", help="With --fetch: synthetic development addresses only")
     parser.add_argument("--output", default=DEFAULT_OUTPUT, help="Pilot artifact path to write or verify")
     parser.add_argument("--verify", action="store_true", help="Rebuild the output artifact and check it")
     parser.add_argument(

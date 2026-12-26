@@ -11,6 +11,20 @@ maintains its own version line in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Live sanctions builds use only the OFAC and EU feeds. A hardcoded OFAC list was merged into every
+  build, which kept 13 addresses listed after they had left the feeds, including the delisted Tornado
+  Cash contracts. The snapshot goes from 142 to 129 unique addresses, with none added, and the pilot
+  tree root changes. Each pilot deployment requires separate approval and publication of its sanctions head.
+- Sanctions builds fail without writing an artifact when the OFAC SDN feed yields no addresses, even if
+  another feed has some. The pilot tree builder also refuses an empty address list.
+- `publish_pilot_sanctions_head.py` refuses trees built with `--offline`.
+
+### Changed
+
+- `--offline` sanctions builds use synthetic development addresses instead of real ones.
+
 ## [0.12.1] - 2026-12-16
 
 ### Changed

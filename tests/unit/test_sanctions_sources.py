@@ -13,6 +13,8 @@ from scripts import build_sanctions_tree as builder
 
 ADDRESS = "0x" + "12" * 20
 OTHER = "0x" + "34" * 20
+SEED = "0x" + "56" * 20
+OTHER_SEED = "0x" + "78" * 20
 FETCHERS = [
     (builder.fetch_ofac_sdn_xml, builder.OFAC_SDN_XML_URL),
     (builder.fetch_ofac_consolidated_xml, builder.OFAC_CONS_ADVANCED_XML_URL),
@@ -139,7 +141,7 @@ def outputs(tmp_path, monkeypatch):
     listing = artifacts / "sanctions_tree.json"
     monkeypatch.setattr(builder, "ARTIFACTS_DIR", str(artifacts))
     monkeypatch.setattr(builder, "OUTPUT_PATH", str(listing))
-    monkeypatch.setattr(builder, "KNOWN_OFAC_ADDRESSES", [ADDRESS, ADDRESS.upper(), OTHER])
+    monkeypatch.setattr(builder, "OFFLINE_SYNTHETIC_ADDRESSES", [SEED, SEED.upper(), OTHER_SEED])
     return listing
 
 
@@ -161,7 +163,7 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
                 200,
                 text=(
                     f'<Sanctions><DistinctParties><DistinctParty FixedRef="2"><Profile ID="2"/> '
-                    f"{ADDRESS} </DistinctParty></DistinctParties></Sanctions>"
+                    f"{ADDRESS.upper()} {OTHER} </DistinctParty></DistinctParties></Sanctions>"
                 ),
             )
         return httpx.Response(
@@ -181,12 +183,15 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
     await builder.main(offline=offline)
     data = json.loads(listing.read_text())
     assert data["schema_version"] == builder.ARTIFACT_SCHEMA
-    # Duplicate normalized inputs collapse; the list is lexicographic.
-    assert data["sorted_addresses"] == sorted({ADDRESS, OTHER}) and data["address_count"] == 2
-    assert data["address_list_digest"] == hashlib.sha256(f"{ADDRESS}\n{OTHER}".encode()).hexdigest()
+    # Duplicate normalized inputs collapse; the list is lexicographic. Seeds never enter a live
+    # build, so an address that every feed has delisted cannot stay on the list.
+    expected = [SEED, OTHER_SEED] if offline else [ADDRESS, OTHER]
+    assert data["sorted_addresses"] == expected and data["address_count"] == len(expected)
+    assert data["address_list_digest"] == hashlib.sha256("\n".join(expected).encode()).hexdigest()
     assert "root" not in data and "depth" not in data
     manifest = data["source_manifest"]
-    assert manifest["total_unique_addresses"] == 2
+    assert manifest["total_unique_addresses"] == len(expected)
+    assert ("offline_synthetic" in manifest["address_counts_per_source"]) is offline
     assert manifest["normalization_spec"]["ens_resolution"] == "never"
     assert manifest["build_script_hash"] == hashlib.sha256(Path(builder.__file__).read_bytes()).hexdigest()
     if offline:
@@ -203,6 +208,30 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
         await builder.main(verify=True)
     assert result.value.code == 0
     assert listing.read_bytes() == before
+
+
+async def test_live_build_fails_when_only_the_sdn_feed_has_no_addresses(outputs, monkeypatch, capsys):
+    """Another feed's addresses must not hide an SDN format change that drops every OFAC wallet."""
+
+    async def other_feed(client):
+        return [OTHER], {"fetched": True, "error": None}
+
+    payload = "<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry></sdnList>"
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        builder.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, text=payload)), **kwargs
+        ),
+    )
+    monkeypatch.setattr(builder, "fetch_ofac_consolidated_xml", other_feed)
+    monkeypatch.setattr(builder, "fetch_eu_sanctions_xml", other_feed)
+    with pytest.raises(SystemExit) as result:
+        await builder.main()
+    assert result.value.code == 1
+    assert not outputs.exists()
+    assert "ofac_sdn_xml" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
