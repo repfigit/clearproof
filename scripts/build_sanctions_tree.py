@@ -41,7 +41,7 @@ import httpx
 # Build script version — increment on any change to normalization or tree logic
 # ---------------------------------------------------------------------------
 
-BUILD_SCRIPT_VERSION = "2.1.0"  # 2.1.0: live builds use feed addresses only; no hardcoded OFAC list
+BUILD_SCRIPT_VERSION = "2.1.0"  # 2.1.0: live builds use feed addresses only; an SDN feed without addresses fails
 ARTIFACT_SCHEMA = "clearproof-sanctions-address-list-v1"
 
 # ---------------------------------------------------------------------------
@@ -259,6 +259,9 @@ async def fetch_ofac_sdn_xml(client: httpx.AsyncClient) -> tuple[list[str], dict
         root = ET.fromstring(resp.content)
         entries = _validate_ofac_sdn_xml(root)
         addresses.extend(_extract_addresses_from_entries(entries, check_crypto_tags=True))
+        if not addresses:
+            # The SDN list always carries EVM addresses; none means the format changed.
+            raise ValueError("OFAC SDN XML contains no EVM addresses")
 
         meta["fetched"] = True
         meta["addresses_found"] = len(set(addresses))
@@ -465,9 +468,6 @@ async def main(offline: bool = False, verify: bool = False) -> None:
                 f"FAIL: sanctions feed(s) did not fetch cleanly: {', '.join(failed)}; nothing written",
                 file=sys.stderr,
             )
-            sys.exit(1)
-        if not all_addresses:
-            print("FAIL: sanctions feeds contained no EVM addresses; nothing written", file=sys.stderr)
             sys.exit(1)
     else:
         all_addresses.extend(OFFLINE_SYNTHETIC_ADDRESSES)

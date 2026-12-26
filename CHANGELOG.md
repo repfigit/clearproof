@@ -17,7 +17,9 @@ maintains its own version line in this file.
   build, which kept 13 addresses listed after they had left the feeds, including the delisted Tornado
   Cash contracts. The snapshot goes from 142 to 129 unique addresses, with none added, and the pilot
   tree root changes. Each pilot deployment requires separate approval and publication of its sanctions head.
-- Sanctions builds that yield no addresses fail without writing an artifact.
+- Sanctions builds fail without writing an artifact when the OFAC SDN feed yields no addresses, even if
+  another feed has some. The pilot tree builder also refuses an empty address list.
+- `publish_pilot_sanctions_head.py` refuses trees built with `--offline`.
 
 ### Changed
 

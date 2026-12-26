@@ -210,17 +210,28 @@ async def test_build_outputs_retain_provenance_and_verify_without_rewriting(outp
     assert listing.read_bytes() == before
 
 
-async def test_live_build_without_any_address_writes_nothing(outputs, monkeypatch, capsys):
-    async def empty(client):
-        return [], {"fetched": True, "error": None}
+async def test_live_build_fails_when_only_the_sdn_feed_has_no_addresses(outputs, monkeypatch, capsys):
+    """Another feed's addresses must not hide an SDN format change that drops every OFAC wallet."""
 
-    for name in ("fetch_ofac_sdn_xml", "fetch_ofac_consolidated_xml", "fetch_eu_sanctions_xml"):
-        monkeypatch.setattr(builder, name, empty)
+    async def other_feed(client):
+        return [OTHER], {"fetched": True, "error": None}
+
+    payload = "<sdnList><sdnEntry><uid>1</uid><sdnType>Entity</sdnType></sdnEntry></sdnList>"
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        builder.httpx,
+        "AsyncClient",
+        lambda **kwargs: client_type(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, text=payload)), **kwargs
+        ),
+    )
+    monkeypatch.setattr(builder, "fetch_ofac_consolidated_xml", other_feed)
+    monkeypatch.setattr(builder, "fetch_eu_sanctions_xml", other_feed)
     with pytest.raises(SystemExit) as result:
         await builder.main()
     assert result.value.code == 1
     assert not outputs.exists()
-    assert "no EVM addresses" in capsys.readouterr().err
+    assert "ofac_sdn_xml" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

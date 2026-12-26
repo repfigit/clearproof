@@ -135,14 +135,14 @@
   "address_list_digest": "e1b1989f14d86a1930f8ecc960e860b3651941520e72ab49b16d572150fe773c",
   "source_manifest": {
     "build_script_version": "2.1.0",
-    "build_script_hash": "c4da65c5f2585189218dc40eb00947993642bdd45669b66e02645d07beeae4c5",
+    "build_script_hash": "183ded283189cdefac27da1ee1b0d360940828f66639f5bd217c53ca533716e0",
     "normalization_spec": {
       "method": "lowercase_hex_0x_prefix_40chars",
       "ens_resolution": "never",
       "sort_order": "lexicographic_on_normalized_hex",
       "dedup": "case_insensitive_after_normalization"
     },
-    "fetch_timestamp": "2026-12-26T01:42:41.439722+00:00",
+    "fetch_timestamp": "2026-12-26T02:10:14.617742+00:00",
     "sources": {
       "ofac_sdn_xml": {
         "source": "https://www.treasury.gov/ofac/downloads/sdn.xml",

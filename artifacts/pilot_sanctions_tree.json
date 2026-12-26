@@ -148,15 +148,15 @@
   "build": {
     "script_version": "1.3.0",
     "script_sha256": "4f75592c37b97b3c41a50d3867cb302fb8cec246a8cde538ac90673f4fd97a6c",
-    "built_at": "2026-12-26T01:43:12.169714+00:00"
+    "built_at": "2026-12-26T02:10:35.708552+00:00"
   },
   "input": {
     "kind": "sanctions-address-list",
     "path": "artifacts/sanctions_tree.json",
-    "sha256": "a6780e3f0a8f058fda1dee5acc8e825d032c2cec895f68b075c5e8659957bec0",
+    "sha256": "6ee39806e7f92d6c16eddc4be1d592092f2db04ca86f9e1a85ddc510a4acdd2a",
     "address_list_digest": "e1b1989f14d86a1930f8ecc960e860b3651941520e72ab49b16d572150fe773c",
     "feed_build_script_version": "2.1.0",
-    "fetch_timestamp": "2026-12-26T01:42:41.439722+00:00",
+    "fetch_timestamp": "2026-12-26T02:10:14.617742+00:00",
     "sources": {
       "ofac_sdn_xml": {
         "source": "https://www.treasury.gov/ofac/downloads/sdn.xml",
