@@ -47,7 +47,7 @@ contract PilotGroth16VerifierBLS is IPilotBytesVerifier {
         if (
             vk.alpha.length != 128 || vk.beta.length != 256 || vk.gamma.length != 256 || vk.delta.length != 256
                 || _isZeroMemory(vk.alpha) || _isZeroMemory(vk.beta) || _isZeroMemory(vk.gamma)
-                || _isZeroMemory(vk.delta)
+                || _isZeroMemory(vk.delta) || keccak256(vk.gamma) == keccak256(vk.delta)
         ) {
             revert InvalidVerifyingKey();
         }

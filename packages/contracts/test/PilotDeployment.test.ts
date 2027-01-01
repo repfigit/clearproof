@@ -19,6 +19,12 @@ const G2 = [
     "4082367875863433681332203403145435568316851327593401208105741076214120093531"],
   ["1", "0"],
 ];
+const BN254_Q = BigInt("21888242871839275222246405745257275088696311157297823662689037894645226208583");
+const NEG_G2 = [
+  G2[0],
+  [(BN254_Q - BigInt(G2[1][0])).toString(), (BN254_Q - BigInt(G2[1][1])).toString()],
+  G2[2],
+];
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 
 describe("Pilot deployment script (local Hardhat network)", function () {
@@ -36,7 +42,7 @@ describe("Pilot deployment script (local Hardhat network)", function () {
     manifestPath = path.join(deployments, "hardhat-pilot.json");
     fs.mkdirSync(bundle);
     const key = JSON.stringify({ protocol: "groth16", curve: "bn128", nPublic: 8, vk_alpha_1: G1,
-      vk_beta_2: G2, vk_gamma_2: G2, vk_delta_2: G2, IC: Array(9).fill(G1) });
+      vk_beta_2: G2, vk_gamma_2: G2, vk_delta_2: NEG_G2, IC: Array(9).fill(G1) });
     fs.writeFileSync(path.join(bundle, "verification-key.json"), key);
     const file = (filename: string) => ({ filename, sha256: "11".repeat(32), size: 1 });
     const manifest = { proof_profile: "pilot-transfer-v3", policy_schema_digest: "22".repeat(32),

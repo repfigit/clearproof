@@ -166,13 +166,21 @@ describe("PilotGroth16Verifier immutable key unit checks", function () {
       alpha: P1,
       beta: P2,
       gamma: P2,
-      delta: P2,
+      delta: negP2,
       ic: Array(9).fill(P1) as PilotGroth16Verifier.VerificationKeyStruct["ic"],
     };
     const factory = await ethers.getContractFactory("PilotGroth16Verifier");
     const contract = await factory.deploy(key, manifestDigest);
     return { contract, factory, key, manifestDigest };
   }
+
+  it("rejects degenerate verifying keys where gamma == delta", async function () {
+    const { factory, key, manifestDigest } = await deploySynthetic();
+    await expect(factory.deploy({ ...key, delta: key.gamma }, manifestDigest)).to.be.revertedWithCustomError(
+      factory,
+      "InvalidKey",
+    );
+  });
 
   it("verifies pairings with immutable VK coordinates and preserves metadata/commitment", async function () {
     const { contract, key, manifestDigest } = await deploySynthetic();
@@ -188,26 +196,33 @@ describe("PilotGroth16Verifier immutable key unit checks", function () {
     expect(await contract.verificationKeyCommitment()).to.equal(commitment);
 
     const zeroSignals = Array(8).fill("0");
-    // e(-P1, P2) * e(P1, P2) * e(P1, P2) * e(-P1, P2) == 1
-    expect(await contract.verifyProof(P1, P2, negP1, zeroSignals)).to.equal(true);
+    // e(-P1, P2) * e(P1, P2) * e(P1, P2) * e(P1, -P2) == 1
+    expect(await contract.verifyProof(P1, P2, P1, zeroSignals)).to.equal(true);
     // Changing any single public signal from 0 to 1 adds ic[i+1]=P1, breaking the pairing.
     for (let i = 0; i < 8; i++) {
       const changed = [...zeroSignals];
       changed[i] = "1";
-      expect(await contract.verifyProof(P1, P2, negP1, changed)).to.equal(false);
+      expect(await contract.verifyProof(P1, P2, P1, changed)).to.equal(false);
     }
-    // Mutating alpha, beta, gamma, delta or ic[0] in the immutable VK changes the pairing outcome.
+    // Mutating alpha, beta, gamma/delta or ic[0] in the immutable VK changes the pairing outcome.
     const { factory } = await deploySynthetic();
     for (const mutated of [
       { ...key, alpha: negP1 },
       { ...key, beta: negP2 },
-      { ...key, gamma: negP2 },
-      { ...key, delta: negP2 },
       { ...key, ic: [negP1, ...key.ic.slice(1)] as PilotGroth16Verifier.VerificationKeyStruct["ic"] },
     ]) {
       const other = await factory.deploy(mutated, manifestDigest);
-      expect(await other.verifyProof(P1, P2, negP1, zeroSignals)).to.equal(false);
+      expect(await other.verifyProof(P1, P2, P1, zeroSignals)).to.equal(false);
     }
+    // With signals[0]=1, vkX = 2*P1 != C = P1: swapping gamma/delta breaks e(-2*P1, P2)*e(P1, P2)*e(2*P1, gamma)*e(P1, delta).
+    const twoP1: G1 = [
+      "1368015179489954701390400359078579693043519447331113978918064868415326638035",
+      "9918110051302171585080402603319702774565515993150576347155970296011118125764",
+    ];
+    const oneSignals = ["1", ...Array(7).fill("0")];
+    expect(await contract.verifyProof(twoP1, P2, P1, oneSignals)).to.equal(true);
+    const swapped = await factory.deploy({ ...key, gamma: negP2, delta: P2 }, manifestDigest);
+    expect(await swapped.verifyProof(twoP1, P2, P1, oneSignals)).to.equal(false);
   });
 
   it("enforces < Q bounds on calldata proof points and < R bounds on public signals", async function () {

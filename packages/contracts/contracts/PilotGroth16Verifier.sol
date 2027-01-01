@@ -70,6 +70,10 @@ contract PilotGroth16Verifier {
         _validateG2(key.beta);
         _validateG2(key.gamma);
         _validateG2(key.delta);
+        if (
+            key.gamma[0][0] == key.delta[0][0] && key.gamma[0][1] == key.delta[0][1]
+                && key.gamma[1][0] == key.delta[1][0] && key.gamma[1][1] == key.delta[1][1]
+        ) revert InvalidKey();
         _alphaX = key.alpha[0];
         _alphaY = key.alpha[1];
         _betaX0 = key.beta[0][0];

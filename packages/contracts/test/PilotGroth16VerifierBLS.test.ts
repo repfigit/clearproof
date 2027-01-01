@@ -23,12 +23,19 @@ export const BLS_G2 =
   fp("0x0ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c923ac9cc3baca289e193548608b82801") +
   fp("0x0606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be");
 
+export const BLS_NEG_G2 =
+  "0x" +
+  fp("0x024aa2b2f08f0a91260805272dc51051c6e47ad4fa403b02b4510b647ae3d1770bac0326a805bbefd48056c8c121bdb8") +
+  fp("0x13e02b6052719f607dacd3a088274f65596bd0d09920b61ab5da61bbdc7f5049334cf11213945d57e5ac7d055d042b7e") +
+  fp(Q - BigInt("0x0ce5d527727d6e118cc9cdc6da2e351aadfd9baa8cbdd3a76d429a695160d12c923ac9cc3baca289e193548608b82801")) +
+  fp(Q - BigInt("0x0606c4a02ea734cc32acd2b02bc28b99cb3e287e85a763af267492ab572e99ab3f370d275cec1da1aaa9075ff05f79be"));
+
 export function makeGeneratorVK() {
   return {
     alpha: BLS_G1,
     beta: BLS_G2,
     gamma: BLS_G2,
-    delta: BLS_G2,
+    delta: BLS_NEG_G2,
     ic: [BLS_G1, BLS_G1, BLS_G1, BLS_G1, BLS_G1, BLS_G1, BLS_G1, BLS_G1, BLS_G1] as [
       string,
       string,
@@ -46,11 +53,11 @@ export function makeGeneratorVK() {
 /**
  * Construct a valid 512-byte EIP-2537 BLS12-381 Groth16 proof for `makeGeneratorVK()` and
  * any 8 public signals using the EVM EIP-2537 G1MSM precompile (0x0c):
- *   vkX = (1 + sum(signals)) * G1, B = G2, C = G1, A = (3 + sum(signals)) * G1
- *   => e(-A, B) * e(alpha, beta) * e(vkX, gamma) * e(C, delta) == 1.
+ *   vkX = (1 + sum(signals)) * G1, B = G2, C = G1, delta = -G2, A = (1 + sum(signals)) * G1
+ *   => e(-A, G2) * e(G1, G2) * e(vkX, G2) * e(G1, -G2) == 1.
  */
 export async function buildValidBlsProof(signals: readonly bigint[]): Promise<string> {
-  let sum = 3n;
+  let sum = 1n;
   for (const s of signals) sum = (sum + s) % R;
   const scalarHex = sum.toString(16).padStart(64, "0");
   const msmCalldata = BLS_G1 + scalarHex;
@@ -108,6 +115,10 @@ describe("PilotGroth16VerifierBLS (8-signal EIP-2537 BLS12-381)", () => {
       "InvalidVerifyingKey"
     );
     await expect(Factory.deploy({ ...vk, delta: "0x" + "00".repeat(256) }, MANIFEST)).to.be.revertedWithCustomError(
+      Factory,
+      "InvalidVerifyingKey"
+    );
+    await expect(Factory.deploy({ ...vk, delta: vk.gamma }, MANIFEST)).to.be.revertedWithCustomError(
       Factory,
       "InvalidVerifyingKey"
     );
